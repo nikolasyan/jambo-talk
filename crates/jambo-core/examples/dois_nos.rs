@@ -13,7 +13,10 @@ use jambo_core::{CoreEvent, Node, NodeConfig};
 
 #[tokio::main]
 async fn main() {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let code = format!("teste-dois-nos-{stamp}");
     let base = std::env::temp_dir().join(format!("jambo-dois-nos-{stamp}"));
 
@@ -33,7 +36,11 @@ async fn main() {
     ana.save_profile("Ana".into(), None).await.unwrap();
     beto.save_profile("Beto".into(), None).await.unwrap();
     beto.join_channel("Geral".into()).await.unwrap();
-    println!("Ana {} e Beto {} ligados. Procurando...", ana.id(), beto.id());
+    println!(
+        "Ana {} e Beto {} ligados. Procurando...",
+        ana.id(),
+        beto.id()
+    );
 
     let start = Instant::now();
     let deadline = Duration::from_secs(90);
