@@ -11,6 +11,7 @@ distributed-topic-tracker = "0.3.8"
 ed25519-dalek = "3"
 iroh = "1.7"
 iroh-gossip = "0.103"
+mainline = "8"
 postcard = { version = "1", features = ["use-std"] }
 serde.workspace = true
 serde_json.workspace = true

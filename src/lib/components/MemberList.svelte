@@ -2,6 +2,7 @@
   /** Coluna da direita: quem está online e quem está offline. */
   import { call } from "../stores/call.svelte";
   import { group } from "../stores/group.svelte";
+  import { volumeMenu } from "../stores/volumeMenu.svelte";
   import Avatar from "./Avatar.svelte";
 </script>
 
@@ -9,11 +10,14 @@
   <p class="label">ONLINE — {group.online.length}</p>
   <ul>
     {#each group.online as m (m.id)}
-      <li>
+      <li oncontextmenu={(e) => volumeMenu.show(e, m.id, m.name, m.isMe)}>
         <Avatar id={m.id} name={m.name} avatar={m.avatar} size={32} online speaking={call.speaking[m.id]} />
         <div>
           <strong>{m.name}{m.isMe ? " (você)" : ""}</strong>
-          <span>{m.channel ? `em ${m.channel}` : "sem canal"}</span>
+          <span>
+            {#if m.screen}<em class="live">AO VIVO</em>{/if}
+            {m.channel ? `em ${group.channelName(m.channel)}` : "sem canal"}
+          </span>
         </div>
       </li>
     {/each}
@@ -74,11 +78,26 @@
     white-space: nowrap;
   }
   span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 12px;
     color: var(--muted);
   }
   .away {
     color: var(--muted);
+  }
+  .live {
+    white-space: nowrap;
+    margin-right: 4px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--jambo);
+    color: #fff;
+    font-size: 10px;
+    font-style: normal;
+    font-weight: 800;
+    letter-spacing: 0.06em;
   }
   .away :global(.avatar) {
     filter: saturate(0.3) brightness(0.7);

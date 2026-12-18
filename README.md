@@ -48,6 +48,19 @@ $env:JAMBO_DATA_DIR = "$env:TEMP\jambo-teste-2"
 .\target\debug\jambo-talk.exe
 ```
 
+## Fechar e segundo plano
+
+O "X" da janela só esconde o app: ele fica na bandeja do Windows, perto do
+relógio, online e na chamada. Um clique no ícone abre a janela de novo; pra
+fechar de verdade, clique com o botão direito no ícone e escolha **Sair**.
+
+## Logs
+
+O app grava um log por dia (guarda os últimos 7) em
+`%APPDATA%\com.nikolasyan.jambotalk\logs`. Em **Ajustes › Abrir pasta dos
+logs**, ou pelo link no diagnóstico, a pasta abre no Explorador: é só mandar o
+arquivo de hoje. Pra ver mais detalhes, rode com `RUST_LOG=debug`.
+
 ## Código do grupo
 
 O código do grupo é o segredo que faz os PCs se acharem. Ele **não** fica no
@@ -63,17 +76,34 @@ pnpm tauri build
 O instalador sai em `target/release/bundle/nsis/`. Todo mundo do grupo precisa
 de um app compilado com o **mesmo** código.
 
+Como o app gera os arquivos da atualização automática, o `tauri build` também
+pede a chave que assina as versões:
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content .chaves\jambo-talk-updater.key -Raw
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+```
+
 ## Lançar uma versão pela galera
 
-1. No GitHub, em **Settings › Secrets and variables › Actions**, crie o secret
-   `JAMBO_GROUP_CODE` (e, se quiser, a variável `JAMBO_GROUP_NAME`).
+1. No GitHub, em **Settings › Secrets and variables › Actions**, crie uma vez:
+   - o secret `JAMBO_GROUP_CODE`, com o código do grupo;
+   - o secret `TAURI_SIGNING_PRIVATE_KEY`, com o conteúdo do arquivo
+     `.chaves/jambo-talk-updater.key` (a chave fica só no seu PC e nunca vai pro
+     repositório; guarde uma cópia, porque sem ela nenhuma versão nova é aceita);
+   - se quiser, a variável `JAMBO_GROUP_NAME`, com o nome inicial do grupo.
 2. Suba a versão em `package.json`, `src-tauri/tauri.conf.json` e `Cargo.toml`.
 3. Crie e envie uma tag: `git tag v0.1.0 && git push origin v0.1.0`.
-4. O GitHub Actions compila e publica o instalador em **Releases**.
+4. O GitHub Actions compila, assina e publica o instalador e o `latest.json`
+   em **Releases**.
 
-O instalador ainda não é assinado, então o Windows mostra um aviso do
-SmartScreen: é só clicar em **Mais informações › Executar assim mesmo**.
-A atualização automática entra no Sprint 2.
+Quem já tem o app recebe a versão nova sozinho: o app confere os Releases ao
+abrir e a cada 6 horas, baixa em segundo plano, confere a assinatura e mostra
+uma faixa pra reiniciar.
+
+O instalador ainda não é assinado com certificado da Microsoft, então o
+Windows mostra um aviso do SmartScreen na primeira instalação: é só clicar em
+**Mais informações › Executar assim mesmo**.
 
 ## Pastas
 
@@ -82,10 +112,10 @@ crates/jambo-core/   núcleo em Rust, sem Tauri: identidade, presença, sinaliza
 src-tauri/           app Tauri: comandos e eventos entre o front e o núcleo
 src/                 front em Svelte
   lib/api/           única camada que fala com o Rust (tipos gerados pelo ts-rs)
-  lib/stores/        estado: perfil, grupo e chamada
-  lib/rtc/           WebRTC: malha de voz, microfone, quem está falando
+  lib/stores/        estado: perfil, grupo, chamada, ajustes e atualização
+  lib/rtc/           WebRTC: malha, microfone com RNNoise, câmera, tela, testes
   lib/components/    peças de tela
-  screens/           Entrar e Canais
+  screens/           Entrar, Diagnóstico e Canais
 docs/                arquitetura e decisões (ADRs)
 ```
 

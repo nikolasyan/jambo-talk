@@ -1,18 +1,27 @@
 <script lang="ts">
   /**
-   * Liga o front ao Rust e escolhe a tela: entrada na primeira vez, canais
-   * depois. O áudio de quem está na chamada toca aqui, fora das telas, pra
-   * não cortar quando você troca de canal na barra.
+   * Liga o front ao Rust e escolhe a tela: entrada na primeira vez, depois o
+   * diagnóstico de conexão e então os canais. O áudio de quem está na
+   * chamada toca aqui, fora das telas, pra não cortar quando você troca de
+   * canal na barra.
    */
   import { onMount } from "svelte";
 
   import { onSignal } from "./lib/api";
+  import Ajustes from "./lib/components/Ajustes.svelte";
   import Brand from "./lib/components/Brand.svelte";
   import RemoteAudio from "./lib/components/RemoteAudio.svelte";
+  import UpdateBanner from "./lib/components/UpdateBanner.svelte";
+  import VolumeMenu from "./lib/components/VolumeMenu.svelte";
   import { call } from "./lib/stores/call.svelte";
   import { group } from "./lib/stores/group.svelte";
   import { profile } from "./lib/stores/profile.svelte";
+  import { settings } from "./lib/stores/settings.svelte";
+  import { ui } from "./lib/stores/ui.svelte";
+  import { updates } from "./lib/stores/updates.svelte";
+  import { volumeMenu } from "./lib/stores/volumeMenu.svelte";
   import Canais from "./screens/Canais.svelte";
+  import Diagnostico from "./screens/Diagnostico.svelte";
   import Entrar from "./screens/Entrar.svelte";
 
   let ready = $state(false);
@@ -23,6 +32,7 @@
       await onSignal((s) => call.handleSignal(s.from, s.payload));
       await group.init();
       await profile.load();
+      updates.start();
     } catch (e) {
       fatal = String(e);
     } finally {
@@ -30,35 +40,61 @@
     }
   });
 
-  // Toda vez que a lista de membros muda, abre ou fecha conexões de voz.
+  // Toda vez que a lista de membros ou os canais mudam, abre ou fecha conexões.
   $effect(() => {
+    void group.channels;
     call.reconcile(group.members);
   });
 </script>
 
-{#if !ready}
-  <div class="splash">
-    <Brand size={48} stacked />
-    <p>Conectando…</p>
-  </div>
-{:else if fatal}
-  <div class="splash">
-    <Brand size={48} stacked />
-    <p role="alert">{fatal}</p>
-  </div>
-{:else if !profile.name}
-  <Entrar />
-{:else}
-  <Canais />
-{/if}
+<div class="app">
+  <UpdateBanner />
+  {#if !ready}
+    <div class="splash">
+      <Brand size={48} stacked />
+      <p>Conectando…</p>
+    </div>
+  {:else if fatal}
+    <div class="splash">
+      <Brand size={48} stacked />
+      <p role="alert">{fatal}</p>
+    </div>
+  {:else if !profile.name}
+    <Entrar />
+  {:else if ui.view === "diagnostico"}
+    <Diagnostico />
+  {:else}
+    <Canais />
+  {/if}
+</div>
 
-{#each Object.entries(call.remote) as [id, stream] (id)}
-  <RemoteAudio {stream} muted={call.deafened} />
+{#each Object.entries(call.remoteAudio) as [id, stream] (id)}
+  <RemoteAudio
+    {stream}
+    muted={call.deafened}
+    volume={settings.volumeOf(id)}
+    sinkId={settings.speakerId}
+  />
 {/each}
 
+{#if settings.open}<Ajustes onclose={() => (settings.open = false)} />{/if}
+
+{#if volumeMenu.open}
+  {@const m = volumeMenu.open}
+  <VolumeMenu id={m.id} name={m.name} x={m.x} y={m.y} onclose={() => volumeMenu.close()} />
+{/if}
+
 <style>
-  .splash {
+  .app {
     height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .app > :global(*:not(.banner)) {
+    flex: 1;
+    min-height: 0;
+  }
+  .splash {
     display: flex;
     flex-direction: column;
     align-items: center;

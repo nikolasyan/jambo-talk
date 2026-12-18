@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissões da janela principal: só o básico do Tauri, eventos incluídos.",
+  "description": "Permissões da janela principal: o básico do Tauri, eventos, atualização automática, reinício do app e o atalho do apertar pra falar.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "updater:default",
+    "process:allow-restart",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister"
+  ]
 }

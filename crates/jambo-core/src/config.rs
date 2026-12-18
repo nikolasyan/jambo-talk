@@ -11,9 +11,6 @@
 /// Código usado quando o app é compilado sem `JAMBO_GROUP_CODE`.
 pub const DEV_GROUP_CODE: &str = "jambo-talk-desenvolvimento";
 
-/// Canais de voz fixos da v1, na ordem em que aparecem.
-pub const CHANNELS: &[&str] = &["Geral", "Jogatina", "Só de boa", "Estudos"];
-
 /// Intervalo entre dois anúncios de presença.
 pub const HEARTBEAT_SECS: u64 = 5;
 
@@ -25,6 +22,12 @@ pub const PROFILE_EVERY_N_HEARTBEATS: u64 = 6;
 
 /// Tamanho máximo da foto de perfil, já em data URL.
 pub const MAX_AVATAR_BYTES: usize = 48 * 1024;
+
+/// Depois de quantos segundos sem conexão o nó refaz a entrada no grupo.
+pub const RETRY_MIN_SECS: u64 = 5;
+
+/// Espera máxima entre duas tentativas de refazer a conexão.
+pub const RETRY_MAX_SECS: u64 = 60;
 
 /// Tamanho máximo de uma mensagem no gossip. Precisa caber a foto.
 pub const MAX_GOSSIP_MESSAGE_BYTES: usize = 64 * 1024;
@@ -44,7 +47,7 @@ pub fn group_code() -> &'static str {
     }
 }
 
-/// Nome do grupo mostrado no topo da barra de canais.
+/// Nome inicial do grupo. Depois a galera pode renomear pelo app.
 pub fn group_name() -> &'static str {
     match option_env!("JAMBO_GROUP_NAME") {
         Some(name) if !name.trim().is_empty() => name,
@@ -55,9 +58,4 @@ pub fn group_name() -> &'static str {
 /// Nome do tópico no gossip, derivado do código do grupo.
 pub fn topic_name(code: &str) -> String {
     format!("jambo-talk/v1/{code}")
-}
-
-/// Confere se o canal existe.
-pub fn is_channel(name: &str) -> bool {
-    CHANNELS.contains(&name)
 }

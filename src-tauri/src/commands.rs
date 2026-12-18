@@ -3,7 +3,7 @@
 //! Cada comando aqui tem uma função de mesmo nome em `src/lib/api/commands.ts`.
 //! Erros voltam como texto, já prontos pra mostrar na tela.
 
-use jambo_core::{config, GroupInfo, MemberView, NetStatus, ProfileView};
+use jambo_core::{config, GroupInfo, GroupView, MemberView, NetReport, NetStatus, ProfileView};
 use tauri::State;
 
 use crate::state::AppState;
@@ -29,14 +29,44 @@ pub async fn profile_save(
         .map_err(|e| e.to_string())
 }
 
-/// Nome do grupo, canais e servidores STUN.
+/// Nome do grupo, canais e servidores STUN. Depois nome e canais chegam
+/// pelo evento `group_updated`.
 #[tauri::command]
-pub fn group_get() -> GroupInfo {
-    GroupInfo {
-        name: config::group_name().to_owned(),
-        channels: config::CHANNELS.iter().map(|c| c.to_string()).collect(),
+pub async fn group_get(state: State<'_, AppState>) -> Reply<GroupInfo> {
+    let group = state.ready().await?.group();
+    Ok(GroupInfo {
+        name: group.name,
+        channels: group.channels,
         stun_servers: config::STUN_SERVERS.iter().map(|s| s.to_string()).collect(),
-    }
+    })
+}
+
+/// Cria um canal de voz. Devolve o id.
+#[tauri::command]
+pub async fn channel_create(state: State<'_, AppState>, name: String) -> Reply<String> {
+    let node = state.ready().await?;
+    node.create_channel(name).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn channel_rename(state: State<'_, AppState>, id: String, name: String) -> Reply<()> {
+    let node = state.ready().await?;
+    node.rename_channel(id, name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn channel_delete(state: State<'_, AppState>, id: String) -> Reply<()> {
+    let node = state.ready().await?;
+    node.delete_channel(id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn group_rename(state: State<'_, AppState>, name: String) -> Reply<GroupView> {
+    let node = state.ready().await?;
+    node.rename_group(name).await.map_err(|e| e.to_string())?;
+    Ok(node.group())
 }
 
 /// A lista de membros agora. Depois ela chega pelo evento `presence_updated`.
@@ -51,6 +81,20 @@ pub async fn net_status_get(state: State<'_, AppState>) -> Reply<NetStatus> {
     Ok(state.ready().await?.status())
 }
 
+/// O diagnóstico da conexão agora. Depois ele chega pelo evento `net_report`.
+#[tauri::command]
+pub async fn net_report_get(state: State<'_, AppState>) -> Reply<NetReport> {
+    Ok(state.ready().await?.report())
+}
+
+/// Refaz os testes de conexão e tenta reconectar na hora.
+#[tauri::command]
+pub async fn net_recheck(state: State<'_, AppState>) -> Reply<()> {
+    state.ready().await?.recheck();
+    Ok(())
+}
+
+/// Entra num canal de voz, pelo id.
 #[tauri::command]
 pub async fn channel_join(state: State<'_, AppState>, channel: String) -> Reply<()> {
     let node = state.ready().await?;
@@ -71,6 +115,44 @@ pub async fn media_state_set(
     screen: bool,
 ) -> Reply<()> {
     state.ready().await?.set_media(mic, cam, screen).await;
+    Ok(())
+}
+
+/// Grava no log do app um aviso ou erro que veio do front.
+#[tauri::command]
+pub fn log_write(level: String, message: String) {
+    // Mensagem gigante (um SDP inteiro, por exemplo) só ocupa espaço.
+    let message: String = message.chars().take(4000).collect();
+    match level.as_str() {
+        "error" => tracing::error!(target: "front", "{message}"),
+        "warn" => tracing::warn!(target: "front", "{message}"),
+        _ => tracing::info!(target: "front", "{message}"),
+    }
+}
+
+/// Começa a escutar um botão lateral do mouse (4 ou 5) pro apertar pra falar.
+/// Cada aperto e solta chega no evento `ptt_mouse`.
+#[tauri::command]
+pub fn ptt_mouse_start(app: tauri::AppHandle, button: u8) -> Reply<()> {
+    crate::mouse::start(&app, button)
+}
+
+/// Para de escutar o botão do mouse.
+#[tauri::command]
+pub fn ptt_mouse_stop() {
+    crate::mouse::stop();
+}
+
+/// Abre a pasta dos logs no Explorador de Arquivos.
+#[tauri::command]
+pub fn logs_open(app: tauri::AppHandle) -> Reply<()> {
+    let data_dir = crate::data_dir(&app).map_err(|e| e.to_string())?;
+    let dir = crate::logs::dir(&data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("não consegui abrir a pasta dos logs: {e}"))?;
     Ok(())
 }
 

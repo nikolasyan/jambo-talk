@@ -4,6 +4,7 @@
 //!
 //! - `profile.json`: o próprio nome e foto.
 //! - `members.json`: membros já vistos, pra mostrar quem está offline.
+//! - `group.json`: nome do grupo e canais, como a galera deixou.
 //!
 //! Cada gravação escreve num arquivo temporário e depois renomeia, pra não
 //! deixar um JSON pela metade se o PC desligar no meio.
@@ -15,7 +16,7 @@ use std::{
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::{channels::GroupState, error::Result};
 
 /// O próprio perfil salvo.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -59,6 +60,14 @@ impl Store {
 
     pub fn save_members(&self, members: &KnownMembers) -> Result<()> {
         self.write("members.json", members)
+    }
+
+    pub fn load_group(&self) -> GroupState {
+        self.read("group.json").unwrap_or_default()
+    }
+
+    pub fn save_group(&self, group: &GroupState) -> Result<()> {
+        self.write("group.json", group)
     }
 
     fn read<T: DeserializeOwned>(&self, file: &str) -> Option<T> {

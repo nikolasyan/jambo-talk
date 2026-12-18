@@ -9,5 +9,17 @@ import "@fontsource/nunito-sans/700.css";
 import "./app.css";
 
 import App from "./App.svelte";
+import { forwardLogs } from "./lib/api";
+
+// Avisos e erros da tela também vão pro log em arquivo.
+forwardLogs();
+
+// Os botões laterais do mouse são "voltar" e "avançar" pro navegador por
+// dentro do app. Aqui eles só servem de tecla do apertar pra falar.
+for (const type of ["mouseup", "auxclick"] as const) {
+  window.addEventListener(type, (e) => {
+    if (e.button === 3 || e.button === 4) e.preventDefault();
+  });
+}
 
 mount(App, { target: document.getElementById("app")! });

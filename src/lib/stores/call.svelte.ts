@@ -1,31 +1,59 @@
 /**
- * A chamada de voz: microfone, malha WebRTC e quem está falando.
+ * A chamada: microfone, câmera, tela, malha WebRTC e quem está falando.
  *
- * As telas só leem este estado e chamam `join`, `leave`, `toggleMute` e
- * `toggleDeafen`. Quem conversa com o WebRTC e com o Rust é este arquivo.
+ * As telas só leem este estado e chamam as ações (`join`, `leave`,
+ * `toggleMute`, `toggleDeafen`, `toggleCam`, `toggleScreen`...). Quem
+ * conversa com o WebRTC e com o Rust é este arquivo.
  */
-import { commands, type MemberView } from "../api";
-import { getMicrophone, setAudioEnabled, stopStream } from "../rtc/media";
-import { Mesh } from "../rtc/mesh";
+import { commands, shortcut, type MemberView } from "../api";
+import { shortcutLabel } from "../keys";
+import { MicPipeline } from "../rtc/audio";
+import {
+  applyPreset,
+  CAM_PRESETS,
+  getCamera,
+  getScreen,
+  SCREEN_PRESETS,
+  stopStream,
+  type Quality,
+  type VideoPreset,
+} from "../rtc/media";
+import { Mesh, type MediaKind } from "../rtc/mesh";
 import { SpeakingMeter } from "../rtc/speaking";
 import { group } from "./group.svelte";
 import { profile } from "./profile.svelte";
+import { settings, type VoiceMode } from "./settings.svelte";
+
+/** Acima disso, a câmera em qualidade alta cai pra média. */
+const MAX_HD_CAMS = 3;
 
 class CallStore {
-  /** Canal em que você está, ou `null`. */
+  /** Id do canal em que você está, ou `null`. */
   channel = $state<string | null>(null);
   muted = $state(false);
   deafened = $state(false);
+  camOn = $state(false);
+  screenOn = $state(false);
   joining = $state(false);
+  /** A tecla do apertar pra falar está apertada agora. */
+  pttDown = $state(false);
   error = $state<string | null>(null);
-  /** Áudio de cada pessoa conectada, pelo id. */
-  remote = $state.raw<Record<string, MediaStream>>({});
+
+  /** Voz, câmera e tela de cada pessoa conectada, pelo id. */
+  remoteAudio = $state.raw<Record<string, MediaStream>>({});
+  remoteCam = $state.raw<Record<string, MediaStream>>({});
+  remoteScreen = $state.raw<Record<string, MediaStream>>({});
+  /** Sua câmera e sua tela, pra mostrar no seu quadro. */
+  localCam = $state.raw<MediaStream | null>(null);
+  localScreen = $state.raw<MediaStream | null>(null);
   /** Quem está falando agora, pelo id. */
   speaking = $state.raw<Record<string, boolean>>({});
 
-  private local: MediaStream | null = null;
+  private mic: MicPipeline | null = null;
   private mesh: Mesh | null = null;
   private mutedBeforeDeafen = false;
+  /** Mais de 3 câmeras no canal: a alta e a fluida viram média. */
+  crowded = $state(false);
   private meter = new SpeakingMeter((id, on) => {
     this.speaking = { ...this.speaking, [id]: on };
   });
@@ -37,34 +65,36 @@ class CallStore {
     try {
       if (this.channel) await this.leave();
       try {
-        this.local = await getMicrophone();
+        this.mic = await MicPipeline.open(
+          settings.micId,
+          settings.noiseSuppression,
+          settings.micVolume,
+        );
       } catch {
-        this.error = "Não consegui usar o microfone. Confira se ele está ligado e liberado pro app.";
+        this.error =
+          "Não consegui usar o microfone. Confira se ele está ligado e liberado pro app (o diagnóstico ajuda).";
         return;
       }
-      setAudioEnabled(this.local, !this.muted);
-      this.meter.watch(profile.id, this.local);
-      this.mesh = new Mesh(profile.id, group.iceServers, this.local, {
+      this.applyMic();
+      this.meter.watch(profile.id, this.mic.stream);
+      this.mesh = new Mesh(profile.id, group.iceServers, this.mic.stream, {
         send: (to, payload) => {
           commands.signalSend(to, payload).catch((e) => console.warn("[rtc] envio", e));
         },
-        onStream: (id, stream) => {
-          this.remote = { ...this.remote, [id]: stream };
-          this.meter.watch(id, stream);
-        },
+        onMedia: (id, kind, stream) => this.setRemote(id, kind, stream),
         onClosed: (id) => {
-          const { [id]: _, ...rest } = this.remote;
-          this.remote = rest;
-          this.meter.unwatch(id);
+          for (const kind of ["audio", "cam", "screen"] as const) this.setRemote(id, kind, null);
         },
       });
       await commands.channelJoin(channel);
-      await this.publishMedia();
       this.channel = channel;
+      await this.armPtt();
+      await this.publishMedia();
       this.reconcile(group.members);
     } catch (e) {
       this.error = String(e);
       this.teardown();
+      this.channel = null;
     } finally {
       this.joining = false;
     }
@@ -82,7 +112,7 @@ class CallStore {
       return;
     }
     this.muted = !this.muted;
-    setAudioEnabled(this.local, !this.muted);
+    this.applyMic();
     await this.publishMedia();
   }
 
@@ -95,34 +125,247 @@ class CallStore {
     } else {
       this.muted = this.mutedBeforeDeafen;
     }
-    setAudioEnabled(this.local, !this.muted);
+    this.applyMic();
     await this.publishMedia();
+  }
+
+  async toggleCam(): Promise<void> {
+    if (!this.mesh) return;
+    if (this.camOn) {
+      this.stopCam();
+    } else {
+      try {
+        this.localCam = await getCamera(settings.camId, this.camPreset());
+      } catch {
+        this.error = "Não consegui abrir a câmera. Ela está conectada e liberada pro app?";
+        return;
+      }
+      this.camOn = true;
+      this.mesh.setVideoBitrate("cam", this.camPreset().maxBitrate);
+      this.mesh.setVideo("cam", this.localCam);
+    }
+    await this.publishMedia();
+  }
+
+  async toggleScreen(): Promise<void> {
+    if (!this.mesh) return;
+    if (this.screenOn) {
+      this.stopScreen();
+    } else {
+      try {
+        this.localScreen = await getScreen(SCREEN_PRESETS[settings.screenQuality]);
+      } catch {
+        return; // Cancelou o seletor.
+      }
+      // Quando a pessoa clica em "Parar de compartilhar" do Windows.
+      this.localScreen.getVideoTracks()[0]?.addEventListener("ended", () => {
+        if (this.screenOn) {
+          this.stopScreen();
+          void this.publishMedia();
+        }
+      });
+      this.screenOn = true;
+      this.mesh.setVideoBitrate("screen", SCREEN_PRESETS[settings.screenQuality].maxBitrate);
+      this.mesh.setVideo("screen", this.localScreen);
+    }
+    await this.publishMedia();
+  }
+
+  /** Troca de microfone no meio da chamada. */
+  async setMic(deviceId: string | null): Promise<void> {
+    settings.micId = deviceId;
+    settings.save();
+    if (!this.mic) return;
+    try {
+      await this.mic.setDevice(deviceId);
+      this.applyMic();
+    } catch {
+      this.error = "Não consegui trocar de microfone.";
+    }
+  }
+
+  /** Troca de câmera no meio da chamada. */
+  async setCam(deviceId: string | null): Promise<void> {
+    settings.camId = deviceId;
+    settings.save();
+    if (!this.camOn || !this.mesh) return;
+    try {
+      const next = await getCamera(deviceId, this.camPreset());
+      stopStream(this.localCam);
+      this.localCam = next;
+      this.mesh.setVideo("cam", next);
+    } catch {
+      this.error = "Não consegui trocar de câmera.";
+    }
+  }
+
+  /** Troca a qualidade da câmera, inclusive com ela ligada. */
+  async setCamQuality(quality: Quality): Promise<void> {
+    settings.camQuality = quality;
+    settings.save();
+    await this.applyCamPreset();
+  }
+
+  /** Troca a qualidade da tela, inclusive no meio do compartilhamento. */
+  async setScreenQuality(quality: Quality): Promise<void> {
+    settings.screenQuality = quality;
+    settings.save();
+    const preset = SCREEN_PRESETS[quality];
+    this.mesh?.setVideoBitrate("screen", preset.maxBitrate);
+    await applyPreset(this.localScreen, preset, "screen");
+  }
+
+  /** Qualidade que a câmera está usando agora, já com o limite de 3 câmeras. */
+  get camQualityInUse(): Quality {
+    const heavy = settings.camQuality === "alta" || settings.camQuality === "fluida";
+    return this.crowded && heavy ? "media" : settings.camQuality;
+  }
+
+  /** Volume do seu microfone, de 0 a 2. */
+  setMicVolume(volume: number): void {
+    settings.micVolume = volume;
+    settings.save();
+    this.mic?.setVolume(volume);
+  }
+
+  /** Microfone sempre aberto ou só enquanto segura a tecla. */
+  async setVoiceMode(mode: VoiceMode): Promise<void> {
+    settings.voiceMode = mode;
+    settings.save();
+    await this.armPtt();
+    this.applyMic();
+  }
+
+  /** Troca a tecla do apertar pra falar. */
+  async setPttKey(key: string): Promise<void> {
+    settings.pttKey = key;
+    settings.save();
+    await this.armPtt();
+  }
+
+  /** Você está mandando voz agora (sem mudo e, no apertar pra falar, segurando a tecla). */
+  get transmitting(): boolean {
+    return !this.muted && (settings.voiceMode === "aberto" || this.pttDown);
+  }
+
+  async setNoiseSuppression(on: boolean): Promise<void> {
+    settings.noiseSuppression = on;
+    settings.save();
+    await this.mic?.setSuppression(on);
+  }
+
+  setSpeaker(deviceId: string | null): void {
+    settings.speakerId = deviceId;
+    settings.save();
   }
 
   /** Abre e fecha conexões conforme a lista de membros muda. */
   reconcile(members: MemberView[]): void {
     if (!this.mesh || !this.channel) return;
-    const peers = members
-      .filter((m) => !m.isMe && m.online && m.channel === this.channel)
-      .map((m) => m.id);
-    this.mesh.reconcile(peers);
+    // Canal apagado por alguém: sai dele.
+    if (group.channels.length && !group.hasChannel(this.channel)) {
+      void this.leave();
+      return;
+    }
+    const inside = members.filter((m) => m.online && m.channel === this.channel);
+    this.mesh.reconcile(inside.filter((m) => !m.isMe).map((m) => m.id));
+
+    const crowded = inside.filter((m) => m.cam).length > MAX_HD_CAMS;
+    if (crowded !== this.crowded) {
+      this.crowded = crowded;
+      void this.applyCamPreset();
+    }
   }
 
   handleSignal(from: string, payload: string): void {
     void this.mesh?.handleSignal(from, payload);
   }
 
+  private camPreset(): VideoPreset {
+    return CAM_PRESETS[this.camQualityInUse];
+  }
+
+  private async applyCamPreset(): Promise<void> {
+    const preset = this.camPreset();
+    this.mesh?.setVideoBitrate("cam", preset.maxBitrate);
+    await applyPreset(this.localCam, preset, "cam");
+  }
+
+  private setRemote(id: string, kind: MediaKind, stream: MediaStream | null): void {
+    const key = kind === "audio" ? "remoteAudio" : kind === "cam" ? "remoteCam" : "remoteScreen";
+    const { [id]: _, ...rest } = this[key];
+    this[key] = stream ? { ...rest, [id]: stream } : rest;
+    if (kind === "audio") {
+      if (stream) this.meter.watch(id, stream);
+      else this.meter.unwatch(id);
+    }
+  }
+
   private async publishMedia(): Promise<void> {
-    await commands.mediaStateSet(!this.muted, false, false).catch(() => {});
+    await commands.mediaStateSet(!this.muted, this.camOn, this.screenOn).catch(() => {});
+  }
+
+  private stopCam(): void {
+    this.mesh?.setVideo("cam", null);
+    stopStream(this.localCam);
+    this.localCam = null;
+    this.camOn = false;
+  }
+
+  private stopScreen(): void {
+    this.mesh?.setVideo("screen", null);
+    stopStream(this.localScreen);
+    this.localScreen = null;
+    this.screenOn = false;
+  }
+
+  private releasePtt: (() => Promise<void>) | null = null;
+
+  /** Liga o microfone só quando deve: sem mudo e, no apertar pra falar, com a tecla apertada. */
+  private applyMic(): void {
+    this.mic?.setEnabled(this.transmitting);
+  }
+
+  /**
+   * Registra a tecla do apertar pra falar enquanto estiver num canal com esse
+   * modo ligado, e solta quando não. A tecla fica reservada pro app só nesse
+   * tempo, pra não atrapalhar o resto do Windows.
+   */
+  private async armPtt(): Promise<void> {
+    await this.disarmPtt();
+    if (!this.channel || settings.voiceMode !== "apertar") return;
+    try {
+      this.releasePtt = await shortcut.hold(settings.pttKey, (down) => {
+        this.pttDown = down;
+        this.applyMic();
+      });
+    } catch (e) {
+      console.warn("[ptt] tecla", settings.pttKey, e);
+      this.error = settings.pttKey.startsWith("Mouse")
+        ? `Não consegui escutar o ${shortcutLabel(settings.pttKey)} pra falar. Escolha uma tecla em Ajustes.`
+        : `Não consegui usar a tecla ${shortcutLabel(settings.pttKey)} pra falar: outro app já usa. Escolha outra em Ajustes.`;
+    }
+  }
+
+  private async disarmPtt(): Promise<void> {
+    const release = this.releasePtt;
+    this.releasePtt = null;
+    this.pttDown = false;
+    if (release) await release().catch((e) => console.warn("[ptt] soltar", e));
   }
 
   private teardown(): void {
+    void this.disarmPtt();
+    this.stopCam();
+    this.stopScreen();
     this.mesh?.closeAll();
     this.mesh = null;
     this.meter.clear();
-    stopStream(this.local);
-    this.local = null;
-    this.remote = {};
+    this.mic?.close();
+    this.mic = null;
+    this.remoteAudio = {};
+    this.remoteCam = {};
+    this.remoteScreen = {};
     this.speaking = {};
   }
 }

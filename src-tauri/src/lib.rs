@@ -5,13 +5,15 @@
 //! [`commands`]. Regra de negócio fica no `jambo-core`.
 
 mod commands;
+mod logs;
+mod mouse;
 mod state;
+mod tray;
 
 use std::path::PathBuf;
 
 use jambo_core::{CoreEvent, Node, NodeConfig};
 use tauri::{Emitter, Manager, RunEvent};
-use tracing_subscriber::EnvFilter;
 
 use crate::state::AppState;
 
@@ -20,42 +22,72 @@ pub mod event {
     pub const PRESENCE_UPDATED: &str = "presence_updated";
     pub const SIGNAL_RECEIVED: &str = "signal_received";
     pub const NET_STATUS: &str = "net_status";
+    pub const NET_REPORT: &str = "net_report";
+    pub const GROUP_UPDATED: &str = "group_updated";
 }
 
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,jambo_core=debug")),
-        )
-        .init();
-
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Um app só por PC: abrir de novo (pelo atalho, por exemplo) só traz a
+    // janela que já está na bandeja. Com `JAMBO_DATA_DIR`, nos testes com
+    // dois apps no mesmo PC, a trava fica desligada.
+    if std::env::var_os("JAMBO_DATA_DIR").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main(app);
+        }));
+    }
+    let app = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        // Atalho global do "apertar pra falar", que vale com o jogo na frente.
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState::default())
         .setup(|app| {
             let data_dir = data_dir(app.handle())?;
+            // O log liga aqui porque a pasta de dados só existe depois do setup.
+            if let Some(guard) = logs::init(&data_dir) {
+                app.manage(guard);
+            }
+            tracing::info!(
+                versao = env!("CARGO_PKG_VERSION"),
+                pasta = %data_dir.display(),
+                "Jambo Talk abrindo"
+            );
+            tray::install(app.handle())?;
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 start_node(handle, data_dir).await;
             });
             Ok(())
         })
+        .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
             commands::profile_get,
             commands::profile_save,
             commands::group_get,
             commands::presence_get,
             commands::net_status_get,
+            commands::net_report_get,
+            commands::net_recheck,
+            commands::channel_create,
+            commands::channel_rename,
+            commands::channel_delete,
+            commands::group_rename,
             commands::channel_join,
             commands::channel_leave,
             commands::media_state_set,
             commands::signal_send,
+            commands::log_write,
+            commands::logs_open,
+            commands::ptt_mouse_start,
+            commands::ptt_mouse_stop,
         ])
         .build(tauri::generate_context!())
         .expect("não consegui montar o app");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
+            tracing::info!("Jambo Talk fechando");
             if let Some(node) = handle.state::<AppState>().node() {
                 tauri::async_runtime::block_on(node.shutdown());
             }
@@ -65,7 +97,7 @@ pub fn run() {
 
 /// Pasta de dados do app. `JAMBO_DATA_DIR` troca a pasta, pra rodar dois
 /// apps no mesmo PC durante os testes.
-fn data_dir(handle: &tauri::AppHandle) -> tauri::Result<PathBuf> {
+pub(crate) fn data_dir(handle: &tauri::AppHandle) -> tauri::Result<PathBuf> {
     match std::env::var_os("JAMBO_DATA_DIR") {
         Some(dir) => Ok(PathBuf::from(dir)),
         None => handle.path().app_data_dir(),
@@ -89,6 +121,8 @@ async fn start_node(handle: tauri::AppHandle, data_dir: PathBuf) {
             CoreEvent::Presence(members) => handle.emit(event::PRESENCE_UPDATED, members),
             CoreEvent::Signal(signal) => handle.emit(event::SIGNAL_RECEIVED, signal),
             CoreEvent::Net(status) => handle.emit(event::NET_STATUS, status),
+            CoreEvent::Report(report) => handle.emit(event::NET_REPORT, report),
+            CoreEvent::Group(group) => handle.emit(event::GROUP_UPDATED, group),
         };
         if let Err(err) = sent {
             tracing::warn!("não consegui avisar o front: {err}");

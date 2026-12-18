@@ -13,10 +13,11 @@
   let { channel }: { channel: string } = $props();
 
   const inside = $derived(group.inChannel(channel));
+  const name = $derived(group.channelName(channel));
   const title = $derived(
     inside.length === 0
-      ? `Ninguém no ${channel} ainda`
-      : `${joinNames(inside.map((m) => m.name))} ${inside.length === 1 ? "está" : "estão"} no ${channel}`,
+      ? `Ninguém no ${name} ainda`
+      : `${joinNames(inside.map((m) => m.name))} ${inside.length === 1 ? "está" : "estão"} no ${name}`,
   );
 </script>
 

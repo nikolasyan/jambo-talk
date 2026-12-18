@@ -2,7 +2,10 @@
 #
 # Antes de usar, crie em Settings › Secrets and variables › Actions:
 #   - secret JAMBO_GROUP_CODE: o código do grupo (nunca vai pro repositório)
-#   - variável JAMBO_GROUP_NAME (opcional): o nome que aparece na barra de canais
+#   - secret TAURI_SIGNING_PRIVATE_KEY: o conteúdo do arquivo .chaves/jambo-talk-updater.key,
+#     que assina cada versão pra atualização automática aceitar
+#   - secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD (opcional): a senha da chave, se tiver
+#   - variável JAMBO_GROUP_NAME (opcional): o nome inicial do grupo
 name: Release
 
 on:
@@ -20,12 +23,18 @@ jobs:
     env:
       JAMBO_GROUP_CODE: ${{ secrets.JAMBO_GROUP_CODE }}
       JAMBO_GROUP_NAME: ${{ vars.JAMBO_GROUP_NAME }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - name: Conferir o código do grupo
         shell: bash
         run: |
           if [ -z "$JAMBO_GROUP_CODE" ]; then
             echo "::error::Crie o secret JAMBO_GROUP_CODE antes de lançar uma versão."
+            exit 1
+          fi
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Crie o secret TAURI_SIGNING_PRIVATE_KEY (a chave de .chaves/) antes de lançar uma versão."
             exit 1
           fi
 
@@ -48,6 +57,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Jambo Talk ${{ github.ref_name }}"
-          releaseBody: "Baixe o instalador (.exe) aqui embaixo e rode no Windows."
+          releaseBody: "Baixe o instalador (.exe) aqui embaixo e rode no Windows. Quem já tem o app recebe esta versão sozinho."
+          includeUpdaterJson: true
           releaseDraft: false
           prerelease: false

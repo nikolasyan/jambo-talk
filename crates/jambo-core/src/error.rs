@@ -32,6 +32,15 @@ pub enum CoreError {
 
     #[error("identificador de membro inválido")]
     BadMemberId,
+
+    #[error("o nome passou de {max} letras")]
+    NameTooLong { max: usize },
+
+    #[error("o grupo já tem o máximo de {max} canais")]
+    TooManyChannels { max: usize },
+
+    #[error("o canal Geral não pode ser apagado")]
+    CannotDeleteGeneral,
 }
 
 pub type Result<T, E = CoreError> = std::result::Result<T, E>;

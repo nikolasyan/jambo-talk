@@ -5,6 +5,7 @@
   import Noise from "../lib/components/Noise.svelte";
   import { avatarFromFile } from "../lib/image";
   import { profile } from "../lib/stores/profile.svelte";
+  import { ui } from "../lib/stores/ui.svelte";
 
   let name = $state("");
   let avatar = $state<string | null>(null);
@@ -28,6 +29,8 @@
     error = null;
     try {
       await profile.save(name, avatar);
+      // Primeira vez: testa a conexão antes de ir pros canais.
+      ui.showDiagnostics();
     } catch (e) {
       error = String(e);
     } finally {
@@ -50,7 +53,7 @@
       {#if avatar}
         <img src={avatar} alt="Sua foto" />
       {:else}
-        <Icon name="camera" size={30} />
+        <Icon name="image-plus" size={32} />
       {/if}
       <span class="sr-only">Escolher foto</span>
     </label>
