@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissões da janela principal: só o básico do Tauri, eventos incluídos.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,71 @@
+//! Tipos que atravessam a ponte com o front.
+//!
+//! Cada um deriva `TS`, então o `cargo test` gera o mesmo tipo em TypeScript
+//! em `src/lib/api/types/`. Assim o contrato entre front e back não sai de
+//! sincronia.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// O próprio perfil: id, nome e foto.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProfileView {
+    /// Id do membro (chave pública do iroh, em z-base-32).
+    pub id: String,
+    /// `None` até a pessoa passar pela tela de entrada.
+    pub name: Option<String>,
+    /// Foto em data URL, ou `None`.
+    pub avatar: Option<String>,
+}
+
+/// Um membro do grupo, como aparece nas listas.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemberView {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub online: bool,
+    pub is_me: bool,
+    /// Canal de voz em que está, ou `None`.
+    pub channel: Option<String>,
+    pub mic: bool,
+    pub cam: bool,
+    pub screen: bool,
+}
+
+/// Estado da conexão com o grupo.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum NetStatus {
+    /// Abrindo o endpoint do iroh.
+    Starting,
+    /// Na rede, procurando os amigos na DHT.
+    Searching,
+    /// Conectado a pelo menos um amigo.
+    Connected,
+}
+
+/// Nome do grupo, canais e servidores STUN.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GroupInfo {
+    pub name: String,
+    pub channels: Vec<String>,
+    pub stun_servers: Vec<String>,
+}
+
+/// Mensagem do WebRTC que chegou de outro membro.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SignalFrom {
+    pub from: String,
+    /// JSON montado pelo front: uma descrição SDP ou um candidato ICE.
+    pub payload: String,
+}

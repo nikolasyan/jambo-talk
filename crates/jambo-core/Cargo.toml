@@ -1,0 +1,23 @@
+[package]
+name = "jambo-core"
+description = "Núcleo do Jambo Talk: identidade, presença e sinalização entre os PCs, sem servidor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+distributed-topic-tracker = "0.3.8"
+ed25519-dalek = "3"
+iroh = "1.7"
+iroh-gossip = "0.103"
+postcard = { version = "1", features = ["use-std"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

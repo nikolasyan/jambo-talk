@@ -1,0 +1,39 @@
+# Confere o núcleo em Rust e o front a cada push e pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  core:
+    name: Núcleo em Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: swatinem/rust-cache@v2
+      - run: cargo fmt -p jambo-core --check
+      - run: cargo clippy -p jambo-core --all-targets -- -D warnings
+      - run: cargo test -p jambo-core
+      - name: Tipos do front em dia com o Rust
+        run: git diff --exit-code src/lib/api/types
+
+  front:
+    name: Front em Svelte
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build

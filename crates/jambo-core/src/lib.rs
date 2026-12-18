@@ -1,0 +1,27 @@
+//! Núcleo do Jambo Talk.
+//!
+//! Tudo o que não depende de tela mora aqui, sem nenhuma dependência do Tauri,
+//! pra poder ser testado com `cargo test`:
+//!
+//! - [`config`]: código e nome do grupo, canais e servidores STUN.
+//! - [`identity`]: a chave do iroh, que é a identidade de cada PC.
+//! - [`store`]: perfil e membros já vistos, salvos em JSON no disco.
+//! - [`wire`]: o formato das mensagens trocadas entre os PCs, assinadas.
+//! - [`presence`]: quem está online, em qual canal, com mic e câmera.
+//! - [`node`]: liga tudo à rede: endpoint do iroh, gossip e descoberta pela DHT.
+//!
+//! O app Tauri (`src-tauri`) só traduz os comandos do front em chamadas ao
+//! [`Node`] e repassa os [`CoreEvent`] pro front.
+
+pub mod config;
+pub mod error;
+pub mod identity;
+pub mod node;
+pub mod presence;
+pub mod store;
+pub mod views;
+pub mod wire;
+
+pub use error::CoreError;
+pub use node::{CoreEvent, Node, NodeConfig};
+pub use views::{GroupInfo, MemberView, NetStatus, ProfileView, SignalFrom};

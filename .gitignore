@@ -1,0 +1,14 @@
+# Dependências e builds
+node_modules/
+dist/
+target/
+
+# Gerado pelo Tauri a cada build
+src-tauri/gen/
+
+# Segredos e coisas locais
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db

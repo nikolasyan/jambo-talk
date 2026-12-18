@@ -1,0 +1,53 @@
+# Gera o instalador do Windows e publica nos Releases quando uma tag v* sobe.
+#
+# Antes de usar, crie em Settings › Secrets and variables › Actions:
+#   - secret JAMBO_GROUP_CODE: o código do grupo (nunca vai pro repositório)
+#   - variável JAMBO_GROUP_NAME (opcional): o nome que aparece na barra de canais
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Instalador do Windows
+    runs-on: windows-latest
+    env:
+      JAMBO_GROUP_CODE: ${{ secrets.JAMBO_GROUP_CODE }}
+      JAMBO_GROUP_NAME: ${{ vars.JAMBO_GROUP_NAME }}
+    steps:
+      - name: Conferir o código do grupo
+        shell: bash
+        run: |
+          if [ -z "$JAMBO_GROUP_CODE" ]; then
+            echo "::error::Crie o secret JAMBO_GROUP_CODE antes de lançar uma versão."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Jambo Talk ${{ github.ref_name }}"
+          releaseBody: "Baixe o instalador (.exe) aqui embaixo e rode no Windows."
+          releaseDraft: false
+          prerelease: false

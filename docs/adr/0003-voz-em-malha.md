@@ -1,0 +1,25 @@
+# ADR 0003 — Voz em malha pelo WebRTC
+
+**Estado:** aceita · Sprint 1
+
+## Contexto
+
+Grupo de até 6 pessoas, sem servidor de mídia.
+
+## Decisão
+
+- Cada pessoa no canal abre uma conexão WebRTC com cada outra (malha).
+- A negociação usa o padrão de **negociação perfeita**: os dois lados podem
+  oferecer ao mesmo tempo, e o lado "educado" (o de id maior) cede.
+- Candidatos que chegam antes da descrição ficam guardados até ela chegar,
+  porque o gossip não garante ordem.
+- STUN públicos (Google e Cloudflare) pra descobrir o endereço público. Sem
+  TURN na v1.
+
+## Consequências
+
+- Nenhum servidor de mídia, e a voz vai pelo caminho mais curto.
+- Cada PC envia o próprio áudio pra todos os outros: com 6 pessoas, 5 envios.
+  Pra voz é pouco; com vídeo, a resolução vai precisar cair (Sprint 3).
+- Em rede muito fechada a conexão pode falhar. Plano B: passar a mídia por
+  dentro do iroh, que tem servidores de reserva.
