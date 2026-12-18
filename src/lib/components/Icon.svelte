@@ -16,6 +16,7 @@
     | "minimize"
     | "chevron-left"
     | "chevron-up"
+    | "chevrons-right"
     | "check"
     | "x"
     | "alert"
@@ -55,6 +56,7 @@
     minimize: "M4 14h6v6 M20 10h-6V4 M14 10l7-7 M3 21l7-7",
     "chevron-left": "m15 18-6-6 6-6",
     "chevron-up": "m18 15-6-6-6 6",
+    "chevrons-right": "m6 17 5-5-5-5 M13 17l5-5-5-5",
     check: "M20 6 9 17l-5-5",
     x: "M18 6 6 18 M6 6l12 12",
     alert: "M12 9v4 M12 17h.01 M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",

@@ -158,6 +158,7 @@
 
 <main class="screen">
   <Noise />
+  <div class="scroll">
   <section class="card" aria-live="polite">
     <Brand size={32} />
     <div class="intro">
@@ -204,19 +205,29 @@
       <button class="primary" onclick={() => ui.showChannels()}>Ir pros canais</button>
     </div>
   </section>
+  </div>
 </main>
 
 <style>
+  /* O fundo animado fica parado cobrindo a janela; só o conteúdo rola por
+     cima dele quando a janela é baixa. A margem automática do cartão
+     centraliza sem cortar o topo. */
   .screen {
     position: relative;
     height: 100%;
-    overflow: auto;
+    overflow: hidden;
+  }
+  .scroll {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
     padding: 40px 24px;
   }
   .card {
+    margin: auto 0;
     position: relative;
     width: 100%;
     max-width: 560px;

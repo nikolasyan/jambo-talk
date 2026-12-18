@@ -10,6 +10,7 @@
   import { onSignal } from "./lib/api";
   import Ajustes from "./lib/components/Ajustes.svelte";
   import Brand from "./lib/components/Brand.svelte";
+  import Loader from "./lib/components/Loader.svelte";
   import RemoteAudio from "./lib/components/RemoteAudio.svelte";
   import UpdateBanner from "./lib/components/UpdateBanner.svelte";
   import VolumeMenu from "./lib/components/VolumeMenu.svelte";
@@ -52,14 +53,14 @@
   {#if !ready}
     <div class="splash">
       <Brand size={48} stacked />
-      <p>Conectando…</p>
+      <Loader size={64} label="Conectando…" />
     </div>
   {:else if fatal}
     <div class="splash">
       <Brand size={48} stacked />
       <p role="alert">{fatal}</p>
     </div>
-  {:else if !profile.name}
+  {:else if !profile.name || !profile.groupCode}
     <Entrar />
   {:else if ui.view === "diagnostico"}
     <Diagnostico />

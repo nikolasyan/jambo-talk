@@ -23,6 +23,9 @@ use crate::{channels::GroupState, error::Result};
 pub struct SavedProfile {
     pub name: Option<String>,
     pub avatar: Option<String>,
+    /// Código do grupo que a pessoa digitou. Fica só neste PC.
+    #[serde(default)]
+    pub group_code: Option<String>,
 }
 
 /// Um membro que já apareceu alguma vez.
@@ -110,6 +113,7 @@ mod tests {
         let profile = SavedProfile {
             name: Some("Níkolas".into()),
             avatar: None,
+            group_code: Some("codigo-de-teste-123".into()),
         };
         store.save_profile(&profile).unwrap();
 

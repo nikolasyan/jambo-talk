@@ -15,4 +15,8 @@ name: string | null,
 /**
  * Foto em data URL, ou `None`.
  */
-avatar: string | null, };
+avatar: string | null, 
+/**
+ * Código do grupo salvo neste PC, ou `None` antes de digitar.
+ */
+groupCode: string | null, };

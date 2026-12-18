@@ -1,5 +1,5 @@
-﻿<script lang="ts">
-  /** Ajustes de Ã¡udio e vÃ­deo: microfone, saÃ­da de som, cÃ¢mera e supressor. */
+<script lang="ts">
+  /** Ajustes de áudio e vídeo: microfone, saída de som, câmera e supressor. */
   import { onMount } from "svelte";
 
   import { commands } from "../api";
@@ -8,10 +8,38 @@
   import { settings } from "../stores/settings.svelte";
   import { ui } from "../stores/ui.svelte";
   import { updates } from "../stores/updates.svelte";
+  import { MIN_GROUP_CODE } from "../groupCode";
   import { shortcutFrom, shortcutFromMouse, shortcutLabel } from "../keys";
+  import { profile } from "../stores/profile.svelte";
   import Icon from "./Icon.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
+
+  // Código do grupo: escondido por padrão, porque quem tem ele entra no grupo.
+  let showCode = $state(false);
+  let codeCopied = $state(false);
+  let changingCode = $state(false);
+  let newCode = $state("");
+  let codeError = $state<string | null>(null);
+
+  async function copyCode() {
+    await navigator.clipboard.writeText(profile.groupCode ?? "").catch(() => {});
+    codeCopied = true;
+  }
+
+  async function switchGroup(event: SubmitEvent) {
+    event.preventDefault();
+    if (newCode.trim().length < MIN_GROUP_CODE) return;
+    codeError = null;
+    try {
+      await call.leave();
+      await profile.setGroupCode(newCode);
+      changingCode = false;
+      newCode = "";
+    } catch (e) {
+      codeError = String(e);
+    }
+  }
 
   /** Esperando a pessoa apertar a tecla nova do apertar pra falar. */
   let recording = $state(false);
@@ -60,10 +88,31 @@
       <button class="close" aria-label="Fechar" onclick={onclose}><Icon name="x" /></button>
     </header>
 
+    <div class="group-code">
+      <span class="caption">Código do grupo</span>
+      <div class="code-row">
+        <code>{showCode ? profile.groupCode : "•".repeat(16)}</code>
+        <button class="small" onclick={() => (showCode = !showCode)}>{showCode ? "Esconder" : "Mostrar"}</button>
+        <button class="small" onclick={copyCode}>{codeCopied ? "Copiado!" : "Copiar"}</button>
+      </div>
+      <span class="help">Mande só pra quem é da galera: quem tem o código entra no grupo.</span>
+      {#if changingCode}
+        <form class="code-row" onsubmit={switchGroup}>
+          <input bind:value={newCode} placeholder="Código do outro grupo" autocomplete="off" spellcheck="false" />
+          <button class="small" type="submit" disabled={newCode.trim().length < MIN_GROUP_CODE}>Entrar</button>
+          <button class="small" type="button" onclick={() => (changingCode = false)}>Cancelar</button>
+        </form>
+        <span class="help">Você sai do grupo atual: canais e membros dele somem deste PC.</span>
+        {#if codeError}<span class="error">{codeError}</span>{/if}
+      {:else}
+        <button class="link" onclick={() => (changingCode = true)}>Entrar em outro grupo</button>
+      {/if}
+    </div>
+
     <label>
       <span>Microfone</span>
       <select value={settings.micId ?? ""} onchange={(e) => call.setMic(value(e.currentTarget.value))}>
-        <option value="">PadrÃ£o do Windows</option>
+        <option value="">Padrão do Windows</option>
         {#each settings.devices.mics as d, i (d.deviceId)}
           {#if d.deviceId !== "default" && d.deviceId !== "communications"}
             <option value={d.deviceId}>{label(d, i, "Microfone")}</option>
@@ -73,36 +122,36 @@
     </label>
 
     <label>
-      <span>SaÃ­da de som</span>
+      <span>Saída de som</span>
       <select value={settings.speakerId ?? ""} onchange={(e) => call.setSpeaker(value(e.currentTarget.value))}>
-        <option value="">PadrÃ£o do Windows</option>
+        <option value="">Padrão do Windows</option>
         {#each settings.devices.speakers as d, i (d.deviceId)}
           {#if d.deviceId !== "default" && d.deviceId !== "communications"}
-            <option value={d.deviceId}>{label(d, i, "SaÃ­da")}</option>
+            <option value={d.deviceId}>{label(d, i, "Saída")}</option>
           {/if}
         {/each}
       </select>
     </label>
 
     <label>
-      <span>CÃ¢mera</span>
+      <span>Câmera</span>
       <select value={settings.camId ?? ""} onchange={(e) => call.setCam(value(e.currentTarget.value))}>
-        <option value="">PadrÃ£o do Windows</option>
+        <option value="">Padrão do Windows</option>
         {#each settings.devices.cams as d, i (d.deviceId)}
-          <option value={d.deviceId}>{label(d, i, "CÃ¢mera")}</option>
+          <option value={d.deviceId}>{label(d, i, "Câmera")}</option>
         {/each}
       </select>
     </label>
 
     <div class="row">
       <label>
-        <span>Qualidade da cÃ¢mera</span>
+        <span>Qualidade da câmera</span>
         <select
           value={settings.camQuality}
           onchange={(e) => call.setCamQuality(e.currentTarget.value as Quality)}
         >
           {#each QUALITIES as q (q)}
-            <option value={q}>{CAM_PRESETS[q].label} Â· {CAM_PRESETS[q].hint}</option>
+            <option value={q}>{CAM_PRESETS[q].label} · {CAM_PRESETS[q].hint}</option>
           {/each}
         </select>
       </label>
@@ -113,14 +162,14 @@
           onchange={(e) => call.setScreenQuality(e.currentTarget.value as Quality)}
         >
           {#each QUALITIES as q (q)}
-            <option value={q}>{SCREEN_PRESETS[q].label} Â· {SCREEN_PRESETS[q].hint}</option>
+            <option value={q}>{SCREEN_PRESETS[q].label} · {SCREEN_PRESETS[q].hint}</option>
           {/each}
         </select>
       </label>
     </div>
 
     {#if !settings.devices.mics.some((d) => d.label)}
-      <p class="hint">Os nomes dos aparelhos aparecem depois que vocÃª entra num canal pela primeira vez.</p>
+      <p class="hint">Os nomes dos aparelhos aparecem depois que você entra num canal pela primeira vez.</p>
     {/if}
 
     <label>
@@ -195,11 +244,41 @@
     <label class="switch">
       <input
         type="checkbox"
+        checked={settings.animatedBackground}
+        onchange={(e) => {
+          settings.animatedBackground = e.currentTarget.checked;
+          settings.save();
+        }}
+      />
+      <span>
+        <strong>Fundo animado</strong>
+        <small>O fundo que se mexe e segue o mouse. Desligado, fica escuro e parado, mais leve.</small>
+      </span>
+    </label>
+
+    <label class="switch">
+      <input
+        type="checkbox"
+        checked={settings.fancyLoader}
+        onchange={(e) => {
+          settings.fancyLoader = e.currentTarget.checked;
+          settings.save();
+        }}
+      />
+      <span>
+        <strong>Animação de carregamento</strong>
+        <small>A Terra girando com um jambo em órbita enquanto conecta. Desligada, vira uma rodinha simples.</small>
+      </span>
+    </label>
+
+    <label class="switch">
+      <input
+        type="checkbox"
         checked={settings.noiseSuppression}
         onchange={(e) => call.setNoiseSuppression(e.currentTarget.checked)}
       />
       <span>
-        <strong>Supressor de ruÃ­do</strong>
+        <strong>Supressor de ruído</strong>
         <small>Tira ventilador, teclado e barulho de fundo da sua voz (RNNoise).</small>
       </span>
     </label>
@@ -213,20 +292,48 @@
         }}
       >
         <Icon name="refresh" size={18} />
-        Testar conexÃ£o
+        Testar conexão
       </button>
       <button class="ghost" onclick={() => commands.logsOpen().catch((e) => console.warn(e))}>
         <Icon name="download" size={18} />
         Abrir pasta dos logs
       </button>
-      <span class="version">
-        {#if updates.ready}
-          VersÃ£o {updates.version} pronta
-        {:else if updates.version}
-          Baixando a versÃ£o {updates.version}â€¦
-        {/if}
-      </span>
     </footer>
+
+    <div class="updates">
+      <div class="updates-text">
+        <strong>Versão {updates.current ?? "…"}</strong>
+        <span class="help">
+          {#if updates.ready}
+            A versão {updates.version} já foi baixada.
+          {:else if updates.result === "procurando"}
+            Procurando…
+          {:else if updates.version}
+            Baixando a versão {updates.version}… {Math.round(updates.progress * 100)}%
+          {:else if updates.result === "atualizado"}
+            Você já está na versão mais nova.
+          {:else if updates.result === "falhou"}
+            Não consegui conferir agora. Confira a internet e tente de novo.
+          {:else}
+            O app procura sozinho ao abrir e a cada 6 horas.
+          {/if}
+        </span>
+      </div>
+      {#if updates.ready}
+        <button class="ghost" onclick={() => updates.installNow()} disabled={updates.installing}>
+          {updates.installing ? "Instalando…" : "Reiniciar agora"}
+        </button>
+      {:else}
+        <button
+          class="ghost"
+          onclick={() => updates.checkNow(true)}
+          disabled={updates.result === "procurando" || !!updates.version}
+        >
+          <Icon name="refresh" size={18} />
+          Procurar atualizações
+        </button>
+      {/if}
+    </div>
   </div>
 </div>
 
@@ -288,7 +395,7 @@
   }
   .row {
     display: grid;
-    /* minmax(0, â€¦): sem isso a coluna cresce atÃ© caber o texto da opÃ§Ã£o. */
+    /* minmax(0, …): sem isso a coluna cresce até caber o texto da opção. */
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 12px;
   }
@@ -304,6 +411,72 @@
     margin: -4px 0 0;
     font-size: 12px;
     color: var(--muted);
+  }
+  .group-code {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 10px;
+    background: var(--raised);
+  }
+  .caption {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-soft);
+  }
+  .code-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .code-row code,
+  .code-row input {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 13px;
+  }
+  .code-row input {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid #3b2630;
+    background: var(--bg);
+    color: var(--ink);
+  }
+  .small {
+    flex-shrink: 0;
+    height: 32px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--side);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .small:disabled {
+    opacity: 0.5;
+  }
+  .help {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .error {
+    color: var(--pink-soft);
+    font-size: 12px;
+  }
+  .link {
+    align-self: flex-start;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--pink-soft);
+    text-decoration: underline;
+    font-size: 12px;
   }
   .range {
     accent-color: var(--jambo);
@@ -406,9 +579,22 @@
     background: transparent;
     font-weight: 700;
   }
-  .version {
-    margin-left: auto;
-    color: var(--muted);
-    font-size: 12px;
+  .updates {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    border-radius: 10px;
+    background: var(--raised);
+  }
+  .updates-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .updates .ghost:disabled {
+    opacity: 0.5;
   }
 </style>

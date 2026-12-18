@@ -48,6 +48,8 @@ class CallStore {
   localScreen = $state.raw<MediaStream | null>(null);
   /** Quem está falando agora, pelo id. */
   speaking = $state.raw<Record<string, boolean>>({});
+  /** Estado da conexão com cada pessoa, pelo id. */
+  peerState = $state.raw<Record<string, RTCPeerConnectionState>>({});
 
   private mic: MicPipeline | null = null;
   private mesh: Mesh | null = null;
@@ -84,6 +86,11 @@ class CallStore {
         onMedia: (id, kind, stream) => this.setRemote(id, kind, stream),
         onClosed: (id) => {
           for (const kind of ["audio", "cam", "screen"] as const) this.setRemote(id, kind, null);
+          const { [id]: _, ...rest } = this.peerState;
+          this.peerState = rest;
+        },
+        onState: (id, state) => {
+          this.peerState = { ...this.peerState, [id]: state };
         },
       });
       await commands.channelJoin(channel);
@@ -367,6 +374,7 @@ class CallStore {
     this.remoteCam = {};
     this.remoteScreen = {};
     this.speaking = {};
+    this.peerState = {};
   }
 }
 

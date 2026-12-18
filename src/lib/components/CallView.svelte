@@ -16,6 +16,8 @@
   import { shortcutLabel } from "../keys";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import Loader from "./Loader.svelte";
+  import Noise from "./Noise.svelte";
   import QualityMenu from "./QualityMenu.svelte";
   import VideoFrame from "./VideoFrame.svelte";
 
@@ -86,6 +88,14 @@
       />
     {/if}
     {#if tile.kind === "screen"}<span class="live">AO VIVO</span>{/if}
+    {#if !tile.member.isMe}
+      {@const state = call.peerState[tile.member.id]}
+      {#if state === "failed"}
+        <span class="link-state failed">Não conectou · tentando de novo</span>
+      {:else if state !== "connected" && tile.kind === "cam"}
+        <span class="connecting"><Loader size={big ? 72 : 44} label="Conectando…" /></span>
+      {/if}
+    {/if}
     <span class="tag">
       {tile.kind === "screen"
         ? `Tela de ${tile.member.isMe ? "você" : tile.member.name}`
@@ -98,6 +108,7 @@
 {/snippet}
 
 <div class="call" class:expanded={ui.expanded}>
+  <Noise />
   {#if focused}
     <div class="stage">{@render frame(focused, true)}</div>
     {#if strip.length}
@@ -201,10 +212,16 @@
 
 <style>
   .call {
+    position: relative;
+    overflow: hidden;
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+  /* Tudo acima do fundo animado. */
+  .call > :not(:global(.noise)) {
+    position: relative;
   }
   .tiles {
     flex: 1;
@@ -295,6 +312,34 @@
     font-size: 11px;
     font-weight: 800;
     letter-spacing: 0.06em;
+  }
+  /* Selo no canto do quadro enquanto a conexão com a pessoa não fecha. */
+  .link-state {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-radius: 99px;
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .link-state.failed {
+    color: var(--pink-soft);
+  }
+  /* Cobre o quadro de quem ainda está conectando. */
+  .connecting {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: inherit;
+    background: rgba(30, 17, 22, 0.88);
   }
   .waiting {
     color: var(--muted);

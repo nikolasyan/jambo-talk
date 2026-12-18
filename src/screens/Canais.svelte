@@ -31,17 +31,6 @@
         <Icon name="volume" />
         <h2>{group.channelName(selected)}</h2>
         <span class="count">{count ? `${people(count)} no canal` : "Canal vazio"}</span>
-        <button
-          class="members-toggle"
-          class:on={ui.membersOpen}
-          aria-pressed={ui.membersOpen}
-          aria-label={ui.membersOpen ? "Esconder a lista de membros" : "Mostrar a lista de membros"}
-          title={ui.membersOpen ? "Esconder membros" : "Mostrar membros"}
-          onclick={() => ui.toggleMembers()}
-        >
-          <Icon name="users" size={20} />
-          {#if !ui.membersOpen}<span>{group.online.length}</span>{/if}
-        </button>
       </header>
     {/if}
     {#if group.net === "offline" && !expanded}
@@ -63,7 +52,7 @@
     {/if}
   </main>
 
-  {#if !expanded && ui.membersOpen}<MemberList />{/if}
+  {#if !expanded}<MemberList />{/if}
 </div>
 
 <style>
@@ -99,26 +88,6 @@
   .count {
     margin-left: auto;
     font-size: 13px;
-  }
-  .members-toggle {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 36px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--muted);
-    font-size: 13px;
-    font-weight: 700;
-  }
-  .members-toggle:hover {
-    background: var(--raised);
-    color: var(--ink);
-  }
-  .members-toggle.on {
-    color: var(--ink);
   }
   .offline {
     position: relative;

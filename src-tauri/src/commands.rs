@@ -29,6 +29,14 @@ pub async fn profile_save(
         .map_err(|e| e.to_string())
 }
 
+/// Guarda o código do grupo digitado e entra no grupo. Trocar de código
+/// troca de grupo.
+#[tauri::command]
+pub async fn group_code_set(state: State<'_, AppState>, code: String) -> Reply<ProfileView> {
+    let node = state.ready().await?;
+    node.set_group_code(code).await.map_err(|e| e.to_string())
+}
+
 /// Nome do grupo, canais e servidores STUN. Depois nome e canais chegam
 /// pelo evento `group_updated`.
 #[tauri::command]

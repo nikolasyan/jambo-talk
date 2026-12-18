@@ -64,33 +64,33 @@ arquivo de hoje. Pra ver mais detalhes, rode com `RUST_LOG=debug`.
 ## Código do grupo
 
 O código do grupo é o segredo que faz os PCs se acharem. Ele **não** fica no
-repositório: entra no build pela variável `JAMBO_GROUP_CODE`. Sem ela, o app
-usa um código de desenvolvimento, bom só pra testar.
+app nem no repositório (ADR 0010): na tela de entrada, quem está criando o
+grupo clica em **crie um código novo**, copia e manda pra galera; cada um cola
+o código recebido. Ele fica salvo só no PC de cada um e aparece em
+**Ajustes**, escondido, com os botões de mostrar e copiar.
 
-```powershell
-$env:JAMBO_GROUP_CODE = "um-codigo-longo-e-dificil-de-adivinhar"
-$env:JAMBO_GROUP_NAME = "Nosso grupo"   # opcional
-pnpm tauri build
-```
+Quem tem o código entra no grupo. Se ele vazar, gere um código novo, mande pra
+galera e cada um troca em **Ajustes › Entrar em outro grupo**.
 
-O instalador sai em `target/release/bundle/nsis/`. Todo mundo do grupo precisa
-de um app compilado com o **mesmo** código.
-
-Como o app gera os arquivos da atualização automática, o `tauri build` também
-pede a chave que assina as versões:
+Como o app gera os arquivos da atualização automática, o `tauri build` pede a
+chave que assina as versões:
 
 ```powershell
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content .chaves\jambo-talk-updater.key -Raw
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Read-Host "Senha da chave"
+pnpm.cmd tauri build
 ```
+
+O instalador sai em `target/release/bundle/nsis/` e pode ir pra qualquer um:
+sem o código, ninguém entra no grupo.
 
 ## Lançar uma versão pela galera
 
 1. No GitHub, em **Settings › Secrets and variables › Actions**, crie uma vez:
-   - o secret `JAMBO_GROUP_CODE`, com o código do grupo;
    - o secret `TAURI_SIGNING_PRIVATE_KEY`, com o conteúdo do arquivo
      `.chaves/jambo-talk-updater.key` (a chave fica só no seu PC e nunca vai pro
      repositório; guarde uma cópia, porque sem ela nenhuma versão nova é aceita);
+   - o secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, com a senha dessa chave;
    - se quiser, a variável `JAMBO_GROUP_NAME`, com o nome inicial do grupo.
 2. Suba a versão em `package.json`, `src-tauri/tauri.conf.json` e `Cargo.toml`.
 3. Crie e envie uma tag: `git tag v0.1.0 && git push origin v0.1.0`.

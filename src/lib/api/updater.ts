@@ -4,12 +4,16 @@
  * O app confere os Releases do GitHub (endereço em `tauri.conf.json`), baixa
  * a versão nova e confere a assinatura antes de instalar.
  */
+import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 
 export type { Update };
 
 export const updater = {
+  /** Versão do app instalado, como "0.1.0". */
+  currentVersion: () => getVersion(),
+
   /** Procura versão nova. `null` se já está na última. */
   check: () => check(),
 

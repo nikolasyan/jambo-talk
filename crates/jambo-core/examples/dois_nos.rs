@@ -23,13 +23,13 @@ async fn main() {
 
     let (ana, mut ana_events) = Node::start(NodeConfig {
         data_dir: base.join("ana"),
-        group_code: code.clone(),
+        group_code: Some(code.clone()),
     })
     .await
     .expect("nó da Ana");
     let (beto, mut beto_events) = Node::start(NodeConfig {
         data_dir: base.join("beto"),
-        group_code: code,
+        group_code: Some(code),
     })
     .await
     .expect("nó do Beto");

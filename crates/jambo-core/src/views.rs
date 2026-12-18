@@ -18,6 +18,8 @@ pub struct ProfileView {
     pub name: Option<String>,
     /// Foto em data URL, ou `None`.
     pub avatar: Option<String>,
+    /// Código do grupo salvo neste PC, ou `None` antes de digitar.
+    pub group_code: Option<String>,
 }
 
 /// Um membro do grupo, como aparece nas listas.

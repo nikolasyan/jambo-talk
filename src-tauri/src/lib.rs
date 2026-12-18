@@ -6,6 +6,7 @@
 
 mod commands;
 mod logs;
+mod mixer;
 mod mouse;
 mod state;
 mod tray;
@@ -54,6 +55,7 @@ pub fn run() {
                 "Jambo Talk abrindo"
             );
             tray::install(app.handle())?;
+            mixer::spawn();
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 start_node(handle, data_dir).await;
@@ -64,6 +66,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::profile_get,
             commands::profile_save,
+            commands::group_code_set,
             commands::group_get,
             commands::presence_get,
             commands::net_status_get,

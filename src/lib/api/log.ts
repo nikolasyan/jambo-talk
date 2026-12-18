@@ -37,4 +37,8 @@ export function forwardLogs(): void {
   window.addEventListener("unhandledrejection", (e) => {
     send("error", ["promessa rejeitada:", e.reason]);
   });
+  // A CSP (tauri.conf.json) barrou algo: no log, pra ajustar se for legítimo.
+  document.addEventListener("securitypolicyviolation", (e) => {
+    send("warn", [`CSP barrou ${e.blockedURI || "inline"} em ${e.effectiveDirective}`]);
+  });
 }

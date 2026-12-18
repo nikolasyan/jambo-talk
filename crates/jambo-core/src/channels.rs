@@ -11,6 +11,9 @@
 //! - Cada canal tem um id fixo; renomear muda só o nome, então quem está
 //!   dentro continua dentro.
 //! - O canal Geral (`GENERAL_ID`) sempre existe e não pode ser apagado.
+//! - Mudança com carimbo muito à frente do nosso relógio (mais que
+//!   [`MAX_CLOCK_SKEW_MS`]) é ignorada. Sem isso, um PC com o relógio no
+//!   futuro faria a mudança dele ganhar pra sempre.
 //!
 //! O estado inteiro é pequeno (alguns canais), então ele vai inteiro no
 //! gossip de tempos em tempos, e cada PC funde o que recebe com o que tem.
@@ -20,7 +23,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config,
+    config::{self, MAX_CLOCK_SKEW_MS},
     error::{CoreError, Result},
     views::ChannelView,
 };
@@ -63,9 +66,10 @@ impl<T: Clone + PartialEq> Lww<T> {
         Self { value, stamp }
     }
 
-    /// Fica com o mais recente. Devolve `true` se o valor mudou.
-    fn merge(&mut self, other: &Lww<T>) -> bool {
-        if other.stamp > self.stamp {
+    /// Fica com o mais recente, ignorando carimbos depois de `limit_ms`.
+    /// Devolve `true` se o valor mudou.
+    fn merge(&mut self, other: &Lww<T>, limit_ms: u64) -> bool {
+        if other.stamp.at_ms <= limit_ms && other.stamp > self.stamp {
             let changed = other.value != self.value;
             *self = other.clone();
             changed
@@ -113,20 +117,24 @@ impl Default for GroupState {
 }
 
 impl GroupState {
-    /// Funde o estado que chegou de outro PC. Devolve `true` se algo visível
-    /// mudou.
-    pub fn merge(&mut self, other: &GroupState) -> bool {
-        let mut changed = self.name.merge(&other.name);
+    /// Funde o estado que chegou de outro PC, com `now_ms` sendo o nosso
+    /// relógio. Devolve `true` se algo visível mudou.
+    pub fn merge(&mut self, other: &GroupState, now_ms: u64) -> bool {
+        let limit = now_ms.saturating_add(MAX_CLOCK_SKEW_MS);
+        let mut changed = self.name.merge(&other.name, limit);
         for (id, theirs) in &other.channels {
             if !valid_id(id) {
                 continue;
             }
             match self.channels.get_mut(id) {
                 Some(mine) => {
-                    changed |= mine.name.merge(&theirs.name);
-                    changed |= mine.deleted.merge(&theirs.deleted);
+                    changed |= mine.name.merge(&theirs.name, limit);
+                    changed |= mine.deleted.merge(&theirs.deleted, limit);
                 }
                 None => {
+                    if theirs.name.stamp.at_ms > limit || theirs.deleted.stamp.at_ms > limit {
+                        continue;
+                    }
                     if self.channels.len() >= MAX_CHANNELS * 4 {
                         continue;
                     }
@@ -238,6 +246,9 @@ fn valid_id(id: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Relógio dos testes: bem depois de todos os carimbos usados.
+    const NOW: u64 = 1_000;
+
     fn at(ms: u64, by: &str) -> Stamp {
         Stamp::new(ms, by)
     }
@@ -258,10 +269,10 @@ mod tests {
         let mut ana = GroupState::default();
         let mut beto = GroupState::default();
         ana.create("Jogatina", at(10, "ana")).unwrap();
-        assert!(beto.merge(&ana));
+        assert!(beto.merge(&ana, NOW));
         assert_eq!(names(&beto), ["Geral", "Jogatina"]);
         // Fundir de novo não muda nada.
-        assert!(!beto.merge(&ana));
+        assert!(!beto.merge(&ana, NOW));
     }
 
     #[test]
@@ -271,8 +282,8 @@ mod tests {
         let mut beto = ana.clone();
         ana.rename(&id, "Jogatina", at(20, "ana")).unwrap();
         beto.rename(&id, "Joguinhos", at(30, "beto")).unwrap();
-        ana.merge(&beto);
-        beto.merge(&ana);
+        ana.merge(&beto, NOW);
+        beto.merge(&ana, NOW);
         assert_eq!(ana, beto);
         assert_eq!(names(&ana), ["Geral", "Joguinhos"]);
     }
@@ -285,10 +296,10 @@ mod tests {
         let beto_velho = ana.clone();
         ana.delete(&id, at(20, "ana")).unwrap();
         // O Beto volta com a cópia velha: o canal continua apagado.
-        ana.merge(&beto_velho);
+        ana.merge(&beto_velho, NOW);
         assert_eq!(names(&ana), ["Geral"]);
         let mut beto = beto_velho;
-        beto.merge(&ana);
+        beto.merge(&ana, NOW);
         assert_eq!(names(&beto), ["Geral"]);
     }
 
@@ -299,7 +310,7 @@ mod tests {
         // Nem por uma mensagem forjada.
         let mut forged = state.clone();
         forged.channels.get_mut(GENERAL_ID).unwrap().deleted = Lww::new(true, at(99, "x"));
-        state.merge(&forged);
+        state.merge(&forged, NOW);
         assert!(state.is_live(GENERAL_ID));
     }
 
@@ -308,8 +319,26 @@ mod tests {
         let mut ana = GroupState::default();
         let mut beto = GroupState::default();
         ana.rename_group("Os Jambos", at(5, "ana")).unwrap();
-        beto.merge(&ana);
+        beto.merge(&ana, NOW);
         assert_eq!(beto.name.value, "Os Jambos");
+    }
+
+    #[test]
+    fn carimbo_do_futuro_e_ignorado() {
+        let mut ana = GroupState::default();
+        let id = ana.create("Jogatina", at(10, "ana")).unwrap();
+        let mut beto = ana.clone();
+        // Relógio do Beto 1 hora adiantado: a mudança dele não vale.
+        beto.rename(&id, "Do futuro", at(NOW + 60 * 60 * 1000, "beto"))
+            .unwrap();
+        assert!(!ana.merge(&beto, NOW));
+        // E a Ana continua podendo renomear.
+        ana.rename(&id, "Joguinhos", at(20, "ana")).unwrap();
+        assert_eq!(names(&ana), ["Geral", "Joguinhos"]);
+        // Um pouco adiantado (dentro da folga) ainda vale.
+        beto.rename(&id, "Quase agora", at(NOW + 60_000, "beto"))
+            .unwrap();
+        assert!(ana.merge(&beto, NOW));
     }
 
     #[test]

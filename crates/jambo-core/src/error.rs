@@ -41,6 +41,15 @@ pub enum CoreError {
 
     #[error("o canal Geral não pode ser apagado")]
     CannotDeleteGeneral,
+
+    #[error("o código do grupo precisa ter pelo menos {min} letras")]
+    GroupCodeTooShort { min: usize },
+
+    #[error("o código do grupo passou de {max} letras")]
+    GroupCodeTooLong { max: usize },
+
+    #[error("a foto precisa ser uma imagem JPEG, PNG ou WebP")]
+    InvalidAvatar,
 }
 
 pub type Result<T, E = CoreError> = std::result::Result<T, E>;

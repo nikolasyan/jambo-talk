@@ -21,6 +21,9 @@ export const commands = {
   profileSave: (name: string, avatar: string | null) =>
     invoke<ProfileView>("profile_save", { name, avatar }),
 
+  /** Guarda o código do grupo e entra nele. Trocar de código troca de grupo. */
+  groupCodeSet: (code: string) => invoke<ProfileView>("group_code_set", { code }),
+
   /** Nome do grupo, canais e servidores STUN. Depois chega por `onGroup`. */
   groupGet: () => invoke<GroupInfo>("group_get"),
 

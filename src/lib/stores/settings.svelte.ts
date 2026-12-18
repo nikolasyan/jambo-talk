@@ -20,9 +20,13 @@ type Saved = {
   pttKey: string;
   /** Clicar no nome do canal já entra nele. */
   joinOnClick: boolean;
+  /** Fundo animado que segue o mouse. */
+  animatedBackground: boolean;
+  /** Carregamento com a Terra e o jambo em órbita (desligado: rodinha simples). */
+  fancyLoader: boolean;
   /** Volume do seu microfone, de 0 a 2. */
   micVolume: number;
-  /** Volume de cada pessoa, pelo id, de 0 a 2. Quem não está aqui fica em 1. */
+  /** Volume de cada pessoa, pelo id, de 0 a 4. Quem não está aqui fica em 1. */
   volumes: Record<string, number>;
 };
 
@@ -38,6 +42,8 @@ const DEFAULTS: Saved = {
   voiceMode: "aberto",
   pttKey: "F8",
   joinOnClick: true,
+  animatedBackground: true,
+  fancyLoader: true,
   micVolume: 1,
   volumes: {},
 };
@@ -60,6 +66,8 @@ class SettingsStore {
   voiceMode = $state<VoiceMode>("aberto");
   pttKey = $state("F8");
   joinOnClick = $state(true);
+  animatedBackground = $state(true);
+  fancyLoader = $state(true);
   micVolume = $state(1);
   volumes = $state.raw<Record<string, number>>({});
   devices = $state.raw<Devices>({ mics: [], cams: [], speakers: [] });
@@ -76,6 +84,8 @@ class SettingsStore {
     this.voiceMode = saved.voiceMode;
     this.pttKey = saved.pttKey;
     this.joinOnClick = saved.joinOnClick;
+    this.animatedBackground = saved.animatedBackground;
+    this.fancyLoader = saved.fancyLoader;
     this.micVolume = saved.micVolume;
     this.volumes = saved.volumes;
     navigator.mediaDevices?.addEventListener("devicechange", () => void this.refresh());
@@ -89,7 +99,7 @@ class SettingsStore {
     }
   }
 
-  /** Volume de uma pessoa, de 0 a 2. */
+  /** Volume de uma pessoa, de 0 a 4. */
   volumeOf(id: string): number {
     return this.volumes[id] ?? 1;
   }
@@ -111,6 +121,8 @@ class SettingsStore {
       voiceMode: this.voiceMode,
       pttKey: this.pttKey,
       joinOnClick: this.joinOnClick,
+      animatedBackground: this.animatedBackground,
+      fancyLoader: this.fancyLoader,
       micVolume: this.micVolume,
       volumes: this.volumes,
     };

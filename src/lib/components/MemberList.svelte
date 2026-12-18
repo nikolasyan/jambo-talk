@@ -1,13 +1,34 @@
 <script lang="ts">
-  /** Coluna da direita: quem está online e quem está offline. */
+  /**
+   * Coluna da direita: quem está online e quem está offline. Recolhe pela
+   * setinha do cabeçalho e vira uma faixa fina na borda, que abre de novo.
+   */
   import { call } from "../stores/call.svelte";
   import { group } from "../stores/group.svelte";
+  import { ui } from "../stores/ui.svelte";
   import { volumeMenu } from "../stores/volumeMenu.svelte";
   import Avatar from "./Avatar.svelte";
+  import Icon from "./Icon.svelte";
 </script>
 
+{#if !ui.membersOpen}
+  <button
+    class="rail"
+    aria-label={`Mostrar a lista de membros (${group.online.length} online)`}
+    title="Mostrar membros"
+    onclick={() => ui.toggleMembers()}
+  >
+    <Icon name="users" size={20} />
+    <span>{group.online.length}</span>
+  </button>
+{:else}
 <aside aria-label="Membros">
-  <p class="label">ONLINE — {group.online.length}</p>
+  <div class="head">
+    <p class="label">ONLINE — {group.online.length}</p>
+    <button class="collapse" aria-label="Esconder a lista de membros" title="Esconder membros" onclick={() => ui.toggleMembers()}>
+      <Icon name="chevrons-right" size={18} />
+    </button>
+  </div>
   <ul>
     {#each group.online as m (m.id)}
       <li oncontextmenu={(e) => volumeMenu.show(e, m.id, m.name, m.isMe)}>
@@ -16,7 +37,7 @@
           <strong>{m.name}{m.isMe ? " (você)" : ""}</strong>
           <span>
             {#if m.screen}<em class="live">AO VIVO</em>{/if}
-            {m.channel ? `em ${group.channelName(m.channel)}` : "sem canal"}
+            {m.channel ? `em ${group.channelName(m.channel)}` : "Online"}
           </span>
         </div>
       </li>
@@ -35,6 +56,7 @@
     </ul>
   {/if}
 </aside>
+{/if}
 
 <style>
   aside {
@@ -43,6 +65,48 @@
     overflow-y: auto;
     background: var(--side);
     border-left: 1px solid var(--line);
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: -6px;
+  }
+  .head .label {
+    padding-bottom: 0;
+  }
+  .collapse {
+    display: flex;
+    padding: 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--faint);
+  }
+  .collapse:hover {
+    background: var(--raised);
+    color: var(--ink);
+  }
+  .head + ul {
+    margin-top: 8px;
+  }
+  .rail {
+    flex: 0 0 48px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 20px 0;
+    border: 0;
+    border-left: 1px solid var(--line);
+    background: var(--side);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .rail:hover {
+    color: var(--ink);
+    background: var(--raised);
   }
   .label {
     margin: 0;

@@ -33,6 +33,8 @@ export type MeshHooks = {
   onMedia: (id: string, kind: MediaKind, stream: MediaStream | null) => void;
   /** A conexão com alguém fechou. */
   onClosed: (id: string) => void;
+  /** A conexão com alguém mudou de estado (conectando, conectado, falhou). */
+  onState: (id: string, state: RTCPeerConnectionState) => void;
 };
 
 type Peer = {
@@ -153,6 +155,7 @@ export class Mesh {
   }
 
   private open(id: string): Peer {
+    this.hooks.onState(id, "new");
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     const peer: Peer = {
       pc,
@@ -193,6 +196,7 @@ export class Mesh {
       this.classify(id, peer, stream);
     };
     pc.onconnectionstatechange = () => {
+      this.hooks.onState(id, pc.connectionState);
       if (pc.connectionState === "failed") pc.restartIce();
       if (pc.connectionState === "connected") {
         for (const kind of ["audio", "cam", "screen"] as const) void this.tune(peer, kind);

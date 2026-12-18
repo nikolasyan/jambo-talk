@@ -1,8 +1,9 @@
 <script lang="ts">
   /**
-   * Volume de uma pessoa, de 0 a 200%, só pra você. Abre com o botão direito
+   * Volume de uma pessoa, de 0 a 400%, só pra você. Abre com o botão direito
    * em cima da pessoa (na barra de canais ou no quadro da chamada).
    */
+  import { MAX_VOLUME } from "../rtc/playback";
   import { settings } from "../stores/settings.svelte";
   import Icon from "./Icon.svelte";
 
@@ -34,7 +35,7 @@
     <input
       type="range"
       min="0"
-      max="200"
+      max={MAX_VOLUME * 100}
       step="5"
       value={percent}
       oninput={(e) => set(Number(e.currentTarget.value))}

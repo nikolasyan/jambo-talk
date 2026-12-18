@@ -5,6 +5,19 @@ Cada sprint fecha com uma entrada aqui. O formato segue o
 
 ## [Não lançado]
 
+### Revisão de segurança
+
+- O código do grupo não vem mais dentro do app, onde qualquer um que baixasse
+  o instalador público podia achar. A tela de entrada pede o código, com um
+  botão pra criar um novo, e ele fica salvo só no PC. Em Ajustes dá pra ver,
+  copiar e trocar de grupo (ADR 0010).
+- Mudança de canal com o relógio mais de 5 minutos no futuro é ignorada, pra
+  um PC com o relógio errado não travar os canais de todo mundo.
+- A foto de perfil só é aceita se for imagem JPEG, PNG ou WebP, venha da tela
+  ou da rede.
+- A janela do app ganhou uma política de segurança de conteúdo (CSP) que só
+  deixa carregar o que é do próprio app. O que ela barrar vai pro log.
+
 ### Ajustes do primeiro teste
 
 - A foto de perfil na tela de entrada ganhou um ícone de "adicionar imagem"
@@ -42,11 +55,29 @@ Cada sprint fecha com uma entrada aqui. O formato segue o
 - Apertar pra falar: o microfone só abre enquanto você segura a tecla (F8 por
   padrão) ou um botão lateral do mouse, escolhidos em Ajustes, mesmo com o
   jogo na frente (ADR 0009).
-- Volume de cada pessoa de 0 a 200%, só pra você, com o botão direito em cima
-  dela na barra, na lista de membros ou no quadro da chamada.
+- Volume de cada pessoa de 0 a 400%, só pra você, com o botão direito em cima
+  dela na barra, na lista de membros ou no quadro da chamada. Um limitador
+  segura os picos, pra quem foi aumentado não estourar quando grita.
+- O som da chamada aparece no mixer de volume do Windows com o nome e o ícone
+  do Jambo Talk, e não mais com o ícone genérico do WebView2.
+- O fundo animado que segue o mouse também aparece dentro da chamada, atrás
+  dos quadros, e dá pra desligar em Ajustes › Fundo animado.
+- A janela abre com 1200×720, centralizada, sem esconder os botões atrás da
+  barra de tarefas. As telas de entrada e de diagnóstico rolam em janela
+  baixa.
+- Quem está online fora de canal aparece só como "Online".
+- Botão "Procurar atualizações" em Ajustes, com a versão instalada e o
+  resultado: já na mais nova, baixando, pronta pra reiniciar ou sem conseguir
+  conferir.
+- Enquanto a conexão com alguém do canal não fecha, o quadro dessa pessoa
+  mostra a animação de carregamento: a Terra girando em 3D com um jambo em
+  órbita, passando na frente e por trás dela (também na abertura do app). Em
+  Ajustes › Animação de carregamento dá pra trocar por uma rodinha simples.
+  Se a conexão falhar, o quadro mostra "Não conectou · tentando de novo".
 - Volume do seu microfone de 0 a 200%, em Ajustes.
 - Entrar no canal com um clique no nome (dá pra desligar em Ajustes).
-- A lista de membros da direita pode ser escondida pelo botão no topo do canal.
+- A lista de membros da direita recolhe pela setinha do cabeçalho dela e
+  vira uma faixa fina na borda, com quantos estão online, que abre de novo.
 - Trocar o próprio nome e foto a qualquer hora, clicando no seu nome embaixo
   na barra de canais. A galera recebe na hora.
 - Nome comprido na barra de canais termina em reticências, e o "AO VIVO" não

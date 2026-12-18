@@ -53,8 +53,9 @@ use crate::{
 /// Quanto esperar o servidor de reserva responder no diagnóstico.
 const RELAY_CHECK_SECS: u64 = 15;
 
-/// Quanto esperar a DHT responder no diagnóstico.
-const DHT_CHECK_SECS: u64 = 25;
+/// Quanto esperar a DHT responder no diagnóstico. No Windows o cliente às
+/// vezes leva mais de 20 s só pra começar (resolvendo os nós de entrada).
+const DHT_CHECK_SECS: u64 = 45;
 
 /// De quanto em quanto tempo, sem ninguém conectado, tentar falar direto
 /// com quem já apareceu antes.
@@ -65,16 +66,17 @@ const KNOWN_PEERS_EVERY_SECS: u64 = 20;
 pub struct NodeConfig {
     /// Pasta onde ficam a chave, o perfil e os membros conhecidos.
     pub data_dir: PathBuf,
-    /// Segredo do grupo. Quem tem o mesmo código se encontra.
-    pub group_code: String,
+    /// Segredo do grupo. Quem tem o mesmo código se encontra. `None` usa o
+    /// que a pessoa digitou e ficou salvo; sem nenhum, o nó espera.
+    pub group_code: Option<String>,
 }
 
 impl NodeConfig {
-    /// Usa o código do grupo embutido no build.
+    /// Usa o código do grupo salvo no PC (digitado na tela de entrada).
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
-            group_code: config::group_code().to_owned(),
+            group_code: None,
         }
     }
 }
@@ -107,7 +109,11 @@ struct Local {
 struct Inner {
     key: SecretKey,
     id: String,
-    group_code: String,
+    /// Código do grupo em uso. `None` até a pessoa digitar.
+    group_code: Mutex<Option<String>>,
+    /// Avisa a conexão que o código mudou (entrar no grupo pela primeira vez
+    /// ou trocar de grupo).
+    code_changed: Notify,
     store: Store,
     local: Mutex<Local>,
     book: Mutex<PresenceBook>,
@@ -160,10 +166,12 @@ impl Node {
             .accept(iroh_gossip::ALPN, gossip.clone())
             .spawn();
 
+        let group_code = cfg.group_code.or_else(|| profile.group_code.clone());
         let inner = Arc::new(Inner {
             id: key.public().to_z32(),
             key,
-            group_code: cfg.group_code,
+            group_code: Mutex::new(group_code),
+            code_changed: Notify::new(),
             store,
             local: Mutex::new(Local {
                 profile,
@@ -218,6 +226,7 @@ impl Node {
             id: self.inner.id.clone(),
             name: local.profile.name.clone(),
             avatar: local.profile.avatar.clone(),
+            group_code: local.profile.group_code.clone(),
         }
     }
 
@@ -227,18 +236,64 @@ impl Node {
         if name.is_empty() {
             return Err(CoreError::EmptyName);
         }
-        if avatar.as_ref().is_some_and(|a| a.len() > MAX_AVATAR_BYTES) {
-            return Err(CoreError::AvatarTooBig {
-                max: MAX_AVATAR_BYTES / 1024,
-            });
+        if let Some(a) = &avatar {
+            if a.len() > MAX_AVATAR_BYTES {
+                return Err(CoreError::AvatarTooBig {
+                    max: MAX_AVATAR_BYTES / 1024,
+                });
+            }
+            if !config::is_valid_avatar(a) {
+                return Err(CoreError::InvalidAvatar);
+            }
         }
-        let profile = SavedProfile {
-            name: Some(name),
-            avatar,
-        };
-        self.inner.store.save_profile(&profile)?;
-        self.inner.local.lock().unwrap().profile = profile;
+        {
+            let mut local = self.inner.local.lock().unwrap();
+            let profile = SavedProfile {
+                name: Some(name),
+                avatar,
+                group_code: local.profile.group_code.clone(),
+            };
+            self.inner.store.save_profile(&profile)?;
+            local.profile = profile;
+        }
         self.inner.announce(true).await;
+        self.inner.emit_presence();
+        Ok(self.profile())
+    }
+
+    /// Guarda o código do grupo e entra nele. Trocar de código troca de grupo:
+    /// canais, membros conhecidos e presença do grupo antigo são esquecidos.
+    pub async fn set_group_code(&self, code: String) -> Result<ProfileView> {
+        let code = config::clean_group_code(&code)?;
+        let switched = {
+            let mut local = self.inner.local.lock().unwrap();
+            let old = local.profile.group_code.clone();
+            if old.as_deref() == Some(code.as_str()) {
+                return Ok(ProfileView {
+                    id: self.inner.id.clone(),
+                    name: local.profile.name.clone(),
+                    avatar: local.profile.avatar.clone(),
+                    group_code: old,
+                });
+            }
+            let mut profile = local.profile.clone();
+            profile.group_code = Some(code.clone());
+            self.inner.store.save_profile(&profile)?;
+            local.profile = profile;
+            if old.is_some() {
+                local.channel = None;
+                local.cam = false;
+                local.screen = false;
+            }
+            old.is_some()
+        };
+        if switched {
+            self.inner.forget_group()?;
+        }
+        *self.inner.group_code.lock().unwrap() = Some(code);
+        self.inner.code_changed.notify_one();
+        tracing::info!(trocou = switched, "código do grupo definido");
+        self.inner.emit_group();
         self.inner.emit_presence();
         Ok(self.profile())
     }
@@ -475,8 +530,9 @@ impl Inner {
                 if profile
                     .avatar
                     .as_ref()
-                    .is_some_and(|a| a.len() > MAX_AVATAR_BYTES)
+                    .is_some_and(|a| !config::is_valid_avatar(a))
                 {
+                    tracing::debug!(%from, "foto inválida descartada");
                     return;
                 }
                 let changed = self.book.lock().unwrap().apply_profile(&from, profile, now);
@@ -496,7 +552,7 @@ impl Inner {
             Message::Group(theirs) => {
                 let merged = {
                     let mut mine = self.group.lock().unwrap();
-                    mine.merge(&theirs).then(|| mine.clone())
+                    mine.merge(&theirs, now).then(|| mine.clone())
                 };
                 if let Some(state) = merged {
                     if let Err(err) = self.store.save_group(&state) {
@@ -526,6 +582,18 @@ impl Inner {
         if let Err(err) = self.store.save_members(&known) {
             tracing::warn!("não consegui salvar os membros: {err}");
         }
+    }
+
+    /// Esquece o grupo antigo ao trocar de código.
+    fn forget_group(&self) -> Result<()> {
+        let group = GroupState::default();
+        self.store.save_group(&group)?;
+        *self.group.lock().unwrap() = group;
+        let known = KnownMembers::new();
+        self.store.save_members(&known)?;
+        *self.known.lock().unwrap() = known;
+        *self.book.lock().unwrap() = PresenceBook::default();
+        Ok(())
     }
 
     /// Ids de quem já apareceu antes, pra tentar falar direto.
@@ -612,13 +680,13 @@ impl Inner {
 }
 
 /// Entra no tópico do grupo, com a DHT procurando os outros em segundo plano.
-async fn join_group(inner: &Inner) -> Result<(GossipSender, GossipReceiver)> {
+async fn join_group(inner: &Inner, code: &str) -> Result<(GossipSender, GossipReceiver)> {
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&inner.key.to_bytes());
     let publisher = RecordPublisher::new(
-        TopicId::new(config::topic_name(&inner.group_code)),
+        TopicId::new(config::topic_name(code)),
         signing_key,
         None,
-        inner.group_code.as_bytes().to_vec(),
+        code.as_bytes().to_vec(),
         Config::default(),
     );
     let topic = inner
@@ -637,7 +705,16 @@ async fn connect_loop(inner: Arc<Inner>) {
         if inner.is_closed() {
             break;
         }
-        match join_group(&inner).await {
+        // Sem código ainda: espera a pessoa digitar na tela de entrada.
+        let code = inner.group_code.lock().unwrap().clone();
+        let Some(code) = code else {
+            tokio::select! {
+                _ = inner.code_changed.notified() => {}
+                _ = inner.wake.notified() => {}
+            }
+            continue;
+        };
+        match join_group(&inner, &code).await {
             Ok((sender, receiver)) => {
                 *inner.sender.lock().unwrap() = Some(sender.clone());
                 inner.update_report(|r| {
@@ -648,14 +725,20 @@ async fn connect_loop(inner: Arc<Inner>) {
 
                 let started = Instant::now();
                 let helper = tokio::spawn(known_peers_loop(inner.clone(), sender));
-                let reason = receive_loop(&inner, receiver).await;
+                let end = receive_loop(&inner, receiver).await;
                 helper.abort();
 
                 *inner.sender.lock().unwrap() = None;
                 inner.neighbors.store(0, Ordering::Relaxed);
-                if inner.is_closed() {
-                    break;
-                }
+                let reason = match end {
+                    End::Closed => break,
+                    End::Switched => {
+                        // Trocou de grupo: entra no novo na hora.
+                        backoff = RETRY_MIN_SECS;
+                        continue;
+                    }
+                    End::Failed(reason) => reason,
+                };
                 tracing::warn!("a conexão com o grupo caiu: {reason}");
                 inner.update_report(|r| r.last_error = Some(reason));
                 // Se ficou de pé um tempo, a próxima tentativa volta a ser rápida.
@@ -677,6 +760,7 @@ async fn connect_loop(inner: Arc<Inner>) {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(1)) => remaining -= 1,
                 _ = inner.wake.notified() => remaining = 0,
+                _ = inner.code_changed.notified() => remaining = 0,
             }
         }
         inner.update_report(|r| r.reconnects += 1);
@@ -684,13 +768,27 @@ async fn connect_loop(inner: Arc<Inner>) {
     }
 }
 
-/// Ouve o grupo até o tópico fechar. Devolve o motivo.
-async fn receive_loop(inner: &Arc<Inner>, mut receiver: GossipReceiver) -> String {
+/// Por que parou de ouvir o grupo.
+enum End {
+    /// O app está fechando.
+    Closed,
+    /// A pessoa trocou o código do grupo.
+    Switched,
+    /// O tópico caiu, com o motivo.
+    Failed(String),
+}
+
+/// Ouve o grupo até o tópico fechar ou o código mudar.
+async fn receive_loop(inner: &Arc<Inner>, mut receiver: GossipReceiver) -> End {
     loop {
         if inner.is_closed() {
-            return "o app fechou".into();
+            return End::Closed;
         }
-        match receiver.next().await {
+        let event = tokio::select! {
+            event = receiver.next() => event,
+            _ = inner.code_changed.notified() => return End::Switched,
+        };
+        match event {
             Ok(Event::Received(message)) => inner.on_message(&message.content),
             Ok(Event::NeighborUp(peer)) => {
                 inner.neighbors.fetch_add(1, Ordering::Relaxed);
@@ -712,7 +810,7 @@ async fn receive_loop(inner: &Arc<Inner>, mut receiver: GossipReceiver) -> Strin
             }
             Ok(Event::Lagged) => tracing::debug!("algumas mensagens do gossip se perderam"),
             Ok(_) => {}
-            Err(err) => return format!("o gossip parou: {err}"),
+            Err(err) => return End::Failed(format!("o gossip parou: {err}")),
         }
     }
 }
