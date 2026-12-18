@@ -9,7 +9,13 @@
 //! Por cima disso o nó:
 //! - anuncia a própria presença a cada [`HEARTBEAT_SECS`] segundos;
 //! - manda nome e foto de tempos em tempos e quando chega alguém novo;
-//! - repassa pro front as mensagens do WebRTC endereçadas a este PC.
+//! - espalha o nome do grupo e os canais, e funde o que chega dos outros;
+//! - repassa pro front as mensagens do WebRTC endereçadas a este PC;
+//! - se a conexão com o grupo cair, refaz sozinho, esperando cada vez mais
+//!   entre as tentativas (de [`RETRY_MIN_SECS`] até [`RETRY_MAX_SECS`]);
+//! - enquanto ninguém responde pela DHT, tenta também falar direto com quem
+//!   já apareceu antes, pelo id guardado no disco;
+//! - testa o servidor de reserva e a DHT, pra tela de diagnóstico.
 //!
 //! Tudo o que muda sai como um [`CoreEvent`] no canal devolvido por
 //! [`Node::start`].
@@ -17,47 +23,60 @@
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use distributed_topic_tracker::{
-    AutoDiscoveryGossip, Config, GossipReceiver, GossipSender, RecordPublisher, Topic, TopicId,
+    AutoDiscoveryGossip, Config, GossipReceiver, GossipSender, RecordPublisher, TopicId,
 };
 use iroh::{endpoint::presets, protocol::Router, Endpoint, PublicKey, SecretKey};
 use iroh_gossip::{Event, Gossip};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 use crate::{
+    channels::{GroupState, Stamp},
     config::{
         self, HEARTBEAT_SECS, MAX_AVATAR_BYTES, MAX_GOSSIP_MESSAGE_BYTES,
-        PROFILE_EVERY_N_HEARTBEATS,
+        PROFILE_EVERY_N_HEARTBEATS, RETRY_MAX_SECS, RETRY_MIN_SECS,
     },
     error::{CoreError, Result},
     identity,
     presence::PresenceBook,
     store::{KnownMember, KnownMembers, SavedProfile, Store},
-    views::{MemberView, NetStatus, ProfileView, SignalFrom},
+    views::{CheckState, GroupView, MemberView, NetReport, NetStatus, ProfileView, SignalFrom},
     wire::{self, Message, Presence, Profile, Signal},
 };
+
+/// Quanto esperar o servidor de reserva responder no diagnóstico.
+const RELAY_CHECK_SECS: u64 = 15;
+
+/// Quanto esperar a DHT responder no diagnóstico. No Windows o cliente às
+/// vezes leva mais de 20 s só pra começar (resolvendo os nós de entrada).
+const DHT_CHECK_SECS: u64 = 45;
+
+/// De quanto em quanto tempo, sem ninguém conectado, tentar falar direto
+/// com quem já apareceu antes.
+const KNOWN_PEERS_EVERY_SECS: u64 = 20;
 
 /// O que o nó precisa pra começar.
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
     /// Pasta onde ficam a chave, o perfil e os membros conhecidos.
     pub data_dir: PathBuf,
-    /// Segredo do grupo. Quem tem o mesmo código se encontra.
-    pub group_code: String,
+    /// Segredo do grupo. Quem tem o mesmo código se encontra. `None` usa o
+    /// que a pessoa digitou e ficou salvo; sem nenhum, o nó espera.
+    pub group_code: Option<String>,
 }
 
 impl NodeConfig {
-    /// Usa o código do grupo embutido no build.
+    /// Usa o código do grupo salvo no PC (digitado na tela de entrada).
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
-            group_code: config::group_code().to_owned(),
+            group_code: None,
         }
     }
 }
@@ -71,6 +90,10 @@ pub enum CoreEvent {
     Signal(SignalFrom),
     /// O estado da conexão com o grupo mudou.
     Net(NetStatus),
+    /// O diagnóstico da conexão mudou.
+    Report(NetReport),
+    /// O nome do grupo ou os canais mudaram.
+    Group(GroupView),
 }
 
 /// Estado local: o que este PC anuncia.
@@ -86,17 +109,28 @@ struct Local {
 struct Inner {
     key: SecretKey,
     id: String,
+    /// Código do grupo em uso. `None` até a pessoa digitar.
+    group_code: Mutex<Option<String>>,
+    /// Avisa a conexão que o código mudou (entrar no grupo pela primeira vez
+    /// ou trocar de grupo).
+    code_changed: Notify,
     store: Store,
     local: Mutex<Local>,
     book: Mutex<PresenceBook>,
     known: Mutex<KnownMembers>,
-    sender: GossipSender,
+    group: Mutex<GroupState>,
+    endpoint: Endpoint,
+    gossip: Gossip,
+    /// Por onde mandar pro grupo. `None` enquanto a conexão é refeita.
+    sender: Mutex<Option<GossipSender>>,
     events: mpsc::UnboundedSender<CoreEvent>,
     seq: AtomicU64,
     neighbors: AtomicUsize,
-    status: Mutex<NetStatus>,
+    report: Mutex<NetReport>,
+    /// Acorda a reconexão antes da hora ("testar de novo").
+    wake: Notify,
+    closed: AtomicBool,
     router: Router,
-    _topic: Topic,
 }
 
 /// Este PC na rede do grupo. Barato de clonar.
@@ -118,6 +152,7 @@ impl Node {
         let store = Store::new(&cfg.data_dir);
         let profile = store.load_profile();
         let known = store.load_members();
+        let group = store.load_group();
 
         let endpoint = Endpoint::builder(presets::N0)
             .secret_key(key.clone())
@@ -131,23 +166,12 @@ impl Node {
             .accept(iroh_gossip::ALPN, gossip.clone())
             .spawn();
 
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&key.to_bytes());
-        let publisher = RecordPublisher::new(
-            TopicId::new(config::topic_name(&cfg.group_code)),
-            signing_key,
-            None,
-            cfg.group_code.as_bytes().to_vec(),
-            Config::default(),
-        );
-        let topic = gossip
-            .subscribe_and_join_with_auto_discovery_no_wait(publisher)
-            .await
-            .map_err(network)?;
-        let (sender, receiver) = topic.split().await.map_err(network)?;
-
+        let group_code = cfg.group_code.or_else(|| profile.group_code.clone());
         let inner = Arc::new(Inner {
             id: key.public().to_z32(),
             key,
+            group_code: Mutex::new(group_code),
+            code_changed: Notify::new(),
             store,
             local: Mutex::new(Local {
                 profile,
@@ -156,19 +180,35 @@ impl Node {
             }),
             book: Mutex::new(PresenceBook::from_known(&known)),
             known: Mutex::new(known),
-            sender,
+            group: Mutex::new(group),
+            endpoint,
+            gossip,
+            sender: Mutex::new(None),
             events,
             seq: AtomicU64::new(0),
             neighbors: AtomicUsize::new(0),
-            status: Mutex::new(NetStatus::Starting),
+            report: Mutex::new(NetReport {
+                status: NetStatus::Starting,
+                relay: CheckState::Pending,
+                relay_url: None,
+                dht: CheckState::Pending,
+                dht_nodes: 0,
+                neighbors: 0,
+                reconnects: 0,
+                retry_in_secs: None,
+                last_error: None,
+            }),
+            wake: Notify::new(),
+            closed: AtomicBool::new(false),
             router,
-            _topic: topic,
         });
-        inner.set_status(NetStatus::Searching);
         inner.emit_presence();
+        inner.emit_group();
 
-        tokio::spawn(receive_loop(inner.clone(), receiver));
+        tokio::spawn(connect_loop(inner.clone()));
         tokio::spawn(heartbeat_loop(inner.clone()));
+        tokio::spawn(check_relay(inner.clone()));
+        tokio::spawn(check_dht(inner.clone()));
 
         tracing::info!(id = %inner.id, "nó iniciado");
         Ok((Node { inner }, rx))
@@ -186,6 +226,7 @@ impl Node {
             id: self.inner.id.clone(),
             name: local.profile.name.clone(),
             avatar: local.profile.avatar.clone(),
+            group_code: local.profile.group_code.clone(),
         }
     }
 
@@ -195,25 +236,71 @@ impl Node {
         if name.is_empty() {
             return Err(CoreError::EmptyName);
         }
-        if avatar.as_ref().is_some_and(|a| a.len() > MAX_AVATAR_BYTES) {
-            return Err(CoreError::AvatarTooBig {
-                max: MAX_AVATAR_BYTES / 1024,
-            });
+        if let Some(a) = &avatar {
+            if a.len() > MAX_AVATAR_BYTES {
+                return Err(CoreError::AvatarTooBig {
+                    max: MAX_AVATAR_BYTES / 1024,
+                });
+            }
+            if !config::is_valid_avatar(a) {
+                return Err(CoreError::InvalidAvatar);
+            }
         }
-        let profile = SavedProfile {
-            name: Some(name),
-            avatar,
-        };
-        self.inner.store.save_profile(&profile)?;
-        self.inner.local.lock().unwrap().profile = profile;
+        {
+            let mut local = self.inner.local.lock().unwrap();
+            let profile = SavedProfile {
+                name: Some(name),
+                avatar,
+                group_code: local.profile.group_code.clone(),
+            };
+            self.inner.store.save_profile(&profile)?;
+            local.profile = profile;
+        }
         self.inner.announce(true).await;
         self.inner.emit_presence();
         Ok(self.profile())
     }
 
-    /// Entra num canal de voz.
+    /// Guarda o código do grupo e entra nele. Trocar de código troca de grupo:
+    /// canais, membros conhecidos e presença do grupo antigo são esquecidos.
+    pub async fn set_group_code(&self, code: String) -> Result<ProfileView> {
+        let code = config::clean_group_code(&code)?;
+        let switched = {
+            let mut local = self.inner.local.lock().unwrap();
+            let old = local.profile.group_code.clone();
+            if old.as_deref() == Some(code.as_str()) {
+                return Ok(ProfileView {
+                    id: self.inner.id.clone(),
+                    name: local.profile.name.clone(),
+                    avatar: local.profile.avatar.clone(),
+                    group_code: old,
+                });
+            }
+            let mut profile = local.profile.clone();
+            profile.group_code = Some(code.clone());
+            self.inner.store.save_profile(&profile)?;
+            local.profile = profile;
+            if old.is_some() {
+                local.channel = None;
+                local.cam = false;
+                local.screen = false;
+            }
+            old.is_some()
+        };
+        if switched {
+            self.inner.forget_group()?;
+        }
+        *self.inner.group_code.lock().unwrap() = Some(code);
+        self.inner.code_changed.notify_one();
+        tracing::info!(trocou = switched, "código do grupo definido");
+        self.inner.emit_group();
+        self.inner.emit_presence();
+        Ok(self.profile())
+    }
+
+    /// Entra num canal de voz, pelo id.
     pub async fn join_channel(&self, channel: String) -> Result<()> {
-        if !config::is_channel(&channel) {
+        if !self.inner.group.lock().unwrap().is_live(&channel) {
             return Err(CoreError::UnknownChannel(channel));
         }
         self.inner.local.lock().unwrap().channel = Some(channel);
@@ -258,6 +345,48 @@ impl Node {
         Ok(())
     }
 
+    /// Nome do grupo e canais.
+    pub fn group(&self) -> GroupView {
+        self.inner.group_view()
+    }
+
+    /// Cria um canal de voz e avisa o grupo. Devolve o id do canal.
+    pub async fn create_channel(&self, name: String) -> Result<String> {
+        let stamp = self.inner.stamp();
+        let id = self.inner.group.lock().unwrap().create(&name, stamp)?;
+        self.inner.group_changed().await?;
+        Ok(id)
+    }
+
+    /// Troca o nome de um canal.
+    pub async fn rename_channel(&self, id: String, name: String) -> Result<()> {
+        let stamp = self.inner.stamp();
+        self.inner.group.lock().unwrap().rename(&id, &name, stamp)?;
+        self.inner.group_changed().await
+    }
+
+    /// Apaga um canal. Quem estava nele (inclusive você) sai.
+    pub async fn delete_channel(&self, id: String) -> Result<()> {
+        let stamp = self.inner.stamp();
+        self.inner.group.lock().unwrap().delete(&id, stamp)?;
+        let was_inside = self.inner.local.lock().unwrap().channel.as_deref() == Some(id.as_str());
+        if was_inside {
+            self.leave_channel().await;
+        }
+        self.inner.group_changed().await
+    }
+
+    /// Troca o nome do grupo.
+    pub async fn rename_group(&self, name: String) -> Result<()> {
+        let stamp = self.inner.stamp();
+        self.inner
+            .group
+            .lock()
+            .unwrap()
+            .rename_group(&name, stamp)?;
+        self.inner.group_changed().await
+    }
+
     /// A lista atual de membros.
     pub fn members(&self) -> Vec<MemberView> {
         self.inner.snapshot()
@@ -265,11 +394,26 @@ impl Node {
 
     /// O estado atual da conexão.
     pub fn status(&self) -> NetStatus {
-        *self.inner.status.lock().unwrap()
+        self.inner.report.lock().unwrap().status
+    }
+
+    /// O diagnóstico atual da conexão.
+    pub fn report(&self) -> NetReport {
+        self.inner.report.lock().unwrap().clone()
+    }
+
+    /// Refaz os testes do diagnóstico e, se estiver sem conexão, tenta
+    /// reconectar agora em vez de esperar.
+    pub fn recheck(&self) {
+        tokio::spawn(check_relay(self.inner.clone()));
+        tokio::spawn(check_dht(self.inner.clone()));
+        self.inner.wake.notify_one();
     }
 
     /// Fecha as conexões. Chamado quando o app fecha.
     pub async fn shutdown(&self) {
+        self.inner.closed.store(true, Ordering::Relaxed);
+        self.inner.wake.notify_one();
         if let Err(err) = self.inner.router.shutdown().await {
             tracing::warn!("erro ao fechar a rede: {err}");
         }
@@ -291,6 +435,11 @@ impl Inner {
                 Err(seen) => current = seen,
             }
         }
+    }
+
+    /// Carimbo de uma mudança feita aqui, pros canais.
+    fn stamp(&self) -> Stamp {
+        Stamp::new(now_ms(), &self.id)
     }
 
     /// Anuncia a presença e, se pedido, o perfil. Só depois da tela de
@@ -322,10 +471,29 @@ impl Inner {
         }
     }
 
+    /// Manda o nome do grupo e os canais pra quem estiver conectado.
+    async fn announce_group(&self) {
+        let state = self.group.lock().unwrap().clone();
+        self.broadcast(&Message::Group(state)).await;
+    }
+
+    /// Salva, mostra e espalha uma mudança feita aqui nos canais.
+    async fn group_changed(&self) -> Result<()> {
+        let state = self.group.lock().unwrap().clone();
+        self.store.save_group(&state)?;
+        self.emit_group();
+        self.emit_presence();
+        self.announce_group().await;
+        Ok(())
+    }
+
     async fn broadcast(&self, message: &Message) {
+        let Some(sender) = self.sender.lock().unwrap().clone() else {
+            return;
+        };
         match wire::seal(&self.key, message) {
             Ok(bytes) => {
-                if let Err(err) = self.sender.broadcast(bytes).await {
+                if let Err(err) = sender.broadcast(bytes).await {
                     tracing::debug!("não consegui enviar ao grupo: {err}");
                 }
             }
@@ -362,8 +530,9 @@ impl Inner {
                 if profile
                     .avatar
                     .as_ref()
-                    .is_some_and(|a| a.len() > MAX_AVATAR_BYTES)
+                    .is_some_and(|a| !config::is_valid_avatar(a))
                 {
+                    tracing::debug!(%from, "foto inválida descartada");
                     return;
                 }
                 let changed = self.book.lock().unwrap().apply_profile(&from, profile, now);
@@ -378,6 +547,19 @@ impl Inner {
                         from,
                         payload: signal.payload,
                     }));
+                }
+            }
+            Message::Group(theirs) => {
+                let merged = {
+                    let mut mine = self.group.lock().unwrap();
+                    mine.merge(&theirs, now).then(|| mine.clone())
+                };
+                if let Some(state) = merged {
+                    if let Err(err) = self.store.save_group(&state) {
+                        tracing::warn!("não consegui salvar os canais: {err}");
+                    }
+                    self.emit_group();
+                    self.emit_presence();
                 }
             }
         }
@@ -402,6 +584,29 @@ impl Inner {
         }
     }
 
+    /// Esquece o grupo antigo ao trocar de código.
+    fn forget_group(&self) -> Result<()> {
+        let group = GroupState::default();
+        self.store.save_group(&group)?;
+        *self.group.lock().unwrap() = group;
+        let known = KnownMembers::new();
+        self.store.save_members(&known)?;
+        *self.known.lock().unwrap() = known;
+        *self.book.lock().unwrap() = PresenceBook::default();
+        Ok(())
+    }
+
+    /// Ids de quem já apareceu antes, pra tentar falar direto.
+    fn known_peers(&self) -> Vec<PublicKey> {
+        self.known
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|id| **id != self.id)
+            .filter_map(|id| PublicKey::from_z32(id).ok())
+            .collect()
+    }
+
     fn me(&self) -> MemberView {
         let local = self.local.lock().unwrap();
         MemberView {
@@ -422,44 +627,208 @@ impl Inner {
         self.book.lock().unwrap().snapshot(me)
     }
 
+    fn group_view(&self) -> GroupView {
+        let group = self.group.lock().unwrap();
+        GroupView {
+            name: group.name.value.clone(),
+            channels: group.views(),
+        }
+    }
+
     fn emit_presence(&self) {
         let _ = self.events.send(CoreEvent::Presence(self.snapshot()));
     }
 
-    fn set_status(&self, status: NetStatus) {
-        let mut current = self.status.lock().unwrap();
-        if *current != status {
-            *current = status;
-            let _ = self.events.send(CoreEvent::Net(status));
+    fn emit_group(&self) {
+        let _ = self.events.send(CoreEvent::Group(self.group_view()));
+    }
+
+    /// Muda o diagnóstico e avisa o front. O estado também sai sozinho no
+    /// evento `Net`, que a barra de canais usa.
+    fn update_report(&self, change: impl FnOnce(&mut NetReport)) {
+        let (report, status_changed) = {
+            let mut report = self.report.lock().unwrap();
+            let before = report.status;
+            change(&mut report);
+            report.neighbors = self.neighbors.load(Ordering::Relaxed) as u32;
+            (report.clone(), before != report.status)
+        };
+        if status_changed {
+            tracing::info!(
+                estado = ?report.status,
+                vizinhos = report.neighbors,
+                tentativas = report.reconnects,
+                "conexão com o grupo mudou"
+            );
+            let _ = self.events.send(CoreEvent::Net(report.status));
         }
+        let _ = self.events.send(CoreEvent::Report(report));
+    }
+
+    fn set_status(&self, status: NetStatus) {
+        self.update_report(|r| {
+            r.status = status;
+            if status != NetStatus::Offline {
+                r.retry_in_secs = None;
+            }
+        });
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 }
 
-async fn receive_loop(inner: Arc<Inner>, mut receiver: GossipReceiver) {
+/// Entra no tópico do grupo, com a DHT procurando os outros em segundo plano.
+async fn join_group(inner: &Inner, code: &str) -> Result<(GossipSender, GossipReceiver)> {
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(&inner.key.to_bytes());
+    let publisher = RecordPublisher::new(
+        TopicId::new(config::topic_name(code)),
+        signing_key,
+        None,
+        code.as_bytes().to_vec(),
+        Config::default(),
+    );
+    let topic = inner
+        .gossip
+        .subscribe_and_join_with_auto_discovery_no_wait(publisher)
+        .await
+        .map_err(network)?;
+    // O sender e o receiver seguram o tópico vivo enquanto existirem.
+    topic.split().await.map_err(network)
+}
+
+/// Mantém o PC no grupo: entra, fica ouvindo e, se cair, entra de novo.
+async fn connect_loop(inner: Arc<Inner>) {
+    let mut backoff = RETRY_MIN_SECS;
     loop {
-        match receiver.next().await {
-            Ok(Event::Received(message)) => inner.on_message(&message.content),
-            Ok(Event::NeighborUp(_)) => {
-                inner.neighbors.fetch_add(1, Ordering::Relaxed);
-                inner.set_status(NetStatus::Connected);
-                // Quem acabou de chegar ainda não sabe nosso nome.
-                inner.announce(true).await;
+        if inner.is_closed() {
+            break;
+        }
+        // Sem código ainda: espera a pessoa digitar na tela de entrada.
+        let code = inner.group_code.lock().unwrap().clone();
+        let Some(code) = code else {
+            tokio::select! {
+                _ = inner.code_changed.notified() => {}
+                _ = inner.wake.notified() => {}
             }
-            Ok(Event::NeighborDown(_)) => {
+            continue;
+        };
+        match join_group(&inner, &code).await {
+            Ok((sender, receiver)) => {
+                *inner.sender.lock().unwrap() = Some(sender.clone());
+                inner.update_report(|r| {
+                    r.status = NetStatus::Searching;
+                    r.retry_in_secs = None;
+                });
+                inner.announce(true).await;
+
+                let started = Instant::now();
+                let helper = tokio::spawn(known_peers_loop(inner.clone(), sender));
+                let end = receive_loop(&inner, receiver).await;
+                helper.abort();
+
+                *inner.sender.lock().unwrap() = None;
+                inner.neighbors.store(0, Ordering::Relaxed);
+                let reason = match end {
+                    End::Closed => break,
+                    End::Switched => {
+                        // Trocou de grupo: entra no novo na hora.
+                        backoff = RETRY_MIN_SECS;
+                        continue;
+                    }
+                    End::Failed(reason) => reason,
+                };
+                tracing::warn!("a conexão com o grupo caiu: {reason}");
+                inner.update_report(|r| r.last_error = Some(reason));
+                // Se ficou de pé um tempo, a próxima tentativa volta a ser rápida.
+                if started.elapsed() > Duration::from_secs(RETRY_MAX_SECS * 2) {
+                    backoff = RETRY_MIN_SECS;
+                }
+            }
+            Err(err) => {
+                tracing::warn!("não consegui entrar no grupo: {err}");
+                inner.update_report(|r| r.last_error = Some(err.to_string()));
+            }
+        }
+
+        // Espera antes de tentar de novo, contando os segundos pro front.
+        inner.set_status(NetStatus::Offline);
+        let mut remaining = backoff;
+        while remaining > 0 && !inner.is_closed() {
+            inner.update_report(|r| r.retry_in_secs = Some(remaining as u32));
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => remaining -= 1,
+                _ = inner.wake.notified() => remaining = 0,
+                _ = inner.code_changed.notified() => remaining = 0,
+            }
+        }
+        inner.update_report(|r| r.reconnects += 1);
+        backoff = (backoff * 2).min(RETRY_MAX_SECS);
+    }
+}
+
+/// Por que parou de ouvir o grupo.
+enum End {
+    /// O app está fechando.
+    Closed,
+    /// A pessoa trocou o código do grupo.
+    Switched,
+    /// O tópico caiu, com o motivo.
+    Failed(String),
+}
+
+/// Ouve o grupo até o tópico fechar ou o código mudar.
+async fn receive_loop(inner: &Arc<Inner>, mut receiver: GossipReceiver) -> End {
+    loop {
+        if inner.is_closed() {
+            return End::Closed;
+        }
+        let event = tokio::select! {
+            event = receiver.next() => event,
+            _ = inner.code_changed.notified() => return End::Switched,
+        };
+        match event {
+            Ok(Event::Received(message)) => inner.on_message(&message.content),
+            Ok(Event::NeighborUp(peer)) => {
+                inner.neighbors.fetch_add(1, Ordering::Relaxed);
+                tracing::info!(%peer, "amigo conectado");
+                inner.set_status(NetStatus::Connected);
+                // Quem acabou de chegar ainda não sabe nosso nome nem os canais.
+                inner.announce(true).await;
+                inner.announce_group().await;
+            }
+            Ok(Event::NeighborDown(peer)) => {
+                tracing::info!(%peer, "amigo desconectado");
                 let before = inner.neighbors.fetch_sub(1, Ordering::Relaxed);
                 if before <= 1 {
                     inner.neighbors.store(0, Ordering::Relaxed);
                     inner.set_status(NetStatus::Searching);
+                } else {
+                    inner.update_report(|_| {});
                 }
             }
             Ok(Event::Lagged) => tracing::debug!("algumas mensagens do gossip se perderam"),
             Ok(_) => {}
-            Err(err) => {
-                tracing::warn!("o gossip parou: {err}");
-                inner.set_status(NetStatus::Searching);
-                break;
+            Err(err) => return End::Failed(format!("o gossip parou: {err}")),
+        }
+    }
+}
+
+/// Enquanto ninguém está conectado, tenta falar direto com quem já apareceu
+/// antes. O iroh acha o endereço deles pelo id, sem precisar da DHT.
+async fn known_peers_loop(inner: Arc<Inner>, sender: GossipSender) {
+    loop {
+        if inner.neighbors.load(Ordering::Relaxed) == 0 {
+            let peers = inner.known_peers();
+            if !peers.is_empty() {
+                tracing::debug!("tentando {} amigos conhecidos direto", peers.len());
+                if let Err(err) = sender.join_peers(peers, Some(8)).await {
+                    tracing::debug!("não consegui chamar os conhecidos: {err}");
+                }
             }
         }
+        tokio::time::sleep(Duration::from_secs(KNOWN_PEERS_EVERY_SECS)).await;
     }
 }
 
@@ -468,16 +837,81 @@ async fn heartbeat_loop(inner: Arc<Inner>) {
     let mut tick: u64 = 0;
     loop {
         ticker.tick().await;
-        if Arc::strong_count(&inner) == 1 {
+        if inner.is_closed() || Arc::strong_count(&inner) == 1 {
             break;
         }
         tick += 1;
-        inner.announce(tick % PROFILE_EVERY_N_HEARTBEATS == 1).await;
+        let full = tick % PROFILE_EVERY_N_HEARTBEATS == 1;
+        inner.announce(full).await;
+        if full {
+            inner.announce_group().await;
+        }
         let expired = inner.book.lock().unwrap().expire(now_ms());
         if expired {
             inner.emit_presence();
         }
     }
+}
+
+/// Testa se o servidor de reserva do iroh respondeu. Se respondeu, a
+/// internet funciona e, no pior caso, os amigos conseguem falar por ele.
+async fn check_relay(inner: Arc<Inner>) {
+    inner.update_report(|r| r.relay = CheckState::Pending);
+    let online = tokio::time::timeout(
+        Duration::from_secs(RELAY_CHECK_SECS),
+        inner.endpoint.online(),
+    )
+    .await;
+    let url = inner
+        .endpoint
+        .addr()
+        .relay_urls()
+        .next()
+        .map(|u| u.to_string());
+    inner.update_report(|r| {
+        r.relay = if online.is_ok() {
+            CheckState::Ok
+        } else {
+            CheckState::Failed
+        };
+        r.relay_url = url;
+        tracing::info!(estado = ?r.relay, servidor = ?r.relay_url, "teste do servidor de reserva");
+    });
+}
+
+/// Testa se a DHT do BitTorrent responde nesta rede, com um cliente à parte.
+/// Se não responder, o provável é firewall, roteador ou provedor barrando
+/// UDP.
+async fn check_dht(inner: Arc<Inner>) {
+    inner.update_report(|r| r.dht = CheckState::Pending);
+    let result = tokio::time::timeout(Duration::from_secs(DHT_CHECK_SECS), async {
+        let dht = mainline::Dht::client().map_err(network)?.as_async();
+        let ok = dht.bootstrapped().await;
+        let nodes = dht.to_bootstrap().await.len();
+        Ok::<_, CoreError>((ok, nodes))
+    })
+    .await;
+    inner.update_report(|r| match result {
+        Ok(Ok((true, nodes))) if nodes > 0 => {
+            r.dht = CheckState::Ok;
+            r.dht_nodes = nodes as u32;
+        }
+        Ok(Ok((_, nodes))) => {
+            r.dht = CheckState::Failed;
+            r.dht_nodes = nodes as u32;
+        }
+        Ok(Err(err)) => {
+            r.dht = CheckState::Failed;
+            r.dht_nodes = 0;
+            r.last_error = Some(err.to_string());
+        }
+        Err(_) => {
+            r.dht = CheckState::Failed;
+            r.dht_nodes = 0;
+        }
+    });
+    let report = inner.report.lock().unwrap().clone();
+    tracing::info!(estado = ?report.dht, nos = report.dht_nodes, "teste da DHT");
 }
 
 fn now_ms() -> u64 {

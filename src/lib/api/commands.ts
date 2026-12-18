@@ -7,7 +7,9 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import type { GroupInfo } from "./types/GroupInfo";
+import type { GroupView } from "./types/GroupView";
 import type { MemberView } from "./types/MemberView";
+import type { NetReport } from "./types/NetReport";
 import type { NetStatus } from "./types/NetStatus";
 import type { ProfileView } from "./types/ProfileView";
 
@@ -19,8 +21,23 @@ export const commands = {
   profileSave: (name: string, avatar: string | null) =>
     invoke<ProfileView>("profile_save", { name, avatar }),
 
-  /** Nome do grupo, canais e servidores STUN. */
+  /** Guarda o código do grupo e entra nele. Trocar de código troca de grupo. */
+  groupCodeSet: (code: string) => invoke<ProfileView>("group_code_set", { code }),
+
+  /** Nome do grupo, canais e servidores STUN. Depois chega por `onGroup`. */
   groupGet: () => invoke<GroupInfo>("group_get"),
+
+  /** Cria um canal de voz pra todo mundo. Devolve o id do canal. */
+  channelCreate: (name: string) => invoke<string>("channel_create", { name }),
+
+  /** Troca o nome de um canal, pra todo mundo. */
+  channelRename: (id: string, name: string) => invoke<void>("channel_rename", { id, name }),
+
+  /** Apaga um canal, pra todo mundo. O Geral não pode. */
+  channelDelete: (id: string) => invoke<void>("channel_delete", { id }),
+
+  /** Troca o nome do grupo, pra todo mundo. */
+  groupRename: (name: string) => invoke<GroupView>("group_rename", { name }),
 
   /** A lista de membros agora. Depois ela chega por `onPresence`. */
   presenceGet: () => invoke<MemberView[]>("presence_get"),
@@ -28,12 +45,22 @@ export const commands = {
   /** O estado da conexão agora. Depois ele chega por `onNetStatus`. */
   netStatusGet: () => invoke<NetStatus>("net_status_get"),
 
+  /** O diagnóstico da conexão agora. Depois ele chega por `onNetReport`. */
+  netReportGet: () => invoke<NetReport>("net_report_get"),
+
+  /** Refaz os testes de conexão e, se estiver sem conexão, tenta agora. */
+  netRecheck: () => invoke<void>("net_recheck"),
+
+  /** Entra num canal de voz, pelo id. */
   channelJoin: (channel: string) => invoke<void>("channel_join", { channel }),
 
   channelLeave: () => invoke<void>("channel_leave"),
 
   mediaStateSet: (mic: boolean, cam: boolean, screen: boolean) =>
     invoke<void>("media_state_set", { mic, cam, screen }),
+
+  /** Abre a pasta dos logs no Explorador de Arquivos. */
+  logsOpen: () => invoke<void>("logs_open"),
 
   /** Manda uma mensagem do WebRTC pra um membro, pelo Rust. */
   signalSend: (to: string, payload: string) => invoke<void>("signal_send", { to, payload }),

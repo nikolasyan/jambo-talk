@@ -3,16 +3,21 @@
 //! Na v1 existe um grupo só. O código do grupo é o segredo que faz os PCs se
 //! acharem na DHT: quem não tem o código não encontra o grupo.
 //!
-//! O código **não** fica no repositório. Ele entra na hora do build pela
-//! variável de ambiente `JAMBO_GROUP_CODE` (no GitHub Actions, vem de um
-//! secret). Sem ela, o app usa um código de desenvolvimento, que só serve pra
-//! testar em casa.
+//! O código **não** fica no app nem no repositório: cada pessoa digita na
+//! tela de entrada o código que recebeu da galera, e ele fica salvo só no PC
+//! dela (ADR 0010). Assim o instalador pode ser público sem abrir o grupo.
 
-/// Código usado quando o app é compilado sem `JAMBO_GROUP_CODE`.
-pub const DEV_GROUP_CODE: &str = "jambo-talk-desenvolvimento";
+use crate::error::{CoreError, Result};
 
-/// Canais de voz fixos da v1, na ordem em que aparecem.
-pub const CHANNELS: &[&str] = &["Geral", "Jogatina", "Só de boa", "Estudos"];
+/// Tamanho mínimo do código do grupo. Curto demais dá pra adivinhar.
+pub const MIN_GROUP_CODE_CHARS: usize = 12;
+
+/// Tamanho máximo do código do grupo.
+pub const MAX_GROUP_CODE_CHARS: usize = 128;
+
+/// Quanto um carimbo de mudança pode estar à frente do nosso relógio. Mais
+/// que isso é relógio errado (ou malícia) e a mudança é ignorada.
+pub const MAX_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 
 /// Intervalo entre dois anúncios de presença.
 pub const HEARTBEAT_SECS: u64 = 5;
@@ -26,6 +31,12 @@ pub const PROFILE_EVERY_N_HEARTBEATS: u64 = 6;
 /// Tamanho máximo da foto de perfil, já em data URL.
 pub const MAX_AVATAR_BYTES: usize = 48 * 1024;
 
+/// Depois de quantos segundos sem conexão o nó refaz a entrada no grupo.
+pub const RETRY_MIN_SECS: u64 = 5;
+
+/// Espera máxima entre duas tentativas de refazer a conexão.
+pub const RETRY_MAX_SECS: u64 = 60;
+
 /// Tamanho máximo de uma mensagem no gossip. Precisa caber a foto.
 pub const MAX_GOSSIP_MESSAGE_BYTES: usize = 64 * 1024;
 
@@ -36,15 +47,42 @@ pub const STUN_SERVERS: &[&str] = &[
     "stun:stun.cloudflare.com:3478",
 ];
 
-/// Código do grupo embutido no build.
-pub fn group_code() -> &'static str {
-    match option_env!("JAMBO_GROUP_CODE") {
-        Some(code) if !code.trim().is_empty() => code,
-        _ => DEV_GROUP_CODE,
+/// Confere o código digitado e tira espaços das pontas.
+pub fn clean_group_code(code: &str) -> Result<String> {
+    let code = code.trim();
+    let chars = code.chars().count();
+    if chars < MIN_GROUP_CODE_CHARS {
+        return Err(CoreError::GroupCodeTooShort {
+            min: MIN_GROUP_CODE_CHARS,
+        });
     }
+    if chars > MAX_GROUP_CODE_CHARS {
+        return Err(CoreError::GroupCodeTooLong {
+            max: MAX_GROUP_CODE_CHARS,
+        });
+    }
+    Ok(code.to_owned())
 }
 
-/// Nome do grupo mostrado no topo da barra de canais.
+/// Confere se a foto é mesmo uma imagem em data URL (JPEG, PNG ou WebP, em
+/// base64). Qualquer outra coisa é recusada, venha da tela ou da rede.
+pub fn is_valid_avatar(avatar: &str) -> bool {
+    const PREFIXES: [&str; 3] = [
+        "data:image/jpeg;base64,",
+        "data:image/png;base64,",
+        "data:image/webp;base64,",
+    ];
+    let Some(data) = PREFIXES.iter().find_map(|p| avatar.strip_prefix(p)) else {
+        return false;
+    };
+    !data.is_empty()
+        && avatar.len() <= MAX_AVATAR_BYTES
+        && data
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+}
+
+/// Nome inicial do grupo. Depois a galera pode renomear pelo app.
 pub fn group_name() -> &'static str {
     match option_env!("JAMBO_GROUP_NAME") {
         Some(name) if !name.trim().is_empty() => name,
@@ -57,7 +95,27 @@ pub fn topic_name(code: &str) -> String {
     format!("jambo-talk/v1/{code}")
 }
 
-/// Confere se o canal existe.
-pub fn is_channel(name: &str) -> bool {
-    CHANNELS.contains(&name)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codigo_curto_e_recusado_e_espacos_saem() {
+        assert!(clean_group_code("curto").is_err());
+        assert!(clean_group_code(&"x".repeat(200)).is_err());
+        assert_eq!(
+            clean_group_code("  jambo-ABCD-EFGH-JKLM  ").unwrap(),
+            "jambo-ABCD-EFGH-JKLM"
+        );
+    }
+
+    #[test]
+    fn so_imagem_vale_como_foto() {
+        assert!(is_valid_avatar("data:image/jpeg;base64,/9j/4AAQSkZJRg=="));
+        assert!(is_valid_avatar("data:image/png;base64,iVBORw0KGgo="));
+        assert!(!is_valid_avatar("data:text/html;base64,PHNjcmlwdD4="));
+        assert!(!is_valid_avatar("javascript:alert(1)"));
+        assert!(!is_valid_avatar("data:image/jpeg;base64,<script>"));
+        assert!(!is_valid_avatar("data:image/jpeg;base64,"));
+    }
 }

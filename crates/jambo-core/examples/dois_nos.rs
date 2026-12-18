@@ -1,5 +1,6 @@
 //! Teste de fumaça da rede: liga dois nós no mesmo PC, com um código de grupo
-//! novo, e espera um enxergar o outro pela DHT.
+//! novo, espera um enxergar o outro pela DHT e confere que um canal criado
+//! pela Ana chega no Beto.
 //!
 //! ```text
 //! cargo run -p jambo-core --example dois_nos
@@ -22,20 +23,22 @@ async fn main() {
 
     let (ana, mut ana_events) = Node::start(NodeConfig {
         data_dir: base.join("ana"),
-        group_code: code.clone(),
+        group_code: Some(code.clone()),
     })
     .await
     .expect("nó da Ana");
-    let (beto, _beto_events) = Node::start(NodeConfig {
+    let (beto, mut beto_events) = Node::start(NodeConfig {
         data_dir: base.join("beto"),
-        group_code: code,
+        group_code: Some(code),
     })
     .await
     .expect("nó do Beto");
 
     ana.save_profile("Ana".into(), None).await.unwrap();
     beto.save_profile("Beto".into(), None).await.unwrap();
-    beto.join_channel("Geral".into()).await.unwrap();
+    beto.join_channel(jambo_core::channels::GENERAL_ID.into())
+        .await
+        .unwrap();
     println!(
         "Ana {} e Beto {} ligados. Procurando...",
         ana.id(),
@@ -54,9 +57,25 @@ async fn main() {
                     b.name,
                     b.channel
                 );
-                ana.shutdown().await;
-                beto.shutdown().await;
-                return;
+                let id = ana.create_channel("Jogatina".into()).await.unwrap();
+                let synced = Instant::now();
+                while synced.elapsed() < Duration::from_secs(30) {
+                    let event =
+                        tokio::time::timeout(Duration::from_secs(5), beto_events.recv()).await;
+                    if let Ok(Some(CoreEvent::Group(group))) = event {
+                        if group.channels.iter().any(|c| c.id == id) {
+                            println!(
+                                "OK em {:.1}s: Beto recebeu o canal Jogatina criado pela Ana",
+                                synced.elapsed().as_secs_f32()
+                            );
+                            ana.shutdown().await;
+                            beto.shutdown().await;
+                            return;
+                        }
+                    }
+                }
+                eprintln!("O canal criado pela Ana não chegou no Beto.");
+                std::process::exit(1);
             }
         }
     }

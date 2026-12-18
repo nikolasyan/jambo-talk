@@ -1,17 +1,18 @@
 # Arquitetura
 
-O front cuida das telas e de todo o áudio, com o WebRTC da webview. O Rust
+O front cuida das telas e de todo o áudio e vídeo, com o WebRTC da webview. O Rust
 cuida da identidade, de achar os amigos e de apresentar um PC ao outro.
 Nenhum servidor nosso entra no caminho.
 
 ```
 ┌────────────── Front · webview ──────────────┐      ┌──────────── Rust ────────────┐
-│ screens/      Entrar, Canais                │      │ src-tauri   comandos/eventos │
-│ stores/       perfil, grupo, chamada        │◄────►│ jambo-core                   │
-│ rtc/          malha WebRTC, microfone       │      │   identity  chave do iroh    │
+│ screens/      Entrar, Diagnóstico, Canais   │      │ src-tauri   comandos/eventos │
+│ stores/       perfil, grupo, chamada, ajuste│◄────►│ jambo-core                   │
+│ rtc/          malha, mic+RNNoise, cam, tela │      │   identity  chave do iroh    │
 │ api/          única ponte com o Rust        │      │   presence  quem está onde   │
-└──────────────────────┬──────────────────────┘      │   wire      msgs assinadas   │
-                       │ voz direta (WebRTC)         │   node      iroh + gossip    │
+└──────────────────────┬──────────────────────┘      │   channels  canais da galera │
+                       │ voz, câmera e tela          │   wire      msgs assinadas   │
+                       │ direto (WebRTC)             │   node      iroh + gossip    │
                        ▼                             └──────────────┬───────────────┘
                  PCs dos amigos ◄──────── iroh-gossip + DHT ────────┘
 ```
@@ -21,25 +22,30 @@ Nenhum servidor nosso entra no caminho.
 1. O app abre e o Rust liga um endpoint do iroh com a chave do PC.
 2. O Rust entra no tópico do grupo e procura os outros na DHT do BitTorrent,
    usando o código do grupo. Ninguém precisa estar online antes.
-3. A cada 5 segundos, cada PC anuncia canal e microfone; a cada 30 segundos,
-   e sempre que chega alguém novo, manda também nome e foto.
+3. A cada 5 segundos, cada PC anuncia canal, microfone, câmera e tela; a cada
+   30 segundos, e sempre que chega alguém novo, manda também nome e foto e a
+   sua cópia do nome do grupo e dos canais, que cada PC funde com a dele.
+   Se a conexão com o grupo cair, o Rust entra de novo sozinho.
 4. O front recebe a lista pelo evento `presence_updated` e desenha os canais.
 5. Ao entrar num canal, o front abre uma conexão WebRTC com cada pessoa que
    está nele (malha), usando a negociação perfeita.
 6. Oferta, resposta e candidatos do WebRTC vão pelo comando `signal_send` e
    chegam do outro lado pelo evento `signal_received`, passando pelo gossip.
-7. Conectado, o áudio vai direto entre os PCs, sem passar pelo Rust.
+7. Conectado, áudio e vídeo vão direto entre os PCs, sem passar pelo Rust.
+   Câmera e tela entram e saem com `addTrack`/`removeTrack`, e um aviso
+   `media` na sinalização diz qual stream é a câmera e qual é a tela.
 
 ## Núcleo em Rust (`crates/jambo-core`)
 
 | Módulo | Responsabilidade |
 | --- | --- |
-| `config` | Código e nome do grupo, canais, tempos e servidores STUN |
+| `config` | Código e nome inicial do grupo, tempos e servidores STUN |
+| `channels` | Nome do grupo e canais, com "última escrita vence" por campo |
 | `identity` | Cria a chave do iroh na primeira vez e guarda em `identity.key` |
-| `store` | `profile.json` e `members.json`, com gravação atômica |
+| `store` | `profile.json`, `members.json` e `group.json`, com gravação atômica |
 | `wire` | Formato das mensagens (postcard) e assinatura de cada uma |
 | `presence` | Lógica pura de quem está online, testada sem rede |
-| `node` | Liga tudo à rede e emite `CoreEvent` |
+| `node` | Liga tudo à rede, reconecta, testa relay e DHT e emite `CoreEvent` |
 | `views` | Tipos que atravessam a ponte; o ts-rs gera o TypeScript |
 
 ## Contrato entre front e back
@@ -53,13 +59,21 @@ Comandos vão do front pro back; eventos vêm do back pro front.
 | `group_get` | Comando | Devolve nome do grupo, canais e STUN |
 | `presence_get` | Comando | Devolve a lista de membros |
 | `net_status_get` | Comando | Devolve o estado da conexão |
-| `channel_join` | Comando | Canal |
+| `net_report_get` | Comando | Devolve o diagnóstico da conexão |
+| `net_recheck` | Comando | Refaz os testes e tenta reconectar agora |
+| `channel_create` | Comando | Nome; devolve o id do canal |
+| `channel_rename` | Comando | Id e nome |
+| `channel_delete` | Comando | Id (o Geral não pode) |
+| `group_rename` | Comando | Nome |
+| `channel_join` | Comando | Id do canal |
 | `channel_leave` | Comando | Nada |
 | `media_state_set` | Comando | Microfone, câmera, tela |
 | `signal_send` | Comando | Para quem e a mensagem do WebRTC |
 | `presence_updated` | Evento | Lista de membros, você primeiro |
 | `signal_received` | Evento | De quem e a mensagem do WebRTC |
-| `net_status` | Evento | `starting`, `searching` ou `connected` |
+| `net_status` | Evento | `starting`, `searching`, `connected` ou `offline` |
+| `net_report` | Evento | Relay, DHT, vizinhos, próxima tentativa, último erro |
+| `group_updated` | Evento | Nome do grupo e canais vivos |
 
 ## Segurança e IP
 
@@ -77,5 +91,5 @@ Comandos vão do front pro back; eventos vêm do back pro front.
 
 - Sem TURN, a voz pode não conectar em rede muito fechada (internet de
   celular, CGNAT). A saída futura é passar a mídia pelo iroh.
-- Na malha, cada PC envia o próprio áudio pra todos os outros. Com 6 pessoas
-  é tranquilo; com vídeo, a resolução vai precisar cair.
+- Na malha, cada PC envia o próprio áudio e vídeo pra todos os outros. Com
+  mais de 3 câmeras, cada uma cai pra 640×360 (ADR 0004).

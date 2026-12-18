@@ -3,7 +3,8 @@
 //! Tudo o que não depende de tela mora aqui, sem nenhuma dependência do Tauri,
 //! pra poder ser testado com `cargo test`:
 //!
-//! - [`config`]: código e nome do grupo, canais e servidores STUN.
+//! - [`config`]: código e nome do grupo, tempos e servidores STUN.
+//! - [`channels`]: nome do grupo e canais, criados pela galera.
 //! - [`identity`]: a chave do iroh, que é a identidade de cada PC.
 //! - [`store`]: perfil e membros já vistos, salvos em JSON no disco.
 //! - [`wire`]: o formato das mensagens trocadas entre os PCs, assinadas.
@@ -13,6 +14,7 @@
 //! O app Tauri (`src-tauri`) só traduz os comandos do front em chamadas ao
 //! [`Node`] e repassa os [`CoreEvent`] pro front.
 
+pub mod channels;
 pub mod config;
 pub mod error;
 pub mod identity;
@@ -24,4 +26,7 @@ pub mod wire;
 
 pub use error::CoreError;
 pub use node::{CoreEvent, Node, NodeConfig};
-pub use views::{GroupInfo, MemberView, NetStatus, ProfileView, SignalFrom};
+pub use views::{
+    ChannelView, CheckState, GroupInfo, GroupView, MemberView, NetReport, NetStatus, ProfileView,
+    SignalFrom,
+};

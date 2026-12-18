@@ -18,6 +18,8 @@ pub struct ProfileView {
     pub name: Option<String>,
     /// Foto em data URL, ou `None`.
     pub avatar: Option<String>,
+    /// Código do grupo salvo neste PC, ou `None` antes de digitar.
+    pub group_code: Option<String>,
 }
 
 /// Um membro do grupo, como aparece nas listas.
@@ -48,6 +50,8 @@ pub enum NetStatus {
     Searching,
     /// Conectado a pelo menos um amigo.
     Connected,
+    /// A conexão com o grupo caiu; tentando de novo sozinho.
+    Offline,
 }
 
 /// Nome do grupo, canais e servidores STUN.
@@ -56,7 +60,7 @@ pub enum NetStatus {
 #[ts(export)]
 pub struct GroupInfo {
     pub name: String,
-    pub channels: Vec<String>,
+    pub channels: Vec<ChannelView>,
     pub stun_servers: Vec<String>,
 }
 
@@ -68,4 +72,60 @@ pub struct SignalFrom {
     pub from: String,
     /// JSON montado pelo front: uma descrição SDP ou um candidato ICE.
     pub payload: String,
+}
+
+/// Um canal de voz, como aparece na barra.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ChannelView {
+    /// Id fixo do canal. Renomear não muda o id.
+    pub id: String,
+    pub name: String,
+}
+
+/// Nome do grupo e canais vivos, como a galera deixou.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GroupView {
+    pub name: String,
+    pub channels: Vec<ChannelView>,
+}
+
+/// Resultado de uma etapa do diagnóstico de conexão.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum CheckState {
+    /// Ainda testando.
+    Pending,
+    /// Funcionou.
+    Ok,
+    /// Falhou.
+    Failed,
+}
+
+/// O que o núcleo sabe sobre a conexão, pra tela de diagnóstico.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct NetReport {
+    pub status: NetStatus,
+    /// Servidor de reserva do iroh.
+    pub relay: CheckState,
+    /// Endereço do servidor de reserva, quando conectou.
+    pub relay_url: Option<String>,
+    /// A DHT do BitTorrent, a "lista telefônica" do grupo.
+    pub dht: CheckState,
+    /// Quantos nós da DHT responderam.
+    pub dht_nodes: u32,
+    /// Amigos conectados direto a este PC.
+    pub neighbors: u32,
+    /// Quantas vezes a conexão com o grupo foi refeita.
+    pub reconnects: u32,
+    /// Segundos até a próxima tentativa, quando está sem conexão.
+    pub retry_in_secs: Option<u32>,
+    /// Último erro de rede, já em texto.
+    pub last_error: Option<String>,
 }

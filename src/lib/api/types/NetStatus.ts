@@ -3,4 +3,4 @@
 /**
  * Estado da conexão com o grupo.
  */
-export type NetStatus = "starting" | "searching" | "connected";
+export type NetStatus = "starting" | "searching" | "connected" | "offline";
