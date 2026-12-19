@@ -11,6 +11,7 @@
   import Ajustes from "./lib/components/Ajustes.svelte";
   import Brand from "./lib/components/Brand.svelte";
   import Loader from "./lib/components/Loader.svelte";
+  import Notices from "./lib/components/Notices.svelte";
   import RemoteAudio from "./lib/components/RemoteAudio.svelte";
   import UpdateBanner from "./lib/components/UpdateBanner.svelte";
   import VolumeMenu from "./lib/components/VolumeMenu.svelte";
@@ -60,12 +61,13 @@
       <Brand size={48} stacked />
       <p role="alert">{fatal}</p>
     </div>
-  {:else if !profile.name || !profile.groupCode}
+  {:else if !profile.name || !profile.groupCode || ui.view === "inicio"}
     <Entrar />
   {:else if ui.view === "diagnostico"}
     <Diagnostico />
   {:else}
     <Canais />
+    <Notices />
   {/if}
 </div>
 

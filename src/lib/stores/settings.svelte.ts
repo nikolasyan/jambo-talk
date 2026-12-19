@@ -1,19 +1,29 @@
 /**
  * Preferências de áudio e vídeo, salvas no próprio PC: microfone, câmera,
- * saída de som, supressor de ruído, qualidade da câmera e da tela, modo de
- * voz (aberto ou apertar pra falar), volumes e entrar no canal com um clique.
+ * saída de som, supressor de ruído, corte de sons baixos, qualidade da câmera
+ * e da tela, modo de voz (aberto ou apertar pra falar), volumes e entrar no
+ * canal com um clique.
  */
 import { listDevices, type Devices, type Quality } from "../rtc/media";
 
 const KEY = "jambo.settings";
 
-type Saved = {
+/** Limites do ajuste de sensibilidade do corte de sons baixos, em dB. */
+export const GATE_MIN = -60;
+export const GATE_MAX = -20;
+
+export type Saved = {
   micId: string | null;
   camId: string | null;
   speakerId: string | null;
   noiseSuppression: boolean;
+  /** Corta do microfone o que ficar abaixo de `gateThreshold` (dB). */
+  cutQuiet: boolean;
+  gateThreshold: number;
   camQuality: Quality;
   screenQuality: Quality;
+  /** Câmera e tela dos outros só vêm depois de clicar no quadro. */
+  videoOnClick: boolean;
   /** "aberto": o microfone fica ligado; "apertar": só enquanto segura a tecla. */
   voiceMode: VoiceMode;
   /** Tecla do apertar pra falar, no formato do Tauri (`F8`, `Shift+KeyV`). */
@@ -37,8 +47,11 @@ const DEFAULTS: Saved = {
   camId: null,
   speakerId: null,
   noiseSuppression: true,
+  cutQuiet: false,
+  gateThreshold: -40,
   camQuality: "alta",
   screenQuality: "media",
+  videoOnClick: false,
   voiceMode: "aberto",
   pttKey: "F8",
   joinOnClick: true,
@@ -61,8 +74,11 @@ class SettingsStore {
   camId = $state<string | null>(null);
   speakerId = $state<string | null>(null);
   noiseSuppression = $state(true);
+  cutQuiet = $state(false);
+  gateThreshold = $state(-40);
   camQuality = $state<Quality>("alta");
   screenQuality = $state<Quality>("media");
+  videoOnClick = $state(false);
   voiceMode = $state<VoiceMode>("aberto");
   pttKey = $state("F8");
   joinOnClick = $state(true);
@@ -79,8 +95,11 @@ class SettingsStore {
     this.camId = saved.camId;
     this.speakerId = saved.speakerId;
     this.noiseSuppression = saved.noiseSuppression;
+    this.cutQuiet = saved.cutQuiet;
+    this.gateThreshold = saved.gateThreshold;
     this.camQuality = saved.camQuality;
     this.screenQuality = saved.screenQuality;
+    this.videoOnClick = saved.videoOnClick;
     this.voiceMode = saved.voiceMode;
     this.pttKey = saved.pttKey;
     this.joinOnClick = saved.joinOnClick;
@@ -110,14 +129,23 @@ class SettingsStore {
     this.save();
   }
 
-  save(): void {
-    const saved: Saved = {
+  /** Nível do corte em uso, ou `null` se estiver desligado. */
+  get gate(): number | null {
+    return this.cutQuiet ? this.gateThreshold : null;
+  }
+
+  /** Cópia de tudo o que está valendo agora. */
+  snapshot(): Saved {
+    return {
       micId: this.micId,
       camId: this.camId,
       speakerId: this.speakerId,
       noiseSuppression: this.noiseSuppression,
+      cutQuiet: this.cutQuiet,
+      gateThreshold: this.gateThreshold,
       camQuality: this.camQuality,
       screenQuality: this.screenQuality,
+      videoOnClick: this.videoOnClick,
       voiceMode: this.voiceMode,
       pttKey: this.pttKey,
       joinOnClick: this.joinOnClick,
@@ -126,7 +154,10 @@ class SettingsStore {
       micVolume: this.micVolume,
       volumes: this.volumes,
     };
-    localStorage.setItem(KEY, JSON.stringify(saved));
+  }
+
+  save(): void {
+    localStorage.setItem(KEY, JSON.stringify(this.snapshot()));
   }
 }
 

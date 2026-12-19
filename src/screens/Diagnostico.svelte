@@ -10,16 +10,17 @@
   import Brand from "../lib/components/Brand.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import Noise from "../lib/components/Noise.svelte";
+  import { clockOffsetText, CLOCK_FIX } from "../lib/netText";
   import { checkMicrophone, checkStun, type FrontCheck } from "../lib/rtc/checks";
   import { group } from "../lib/stores/group.svelte";
   import { ui } from "../lib/stores/ui.svelte";
 
   type State = "pending" | "ok" | "failed" | "waiting";
-  type Step = { title: string; state: State; detail: string; tip?: string };
+  type Action = { label: string; run: () => Promise<void> };
+  type Step = { title: string; state: State; detail: string; tip?: string; action?: Action };
 
   let stun = $state<FrontCheck | null>(null);
   let mic = $state<FrontCheck | null>(null);
-  let online = $state(navigator.onLine);
 
   async function runFrontChecks() {
     stun = null;
@@ -29,19 +30,11 @@
 
   async function again() {
     void group.recheck().catch(() => {});
-    online = navigator.onLine;
     await runFrontChecks();
   }
 
   onMount(() => {
     void runFrontChecks();
-    const update = () => (online = navigator.onLine);
-    window.addEventListener("online", update);
-    window.addEventListener("offline", update);
-    return () => {
-      window.removeEventListener("online", update);
-      window.removeEventListener("offline", update);
-    };
   });
 
   const steps = $derived.by((): Step[] => {
@@ -49,7 +42,7 @@
     const relay = r?.relay ?? "pending";
     const dht = r?.dht ?? "pending";
 
-    const internet: Step = !online
+    const internet: Step = !group.internet
       ? {
           title: "Internet",
           state: "failed",
@@ -66,6 +59,27 @@
               tip: "Pode ser a internet, um antivírus ou um proxy bloqueando o app.",
             }
           : { title: "Internet", state: "pending", detail: "Testando…" };
+
+    const offset = r?.clockOffsetSecs ?? null;
+    const clockStep: Step =
+      offset === null
+        ? {
+            title: "Relógio do Windows",
+            state: "waiting",
+            detail: "Conferindo a hora. Se ela estiver errada, o app não acha a galera.",
+          }
+        : r?.clock === "failed"
+          ? {
+              title: "Relógio do Windows",
+              state: "failed",
+              detail: `Está ${clockOffsetText(offset)}. Com a hora errada, o app não acha a galera.`,
+              tip: CLOCK_FIX,
+              action: {
+                label: "Abrir Data e hora",
+                run: () => commands.windowsSettingsOpen("relogio"),
+              },
+            }
+          : { title: "Relógio do Windows", state: "ok", detail: "A hora está certa." };
 
     const relayStep: Step =
       relay === "ok"
@@ -138,9 +152,19 @@
       ? { title: "Microfone", state: "pending", detail: "Testando…" }
       : mic.ok
         ? { title: "Microfone", state: "ok", detail: mic.detail }
-        : { title: "Microfone", state: "failed", detail: mic.detail };
+        : {
+            title: "Microfone",
+            state: "failed",
+            detail: mic.detail,
+            action: mic.blocked
+              ? {
+                  label: "Abrir a privacidade do microfone",
+                  run: () => commands.windowsSettingsOpen("microfone"),
+                }
+              : undefined,
+          };
 
-    return [internet, relayStep, dhtStep, groupStep, stunStep, micStep];
+    return [internet, clockStep, relayStep, dhtStep, groupStep, stunStep, micStep];
   });
 
   const failed = $derived(steps.filter((s) => s.state === "failed").length);
@@ -184,6 +208,12 @@
             <strong>{step.title}</strong>
             <span class="detail">{step.detail}</span>
             {#if step.tip}<span class="tip">{step.tip}</span>{/if}
+            {#if step.action}
+              {@const action = step.action}
+              <button class="link" onclick={() => action.run().catch((e) => console.warn(e))}>
+                {action.label}
+              </button>
+            {/if}
           </div>
         </li>
       {/each}
@@ -326,6 +356,10 @@
     margin: 0;
     color: var(--muted);
     font-size: 13px;
+  }
+  li .link {
+    align-self: flex-start;
+    margin-top: 4px;
   }
   .link {
     padding: 0;

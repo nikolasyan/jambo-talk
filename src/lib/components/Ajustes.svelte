@@ -1,48 +1,138 @@
 <script lang="ts">
-  /** Ajustes de áudio e vídeo: microfone, saída de som, câmera e supressor. */
+  /**
+   * Ajustes, separados por assunto. Áudio, vídeo e interface mudam uma cópia
+   * e só valem no "Aplicar", que confirma o que deu certo e explica o que
+   * falhou. Grupo e Sobre são ações na hora.
+   */
   import { onMount } from "svelte";
 
   import { commands } from "../api";
-  import { CAM_PRESETS, QUALITIES, SCREEN_PRESETS, type Quality } from "../rtc/media";
-  import { call } from "../stores/call.svelte";
-  import { settings } from "../stores/settings.svelte";
+  import { MIN_GROUP_CODE, newGroupCode } from "../groupCode";
+  import { shortcutFrom, shortcutFromMouse, shortcutLabel } from "../keys";
+  import { CAM_PRESETS, QUALITIES, SCREEN_PRESETS } from "../rtc/media";
+  import { playTestSound } from "../rtc/speaker";
+  import { call, type SettingsErrors } from "../stores/call.svelte";
+  import { group } from "../stores/group.svelte";
+  import { profile } from "../stores/profile.svelte";
+  import { GATE_MAX, GATE_MIN, settings, type Saved } from "../stores/settings.svelte";
   import { ui } from "../stores/ui.svelte";
   import { updates } from "../stores/updates.svelte";
-  import { MIN_GROUP_CODE } from "../groupCode";
-  import { shortcutFrom, shortcutFromMouse, shortcutLabel } from "../keys";
-  import { profile } from "../stores/profile.svelte";
   import Icon from "./Icon.svelte";
+  import MicTest from "./MicTest.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
+
+  const TABS = [
+    { id: "grupo", label: "Grupo" },
+    { id: "audio", label: "Áudio" },
+    { id: "video", label: "Vídeo" },
+    { id: "interface", label: "Interface" },
+    { id: "sobre", label: "Sobre" },
+  ] as const;
+  let tab = $state<(typeof TABS)[number]["id"]>("audio");
+
+  // ——— Mudanças que esperam o Aplicar ———
+
+  let draft = $state<Saved>(settings.snapshot());
+  let applying = $state(false);
+  let applied = $state(false);
+  let errors = $state.raw<SettingsErrors>({});
+  /** Tentou fechar com mudança sem aplicar. */
+  let leaving = $state(false);
+
+  const dirty = $derived.by(() => {
+    const now = settings.snapshot();
+    // O volume de cada pessoa não é daqui: muda no menu dela.
+    return (Object.keys(now) as (keyof Saved)[]).some(
+      (key) => key !== "volumes" && now[key] !== draft[key],
+    );
+  });
+  const failures = $derived(Object.keys(errors).length);
+
+  async function apply(): Promise<boolean> {
+    applying = true;
+    applied = false;
+    leaving = false;
+    try {
+      errors = await call.applySettings($state.snapshot(draft));
+      applied = true;
+    } finally {
+      applying = false;
+    }
+    return Object.keys(errors).length === 0;
+  }
+
+  function change() {
+    applied = false;
+    errors = {};
+  }
+
+  function tryClose() {
+    if (dirty) leaving = true;
+    else onclose();
+  }
+
+  // ——— Grupo ———
 
   // Código do grupo: escondido por padrão, porque quem tem ele entra no grupo.
   let showCode = $state(false);
   let codeCopied = $state(false);
-  let changingCode = $state(false);
+  let groupAction = $state<"entrar" | "criar" | null>(null);
   let newCode = $state("");
   let codeError = $state<string | null>(null);
+  let codeDone = $state<string | null>(null);
 
   async function copyCode() {
     await navigator.clipboard.writeText(profile.groupCode ?? "").catch(() => {});
     codeCopied = true;
   }
 
-  async function switchGroup(event: SubmitEvent) {
-    event.preventDefault();
-    if (newCode.trim().length < MIN_GROUP_CODE) return;
+  function openGroupAction(action: "entrar" | "criar" | null) {
+    groupAction = action;
+    newCode = "";
     codeError = null;
+    codeDone = null;
+  }
+
+  async function useCode(code: string, done: string) {
+    codeError = null;
+    codeDone = null;
     try {
-      await call.leave();
-      await profile.setGroupCode(newCode);
-      changingCode = false;
-      newCode = "";
+      const same = code.trim() === profile.groupCode;
+      if (!same) await call.leave();
+      await profile.setGroupCode(code);
+      openGroupAction(null);
+      codeCopied = false;
+      codeDone = same ? "Você já estava neste grupo. Recomecei a busca pela galera." : done;
     } catch (e) {
       codeError = String(e);
     }
   }
 
-  /** Esperando a pessoa apertar a tecla nova do apertar pra falar. */
+  async function switchGroup(event: SubmitEvent) {
+    event.preventDefault();
+    if (newCode.trim().length < MIN_GROUP_CODE) return;
+    await useCode(
+      newCode,
+      "Pronto, procurando a galera desse grupo. Se ninguém aparecer, confira se o código é igual ao deles.",
+    );
+  }
+
+  async function createGroup() {
+    await useCode(newGroupCode(), "Grupo criado. Copie o código e mande pra galera.");
+    if (!codeError) showCode = true;
+  }
+
+  // ——— Tecla do apertar pra falar ———
+
+  /** Esperando a pessoa apertar a tecla nova. */
   let recording = $state(false);
+
+  function setKey(key: string) {
+    recording = false;
+    draft.pttKey = key;
+    change();
+  }
 
   /** Gravando: um botão lateral do mouse também vale. */
   function onMouse(e: MouseEvent) {
@@ -50,13 +140,12 @@
     const key = shortcutFromMouse(e);
     if (!key) return;
     e.preventDefault();
-    recording = false;
-    void call.setPttKey(key);
+    setKey(key);
   }
 
   function onKey(e: KeyboardEvent) {
     if (!recording) {
-      if (e.key === "Escape") onclose();
+      if (e.key === "Escape") tryClose();
       return;
     }
     e.preventDefault();
@@ -66,9 +155,25 @@
       return;
     }
     const key = shortcutFrom(e);
-    if (!key) return; // Só um Shift ou Ctrl: espera a tecla de verdade.
-    recording = false;
-    void call.setPttKey(key);
+    if (key) setKey(key); // Só um Shift ou Ctrl: espera a tecla de verdade.
+  }
+
+  // ——— Teste da saída de som ———
+
+  let playing = $state(false);
+  let soundError = $state<string | null>(null);
+
+  async function testSound() {
+    playing = true;
+    soundError = null;
+    try {
+      await playTestSound(draft.speakerId);
+    } catch (e) {
+      console.warn("[ajustes] teste do som", e);
+      soundError = "Não consegui tocar nessa saída. Ela ainda está conectada?";
+    } finally {
+      playing = false;
+    }
   }
 
   onMount(() => {
@@ -76,264 +181,353 @@
   });
 
   const label = (d: MediaDeviceInfo, i: number, what: string) => d.label || `${what} ${i + 1}`;
-  const value = (v: string) => (v === "" ? null : v);
+  /** "default" e "communications" são atalhos do Windows: já temos o padrão. */
+  const real = (list: MediaDeviceInfo[]) =>
+    list.filter((d) => d.deviceId !== "default" && d.deviceId !== "communications");
 </script>
 
 <svelte:window onkeydown={onKey} onmousedown={onMouse} />
 
-<div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
+{#snippet device(title: string, key: "micId" | "speakerId" | "camId", list: MediaDeviceInfo[], what: string)}
+  <label>
+    <span>{title}</span>
+    <select
+      value={draft[key] ?? ""}
+      onchange={(e) => {
+        draft[key] = e.currentTarget.value || null;
+        change();
+      }}
+    >
+      <option value="">Padrão do Windows</option>
+      {#each real(list) as d, i (d.deviceId)}
+        <option value={d.deviceId}>{label(d, i, what)}</option>
+      {/each}
+    </select>
+    {#if errors[key]}<span class="error" role="alert">{errors[key]}</span>{/if}
+  </label>
+{/snippet}
+
+{#snippet toggle(
+  key: "noiseSuppression" | "cutQuiet" | "videoOnClick" | "joinOnClick" | "animatedBackground" | "fancyLoader",
+  title: string,
+  text: string,
+)}
+  <label class="switch">
+    <input type="checkbox" bind:checked={draft[key]} onchange={change} />
+    <span>
+      <strong>{title}</strong>
+      <small>{text}</small>
+      {#if errors[key]}<span class="error" role="alert">{errors[key]}</span>{/if}
+    </span>
+  </label>
+{/snippet}
+
+<div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && tryClose()}>
   <div class="dialog" role="dialog" aria-modal="true" aria-label="Ajustes" tabindex="-1">
     <header>
       <h2>Ajustes</h2>
-      <button class="close" aria-label="Fechar" onclick={onclose}><Icon name="x" /></button>
+      <button class="close" aria-label="Fechar" onclick={tryClose}><Icon name="x" /></button>
     </header>
 
-    <div class="group-code">
-      <span class="caption">Código do grupo</span>
-      <div class="code-row">
-        <code>{showCode ? profile.groupCode : "•".repeat(16)}</code>
-        <button class="small" onclick={() => (showCode = !showCode)}>{showCode ? "Esconder" : "Mostrar"}</button>
-        <button class="small" onclick={copyCode}>{codeCopied ? "Copiado!" : "Copiar"}</button>
-      </div>
-      <span class="help">Mande só pra quem é da galera: quem tem o código entra no grupo.</span>
-      {#if changingCode}
-        <form class="code-row" onsubmit={switchGroup}>
-          <input bind:value={newCode} placeholder="Código do outro grupo" autocomplete="off" spellcheck="false" />
-          <button class="small" type="submit" disabled={newCode.trim().length < MIN_GROUP_CODE}>Entrar</button>
-          <button class="small" type="button" onclick={() => (changingCode = false)}>Cancelar</button>
-        </form>
-        <span class="help">Você sai do grupo atual: canais e membros dele somem deste PC.</span>
-        {#if codeError}<span class="error">{codeError}</span>{/if}
-      {:else}
-        <button class="link" onclick={() => (changingCode = true)}>Entrar em outro grupo</button>
-      {/if}
-    </div>
-
-    <label>
-      <span>Microfone</span>
-      <select value={settings.micId ?? ""} onchange={(e) => call.setMic(value(e.currentTarget.value))}>
-        <option value="">Padrão do Windows</option>
-        {#each settings.devices.mics as d, i (d.deviceId)}
-          {#if d.deviceId !== "default" && d.deviceId !== "communications"}
-            <option value={d.deviceId}>{label(d, i, "Microfone")}</option>
-          {/if}
-        {/each}
-      </select>
-    </label>
-
-    <label>
-      <span>Saída de som</span>
-      <select value={settings.speakerId ?? ""} onchange={(e) => call.setSpeaker(value(e.currentTarget.value))}>
-        <option value="">Padrão do Windows</option>
-        {#each settings.devices.speakers as d, i (d.deviceId)}
-          {#if d.deviceId !== "default" && d.deviceId !== "communications"}
-            <option value={d.deviceId}>{label(d, i, "Saída")}</option>
-          {/if}
-        {/each}
-      </select>
-    </label>
-
-    <label>
-      <span>Câmera</span>
-      <select value={settings.camId ?? ""} onchange={(e) => call.setCam(value(e.currentTarget.value))}>
-        <option value="">Padrão do Windows</option>
-        {#each settings.devices.cams as d, i (d.deviceId)}
-          <option value={d.deviceId}>{label(d, i, "Câmera")}</option>
-        {/each}
-      </select>
-    </label>
-
-    <div class="row">
-      <label>
-        <span>Qualidade da câmera</span>
-        <select
-          value={settings.camQuality}
-          onchange={(e) => call.setCamQuality(e.currentTarget.value as Quality)}
-        >
-          {#each QUALITIES as q (q)}
-            <option value={q}>{CAM_PRESETS[q].label} · {CAM_PRESETS[q].hint}</option>
-          {/each}
-        </select>
-      </label>
-      <label>
-        <span>Qualidade da tela</span>
-        <select
-          value={settings.screenQuality}
-          onchange={(e) => call.setScreenQuality(e.currentTarget.value as Quality)}
-        >
-          {#each QUALITIES as q (q)}
-            <option value={q}>{SCREEN_PRESETS[q].label} · {SCREEN_PRESETS[q].hint}</option>
-          {/each}
-        </select>
-      </label>
-    </div>
-
-    {#if !settings.devices.mics.some((d) => d.label)}
-      <p class="hint">Os nomes dos aparelhos aparecem depois que você entra num canal pela primeira vez.</p>
-    {/if}
-
-    <label>
-      <span>Volume do seu microfone · {Math.round(settings.micVolume * 100)}%</span>
-      <input
-        class="range"
-        type="range"
-        min="0"
-        max="200"
-        step="5"
-        value={Math.round(settings.micVolume * 100)}
-        oninput={(e) => call.setMicVolume(Number(e.currentTarget.value) / 100)}
-      />
-    </label>
-
-    <fieldset>
-      <legend>Modo de voz</legend>
-      <label class="radio">
-        <input
-          type="radio"
-          name="modo"
-          checked={settings.voiceMode === "aberto"}
-          onchange={() => call.setVoiceMode("aberto")}
-        />
-        <span>
-          <strong>Microfone aberto</strong>
-          <small>Todo mundo ouve quando você fala.</small>
-        </span>
-      </label>
-      <label class="radio">
-        <input
-          type="radio"
-          name="modo"
-          checked={settings.voiceMode === "apertar"}
-          onchange={() => call.setVoiceMode("apertar")}
-        />
-        <span>
-          <strong>Apertar pra falar</strong>
-          <small>O microfone só abre enquanto você segura a tecla, mesmo dentro do jogo.</small>
-        </span>
-      </label>
-      {#if settings.voiceMode === "apertar"}
-        <div class="key">
-          <span>Tecla</span>
-          <button class="keycap" class:recording onclick={() => (recording = !recording)}>
-            {recording ? "Aperte a tecla ou o botão do mouse… (Esc cancela)" : shortcutLabel(settings.pttKey)}
+    <div class="columns">
+      <nav aria-label="Assuntos">
+        {#each TABS as t (t.id)}
+          <button class:active={tab === t.id} aria-current={tab === t.id} onclick={() => (tab = t.id)}>
+            {t.label}
           </button>
-        </div>
-        <p class="hint">
-          Vale tecla ou botão lateral do mouse. O botão do mouse continua funcionando no jogo; já uma
-          tecla fica só pro Jambo Talk enquanto você está num canal, então escolha uma que você não
-          usa, como F8 ou uma do teclado numérico.
-        </p>
-      {/if}
-    </fieldset>
+        {/each}
+      </nav>
 
-    <label class="switch">
-      <input
-        type="checkbox"
-        checked={settings.joinOnClick}
-        onchange={(e) => {
-          settings.joinOnClick = e.currentTarget.checked;
-          settings.save();
-        }}
-      />
-      <span>
-        <strong>Entrar no canal com um clique</strong>
-        <small>Clicar no nome do canal já conecta, sem o botão do centro.</small>
-      </span>
-    </label>
+      <div class="content">
+        {#if tab === "grupo"}
+          <div class="box">
+            <span class="caption">Código do grupo</span>
+            <div class="code-row">
+              <code>{showCode ? profile.groupCode : "•".repeat(16)}</code>
+              <button class="small" onclick={() => (showCode = !showCode)}>
+                {showCode ? "Esconder" : "Mostrar"}
+              </button>
+              <button class="small" onclick={copyCode}>{codeCopied ? "Copiado!" : "Copiar"}</button>
+            </div>
+            <span class="help">Mande só pra quem é da galera: quem tem o código entra no grupo.</span>
+            {#if codeDone}<span class="done" role="status">{codeDone}</span>{/if}
+          </div>
 
-    <label class="switch">
-      <input
-        type="checkbox"
-        checked={settings.animatedBackground}
-        onchange={(e) => {
-          settings.animatedBackground = e.currentTarget.checked;
-          settings.save();
-        }}
-      />
-      <span>
-        <strong>Fundo animado</strong>
-        <small>O fundo que se mexe e segue o mouse. Desligado, fica escuro e parado, mais leve.</small>
-      </span>
-    </label>
+          {#if groupAction === "entrar"}
+            <form class="box" onsubmit={switchGroup}>
+              <span class="caption">Entrar em outro grupo</span>
+              <div class="code-row">
+                <input
+                  bind:value={newCode}
+                  placeholder="Cole aqui o código do grupo"
+                  aria-label="Código do outro grupo"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button class="small" type="submit" disabled={newCode.trim().length < MIN_GROUP_CODE}>Entrar</button>
+                <button class="small" type="button" onclick={() => openGroupAction(null)}>Cancelar</button>
+              </div>
+              <span class="help">
+                Você sai do grupo {group.name}: canais e membros dele somem deste PC. Pra voltar, é só usar o código dele de novo.
+              </span>
+              {#if codeError}<span class="error" role="alert">{codeError}</span>{/if}
+            </form>
+          {:else if groupAction === "criar"}
+            <div class="box">
+              <span class="caption">Criar um grupo novo?</span>
+              <span class="help">
+                Você sai do grupo {group.name}, e canais e membros dele somem deste PC. Se quiser voltar depois, copie o código atual antes.
+              </span>
+              <div class="code-row">
+                <button class="small main" onclick={createGroup}>Criar grupo</button>
+                <button class="small" onclick={() => openGroupAction(null)}>Cancelar</button>
+              </div>
+              {#if codeError}<span class="error" role="alert">{codeError}</span>{/if}
+            </div>
+          {:else}
+            <div class="actions">
+              <button class="ghost" onclick={() => openGroupAction("criar")}>
+                <Icon name="plus" size={18} />
+                Criar grupo novo
+              </button>
+              <button class="ghost" onclick={() => openGroupAction("entrar")}>
+                <Icon name="users" size={18} />
+                Entrar em outro grupo
+              </button>
+              <button
+                class="ghost"
+                onclick={() => {
+                  ui.showStart();
+                  tryClose();
+                }}
+              >
+                <Icon name="chevron-left" size={18} />
+                Voltar pra tela inicial
+              </button>
+            </div>
+          {/if}
+        {:else if tab === "audio"}
+          {@render device("Microfone", "micId", settings.devices.mics, "Microfone")}
+          <MicTest
+            micId={draft.micId}
+            suppress={draft.noiseSuppression}
+            gate={draft.cutQuiet ? draft.gateThreshold : null}
+          />
 
-    <label class="switch">
-      <input
-        type="checkbox"
-        checked={settings.fancyLoader}
-        onchange={(e) => {
-          settings.fancyLoader = e.currentTarget.checked;
-          settings.save();
-        }}
-      />
-      <span>
-        <strong>Animação de carregamento</strong>
-        <small>A Terra girando com um jambo em órbita enquanto conecta. Desligada, vira uma rodinha simples.</small>
-      </span>
-    </label>
+          <label>
+            <span>Volume do seu microfone · {Math.round(draft.micVolume * 100)}%</span>
+            <input
+              class="range"
+              type="range"
+              min="0"
+              max="200"
+              step="5"
+              value={Math.round(draft.micVolume * 100)}
+              oninput={(e) => {
+                draft.micVolume = Number(e.currentTarget.value) / 100;
+                change();
+              }}
+            />
+          </label>
 
-    <label class="switch">
-      <input
-        type="checkbox"
-        checked={settings.noiseSuppression}
-        onchange={(e) => call.setNoiseSuppression(e.currentTarget.checked)}
-      />
-      <span>
-        <strong>Supressor de ruído</strong>
-        <small>Tira ventilador, teclado e barulho de fundo da sua voz (RNNoise).</small>
-      </span>
-    </label>
+          {@render toggle(
+            "noiseSuppression",
+            "Supressor de ruído",
+            "Tira ventilador, teclado e barulho de fundo da sua voz (RNNoise).",
+          )}
+          {@render toggle(
+            "cutQuiet",
+            "Cortar sons baixos",
+            "Fecha o microfone quando o som é baixo demais pra ser fala, como mastigação. Desligado, ele capta tudo.",
+          )}
+          {#if draft.cutQuiet}
+            <label class="indent">
+              <span>Cortar o que ficar abaixo de</span>
+              <input
+                class="range"
+                type="range"
+                min={GATE_MIN}
+                max={GATE_MAX}
+                step="1"
+                bind:value={draft.gateThreshold}
+                oninput={change}
+              />
+              <span class="ends"><small>Corta pouco</small><small>Corta muito</small></span>
+              <span class="help">
+                Aperte "Testar microfone" e deixe o risco acima dos barulhos e abaixo da sua voz. Se o começo das frases sumir, corte menos.
+              </span>
+            </label>
+          {/if}
+
+          {@render device("Saída de som", "speakerId", settings.devices.speakers, "Saída")}
+          <div class="code-row">
+            <button class="small" onclick={testSound} disabled={playing}>
+              {playing ? "Tocando…" : "Testar som"}
+            </button>
+            {#if soundError}
+              <span class="error" role="alert">{soundError}</span>
+            {:else}
+              <span class="help">Toca na saída escolhida aqui em cima, antes mesmo de aplicar.</span>
+            {/if}
+          </div>
+
+          <fieldset>
+            <legend>Modo de voz</legend>
+            <label class="radio">
+              <input type="radio" name="modo" value="aberto" bind:group={draft.voiceMode} onchange={change} />
+              <span>
+                <strong>Microfone aberto</strong>
+                <small>Todo mundo ouve quando você fala.</small>
+              </span>
+            </label>
+            <label class="radio">
+              <input type="radio" name="modo" value="apertar" bind:group={draft.voiceMode} onchange={change} />
+              <span>
+                <strong>Apertar pra falar</strong>
+                <small>O microfone só abre enquanto você segura a tecla, mesmo dentro do jogo.</small>
+              </span>
+            </label>
+            {#if draft.voiceMode === "apertar"}
+              <div class="key">
+                <span>Tecla</span>
+                <button class="keycap" class:recording onclick={() => (recording = !recording)}>
+                  {recording ? "Aperte a tecla ou o botão do mouse… (Esc cancela)" : shortcutLabel(draft.pttKey)}
+                </button>
+              </div>
+              {#if errors.pttKey}<span class="error" role="alert">{errors.pttKey}</span>{/if}
+              <p class="hint">
+                Vale tecla ou botão lateral do mouse. O botão do mouse continua funcionando no jogo; já uma
+                tecla fica só pro Jambo Talk enquanto você está num canal, então escolha uma que você não
+                usa, como F8 ou uma do teclado numérico.
+              </p>
+            {/if}
+          </fieldset>
+        {:else if tab === "video"}
+          {@render device("Câmera", "camId", settings.devices.cams, "Câmera")}
+          <label>
+            <span>Qualidade da câmera</span>
+            <select bind:value={draft.camQuality} onchange={change}>
+              {#each QUALITIES as q (q)}
+                <option value={q}>{CAM_PRESETS[q].label} · {CAM_PRESETS[q].hint}</option>
+              {/each}
+            </select>
+            {#if errors.camQuality}<span class="error" role="alert">{errors.camQuality}</span>{/if}
+          </label>
+          <label>
+            <span>Qualidade da tela compartilhada</span>
+            <select bind:value={draft.screenQuality} onchange={change}>
+              {#each QUALITIES as q (q)}
+                <option value={q}>{SCREEN_PRESETS[q].label} · {SCREEN_PRESETS[q].hint}</option>
+              {/each}
+            </select>
+            {#if errors.screenQuality}<span class="error" role="alert">{errors.screenQuality}</span>{/if}
+          </label>
+          {@render toggle(
+            "videoOnClick",
+            "Ver tela e câmera só quando eu clicar",
+            "O vídeo dos outros só chega depois do clique no quadro. Economiza internet e processador, seu e de quem compartilha. A voz não muda.",
+          )}
+        {:else if tab === "interface"}
+          {@render toggle(
+            "joinOnClick",
+            "Entrar no canal com um clique",
+            "Clicar no nome do canal já conecta, sem o botão do centro.",
+          )}
+          {@render toggle(
+            "animatedBackground",
+            "Fundo animado",
+            "O fundo que se mexe e segue o mouse. Desligado, fica escuro e parado, mais leve.",
+          )}
+          {@render toggle(
+            "fancyLoader",
+            "Animação de carregamento",
+            "A Terra girando com um jambo em órbita enquanto conecta. Desligada, vira uma rodinha simples.",
+          )}
+        {:else}
+          <div class="box">
+            <strong>Versão {updates.current ?? "…"}</strong>
+            <span class="help" role="status">
+              {#if updates.ready}
+                A versão {updates.version} já foi baixada.
+              {:else if updates.result === "procurando"}
+                Procurando…
+              {:else if updates.version}
+                Baixando a versão {updates.version}… {Math.round(updates.progress * 100)}%
+              {:else if updates.result === "atualizado"}
+                Você já está na versão mais nova.
+              {:else if updates.result === "falhou"}
+                Não consegui conferir agora. Confira a internet e tente de novo.
+              {:else}
+                O app procura sozinho ao abrir e a cada 6 horas.
+              {/if}
+            </span>
+            {#if updates.ready}
+              <button class="ghost" onclick={() => updates.installNow()} disabled={updates.installing}>
+                {updates.installing ? "Instalando…" : "Reiniciar agora"}
+              </button>
+            {:else}
+              <button
+                class="ghost"
+                onclick={() => updates.checkNow(true)}
+                disabled={updates.result === "procurando" || !!updates.version}
+              >
+                <Icon name="refresh" size={18} />
+                Procurar atualizações
+              </button>
+            {/if}
+          </div>
+          <div class="actions">
+            <button
+              class="ghost"
+              onclick={() => {
+                ui.showDiagnostics();
+                tryClose();
+              }}
+            >
+              <Icon name="refresh" size={18} />
+              Testar conexão
+            </button>
+            <button class="ghost" onclick={() => commands.logsOpen().catch((e) => console.warn(e))}>
+              <Icon name="download" size={18} />
+              Abrir pasta dos logs
+            </button>
+          </div>
+        {/if}
+
+        {#if (tab === "audio" || tab === "video") && !settings.devices.mics.some((d) => d.label)}
+          <p class="hint">Os nomes dos aparelhos aparecem depois que você testa o microfone ou entra num canal.</p>
+        {/if}
+      </div>
+    </div>
 
     <footer>
-      <button
-        class="ghost"
-        onclick={() => {
-          onclose();
-          ui.showDiagnostics();
-        }}
-      >
-        <Icon name="refresh" size={18} />
-        Testar conexão
-      </button>
-      <button class="ghost" onclick={() => commands.logsOpen().catch((e) => console.warn(e))}>
-        <Icon name="download" size={18} />
-        Abrir pasta dos logs
-      </button>
-    </footer>
-
-    <div class="updates">
-      <div class="updates-text">
-        <strong>Versão {updates.current ?? "…"}</strong>
-        <span class="help">
-          {#if updates.ready}
-            A versão {updates.version} já foi baixada.
-          {:else if updates.result === "procurando"}
-            Procurando…
-          {:else if updates.version}
-            Baixando a versão {updates.version}… {Math.round(updates.progress * 100)}%
-          {:else if updates.result === "atualizado"}
-            Você já está na versão mais nova.
-          {:else if updates.result === "falhou"}
-            Não consegui conferir agora. Confira a internet e tente de novo.
-          {:else}
-            O app procura sozinho ao abrir e a cada 6 horas.
-          {/if}
-        </span>
-      </div>
-      {#if updates.ready}
-        <button class="ghost" onclick={() => updates.installNow()} disabled={updates.installing}>
-          {updates.installing ? "Instalando…" : "Reiniciar agora"}
+      {#if leaving && dirty}
+        <span class="result">Tem mudança sem aplicar.</span>
+        <button class="ghost" onclick={onclose}>Descartar</button>
+        <button
+          class="apply"
+          disabled={applying}
+          onclick={async () => {
+            if (await apply()) onclose();
+          }}
+        >
+          Aplicar e fechar
         </button>
       {:else}
-        <button
-          class="ghost"
-          onclick={() => updates.checkNow(true)}
-          disabled={updates.result === "procurando" || !!updates.version}
-        >
-          <Icon name="refresh" size={18} />
-          Procurar atualizações
-        </button>
+        <span class="result" class:bad={failures > 0} class:good={applied && failures === 0} role="status">
+          {#if applying}
+            Aplicando…
+          {:else if applied && failures > 0}
+            {failures === 1 ? "Uma mudança não foi aplicada" : `${failures} mudanças não foram aplicadas`}: o motivo está em vermelho.
+          {:else if applied}
+            Aplicado.{call.micInUse ? ` Microfone: ${call.micInUse}` : ""}
+          {:else if dirty}
+            Tem mudança sem aplicar.
+          {/if}
+        </span>
+        <button class="apply" disabled={!dirty || applying} onclick={apply}>Aplicar</button>
       {/if}
-    </div>
+    </footer>
   </div>
 </div>
 
@@ -348,13 +542,11 @@
     background: rgba(6, 3, 5, 0.7);
   }
   .dialog {
-    width: min(460px, calc(100% - 32px));
-    max-height: calc(100vh - 48px);
-    overflow-y: auto;
+    width: min(700px, calc(100% - 32px));
+    height: min(620px, calc(100vh - 48px));
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    padding: 24px;
+    overflow: hidden;
     border-radius: 14px;
     background: var(--side);
     border: 1px solid var(--line);
@@ -362,6 +554,47 @@
   header {
     display: flex;
     align-items: center;
+    padding: 20px 24px 16px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .columns {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  nav {
+    flex: 0 0 148px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 16px 12px;
+    border-right: 1px solid var(--line-soft);
+  }
+  nav button {
+    height: 38px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 700;
+    text-align: left;
+  }
+  nav button:hover {
+    background: var(--raised);
+  }
+  nav .active {
+    background: var(--selected);
+    color: var(--ink);
+  }
+  .content {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 20px 24px;
   }
   h2 {
     flex: 1;
@@ -393,26 +626,17 @@
     color: var(--ink);
     font: inherit;
   }
-  .row {
-    display: grid;
-    /* minmax(0, …): sem isso a coluna cresce até caber o texto da opção. */
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 12px;
-  }
-  .row label {
-    min-width: 0;
-  }
   select {
     width: 100%;
     min-width: 0;
     text-overflow: ellipsis;
   }
   .hint {
-    margin: -4px 0 0;
+    margin: 0;
     font-size: 12px;
     color: var(--muted);
   }
-  .group-code {
+  .box {
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -458,28 +682,39 @@
     font-size: 12px;
     font-weight: 700;
   }
-  .small:disabled {
+  .small.main {
+    border-color: var(--jambo);
+    background: var(--jambo);
+    color: #fff;
+  }
+  .small:disabled,
+  .ghost:disabled {
     opacity: 0.5;
   }
   .help {
     color: var(--muted);
     font-size: 12px;
   }
+  .done {
+    color: var(--leaf);
+    font-size: 12px;
+  }
   .error {
     color: var(--pink-soft);
     font-size: 12px;
   }
-  .link {
-    align-self: flex-start;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--pink-soft);
-    text-decoration: underline;
-    font-size: 12px;
-  }
   .range {
     accent-color: var(--jambo);
+  }
+  .indent {
+    padding-left: 42px;
+  }
+  .ends {
+    display: flex;
+    justify-content: space-between;
+    margin-top: -4px;
+    color: var(--muted);
+    font-weight: 400;
   }
   fieldset {
     margin: 0;
@@ -503,6 +738,7 @@
     cursor: pointer;
   }
   .radio input {
+    flex-shrink: 0;
     width: 18px;
     height: 18px;
     margin-top: 2px;
@@ -548,6 +784,7 @@
     cursor: pointer;
   }
   .switch input {
+    flex-shrink: 0;
     width: 18px;
     height: 18px;
     margin-top: 2px;
@@ -562,13 +799,46 @@
     font-weight: 400;
     color: var(--muted);
   }
-  footer {
+  .actions {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
     gap: 12px;
   }
+  footer {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 68px;
+    padding: 12px 24px;
+    border-top: 1px solid var(--line-soft);
+  }
+  .result {
+    flex: 1;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .result.good {
+    color: var(--leaf);
+  }
+  .result.bad {
+    color: var(--pink-soft);
+  }
+  .apply {
+    flex-shrink: 0;
+    height: 40px;
+    padding: 0 22px;
+    border: 0;
+    border-radius: 99px;
+    background: var(--jambo);
+    color: #fff;
+    font-weight: 700;
+  }
+  .apply:disabled {
+    opacity: 0.45;
+  }
   .ghost {
+    align-self: flex-start;
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -578,23 +848,5 @@
     border: 1px solid var(--line);
     background: transparent;
     font-weight: 700;
-  }
-  .updates {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px;
-    border-radius: 10px;
-    background: var(--raised);
-  }
-  .updates-text {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .updates .ghost:disabled {
-    opacity: 0.5;
   }
 </style>

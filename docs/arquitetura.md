@@ -45,7 +45,8 @@ Nenhum servidor nosso entra no caminho.
 | `store` | `profile.json`, `members.json` e `group.json`, com gravação atômica |
 | `wire` | Formato das mensagens (postcard) e assinatura de cada uma |
 | `presence` | Lógica pura de quem está online, testada sem rede |
-| `node` | Liga tudo à rede, reconecta, testa relay e DHT e emite `CoreEvent` |
+| `clock` | Confere a hora do PC por SNTP e percebe quando ela é acertada |
+| `node` | Liga tudo à rede, reconecta, testa relay, DHT e relógio e emite `CoreEvent` |
 | `views` | Tipos que atravessam a ponte; o ts-rs gera o TypeScript |
 
 ## Contrato entre front e back
@@ -60,7 +61,8 @@ Comandos vão do front pro back; eventos vêm do back pro front.
 | `presence_get` | Comando | Devolve a lista de membros |
 | `net_status_get` | Comando | Devolve o estado da conexão |
 | `net_report_get` | Comando | Devolve o diagnóstico da conexão |
-| `net_recheck` | Comando | Refaz os testes e tenta reconectar agora |
+| `net_recheck` | Comando | Refaz os testes e recomeça a busca do grupo agora |
+| `windows_settings_open` | Comando | Abre Data e hora ou a privacidade do microfone no Windows |
 | `channel_create` | Comando | Nome; devolve o id do canal |
 | `channel_rename` | Comando | Id e nome |
 | `channel_delete` | Comando | Id (o Geral não pode) |
@@ -72,7 +74,7 @@ Comandos vão do front pro back; eventos vêm do back pro front.
 | `presence_updated` | Evento | Lista de membros, você primeiro |
 | `signal_received` | Evento | De quem e a mensagem do WebRTC |
 | `net_status` | Evento | `starting`, `searching`, `connected` ou `offline` |
-| `net_report` | Evento | Relay, DHT, vizinhos, próxima tentativa, último erro |
+| `net_report` | Evento | Relay, DHT, relógio, vizinhos, próxima tentativa, último erro |
 | `group_updated` | Evento | Nome do grupo e canais vivos |
 
 ## Segurança e IP

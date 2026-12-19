@@ -12,6 +12,9 @@ import {
   type NetStatus,
 } from "../api";
 
+/** Depois desse tempo procurando sem achar ninguém, o app avisa. */
+const LONG_SEARCH_MS = 60_000;
+
 class GroupStore {
   name = $state("Nosso grupo");
   channels = $state.raw<ChannelView[]>([]);
@@ -19,6 +22,11 @@ class GroupStore {
   members = $state.raw<MemberView[]>([]);
   net = $state<NetStatus>("starting");
   report = $state.raw<NetReport | null>(null);
+  /** O Windows diz que tem internet. */
+  internet = $state(navigator.onLine);
+  /** Faz tempo que procura e ainda não achou ninguém. */
+  searchingLong = $state(false);
+  private searchTimer: number | null = null;
 
   online = $derived(this.members.filter((m) => m.online));
   offline = $derived(this.members.filter((m) => !m.online));
@@ -42,18 +50,21 @@ class GroupStore {
     // Escuta primeiro e pede o estado depois, pra não perder nada no meio.
     await onPresence((members) => (this.members = members));
     await onNetStatus((status) => (this.net = status));
-    await onNetReport((report) => {
-      this.report = report;
-      this.net = report.status;
-    });
+    await onNetReport((report) => this.applyReport(report));
     await onGroup((group) => this.apply(group));
 
     const info = await commands.groupGet();
     this.apply(info);
     this.iceServers = info.stunServers.map((urls) => ({ urls }));
     this.members = await commands.presenceGet();
-    this.report = await commands.netReportGet();
-    this.net = this.report.status;
+    this.applyReport(await commands.netReportGet());
+
+    window.addEventListener("offline", () => (this.internet = false));
+    window.addEventListener("online", () => {
+      this.internet = true;
+      // A internet voltou: procura agora, sem esperar a próxima tentativa.
+      void this.recheck().catch(() => {});
+    });
   }
 
   createChannel(name: string): Promise<string> {
@@ -72,9 +83,31 @@ class GroupStore {
     this.apply(await commands.groupRename(name));
   }
 
-  /** Refaz os testes de conexão e tenta reconectar na hora. */
+  /** Refaz os testes de conexão e recomeça a busca na hora. */
   recheck(): Promise<void> {
+    this.restartSearchTimer();
     return commands.netRecheck();
+  }
+
+  private applyReport(report: NetReport): void {
+    this.report = report;
+    this.net = report.status;
+    const searching = report.status === "searching" && report.neighbors === 0;
+    if (!searching) this.stopSearchTimer();
+    else if (this.searchTimer === null) this.restartSearchTimer();
+  }
+
+  private restartSearchTimer(): void {
+    this.stopSearchTimer();
+    this.searchTimer = window.setTimeout(() => {
+      this.searchingLong = this.net === "searching";
+    }, LONG_SEARCH_MS);
+  }
+
+  private stopSearchTimer(): void {
+    if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
+    this.searchTimer = null;
+    this.searchingLong = false;
   }
 
   private apply(group: GroupView): void {

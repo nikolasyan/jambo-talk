@@ -48,7 +48,7 @@ export const commands = {
   /** O diagnóstico da conexão agora. Depois ele chega por `onNetReport`. */
   netReportGet: () => invoke<NetReport>("net_report_get"),
 
-  /** Refaz os testes de conexão e, se estiver sem conexão, tenta agora. */
+  /** Refaz os testes de conexão e, se não há ninguém conectado, recomeça a busca. */
   netRecheck: () => invoke<void>("net_recheck"),
 
   /** Entra num canal de voz, pelo id. */
@@ -61,6 +61,10 @@ export const commands = {
 
   /** Abre a pasta dos logs no Explorador de Arquivos. */
   logsOpen: () => invoke<void>("logs_open"),
+
+  /** Abre uma página das Configurações do Windows. */
+  windowsSettingsOpen: (page: "relogio" | "microfone") =>
+    invoke<void>("windows_settings_open", { page }),
 
   /** Manda uma mensagem do WebRTC pra um membro, pelo Rust. */
   signalSend: (to: string, payload: string) => invoke<void>("signal_send", { to, payload }),

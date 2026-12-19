@@ -5,12 +5,16 @@
    * O código não vem no app (ADR 0010): quem cria o grupo gera um aqui e
    * manda pra galera, e cada um cola o seu. Quem já tinha nome mas ainda não
    * tinha código (versões antigas) cai aqui também, com o nome já preenchido.
+   *
+   * Também é a "tela inicial" de Ajustes: quem já está num grupo volta aqui
+   * pra trocar nome, foto ou grupo.
    */
   import Brand from "../lib/components/Brand.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import Noise from "../lib/components/Noise.svelte";
   import { MIN_GROUP_CODE, newGroupCode } from "../lib/groupCode";
   import { avatarFromFile } from "../lib/image";
+  import { call } from "../lib/stores/call.svelte";
   import { profile } from "../lib/stores/profile.svelte";
   import { ui } from "../lib/stores/ui.svelte";
 
@@ -21,6 +25,9 @@
   let created = $state(false);
   let copied = $state(false);
   const codeOk = $derived(code.trim().length >= MIN_GROUP_CODE);
+  /** Já está num grupo: dá pra voltar sem mudar nada. */
+  const returning = $derived(!!profile.name && !!profile.groupCode);
+  const switching = $derived(returning && code.trim() !== profile.groupCode);
 
   function create() {
     code = newGroupCode();
@@ -51,10 +58,13 @@
     saving = true;
     error = null;
     try {
+      // Primeira vez ou grupo novo: testa a conexão antes de ir pros canais.
+      const test = !returning || switching;
+      if (switching) await call.leave();
       await profile.setGroupCode(code);
       await profile.save(name, avatar);
-      // Primeira vez: testa a conexão antes de ir pros canais.
-      ui.showDiagnostics();
+      if (test) ui.showDiagnostics();
+      else ui.showChannels();
     } catch (e) {
       error = String(e);
     } finally {
@@ -67,6 +77,12 @@
   <Noise />
   <div class="scroll">
   <form class="card" onsubmit={submit}>
+    {#if returning}
+      <button type="button" class="back" onclick={() => ui.showChannels()}>
+        <Icon name="chevron-left" size={18} />
+        Voltar
+      </button>
+    {/if}
     <Brand size={40} stacked />
     <div class="intro">
       <h1>Como a galera vai te ver?</h1>
@@ -117,15 +133,21 @@
       {#if created}
         <span class="help">Código novo criado. Copie e mande pra galera pelo WhatsApp: quem tiver ele entra no grupo.</span>
       {:else}
-        <span class="help">
-          Ainda não tem? Se você é quem está criando o grupo,
-          <button type="button" class="link" onclick={create}>crie um código novo</button>.
+        <button type="button" class="create" onclick={create}>
+          <Icon name="plus" size={18} />
+          Criar um grupo novo
+        </button>
+        <span class="help">Recebeu um código da galera? Cole no campo. Se é você quem está montando o grupo, crie um novo.</span>
+      {/if}
+      {#if switching}
+        <span class="warn">
+          Ao entrar, você sai do grupo atual: canais e membros dele somem deste PC. Pra voltar, é só usar o código dele de novo.
         </span>
       {/if}
     </div>
 
     <button class="primary" type="submit" disabled={!name.trim() || !codeOk || saving}>
-      {saving ? "Entrando…" : "Entrar"}
+      {saving ? "Entrando…" : returning && !switching ? "Salvar" : "Entrar"}
     </button>
 
     <p class="note">Fica salvo só no seu computador. Da próxima vez, o app já abre direto nos canais.</p>
@@ -260,13 +282,32 @@
     color: var(--muted);
     font-size: 12px;
   }
-  .link {
-    padding: 0;
-    border: 0;
+  .create,
+  .back {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
     background: transparent;
-    color: var(--pink-soft);
-    text-decoration: underline;
-    font-size: inherit;
+    font-weight: 700;
+  }
+  .create {
+    height: 42px;
+  }
+  .back {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    height: 34px;
+    padding: 0 14px 0 8px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .warn {
+    color: var(--amber);
+    font-size: 12px;
   }
   .primary {
     width: 100%;

@@ -3,7 +3,68 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
-## [Não lançado]
+## [0.1.1] — 2026-12-19
+
+Correções do que a galera relatou no primeiro dia de uso.
+
+### Conexão
+
+- O app confere a hora do PC. Se ela estiver errada, avisa quanto e abre o
+  ajuste de Data e hora do Windows: com a hora errada ninguém se acha
+  (ADR 0011). O teste também aparece no diagnóstico.
+- Aviso por cima dos canais quando há problema de conexão, com o motivo e o
+  que fazer: sem internet, relógio errado, rede bloqueando, conexão caída ou
+  muito tempo sem achar ninguém.
+- "Tentar de novo" recomeça a busca do zero, inclusive enquanto o app ainda
+  está procurando. A busca também recomeça sozinha quando a hora do PC é
+  acertada, quando a internet volta e ao digitar o mesmo código de novo.
+- Quem estava com o relógio adiantado, acertou e reabriu o app não fica mais
+  invisível pra quem já tinha visto essa pessoa.
+- Duas pessoas no mesmo canal não ficam mais paradas em "Conectando…" quando
+  uma mensagem se perde: o app insiste a cada 10 segundos.
+- Duas pessoas que entram no canal no mesmo instante não travam mais em
+  "Conectando…": as ofertas das duas se cruzavam e, no Chromium, uma delas
+  parava de procurar caminhos de rede.
+- Botão "Conexões" no alto do canal: mostra a sua conexão com cada pessoa, com
+  atraso, perda de som, há quanto tempo e o motivo provável quando não conecta,
+  e um "Tentar de novo" só com ela.
+
+### Ajustes
+
+- Separados por assunto: Grupo, Áudio, Vídeo, Interface e Sobre.
+- Botão "Aplicar": confirma o que deu certo e mostra o motivo do que falhou.
+  Fechar com mudança pendente pergunta se quer aplicar ou descartar.
+- Testar o microfone, com uma barra que se mexe com a voz, e testar a saída de
+  som, antes de aplicar e mesmo fora da chamada.
+- Opção "Cortar sons baixos", desligada por padrão: fecha o microfone quando o
+  som é baixo demais pra ser fala, como mastigação, com ajuste de
+  sensibilidade.
+- Criar um grupo novo e voltar pra tela inicial (nome, foto e código) por
+  dentro do app. Na tela inicial, criar grupo virou um botão.
+
+### Vídeo
+
+- Opção "Ver tela e câmera só quando eu clicar", em Ajustes › Vídeo, desligada
+  por padrão. Ligada, o vídeo de cada pessoa só chega depois do clique no
+  quadro, e "Parar de ver" desliga de novo. Quem compartilha nem envia o vídeo
+  pra quem não clicou, o que economiza internet e processador dos dois lados.
+- A câmera ou a tela de alguém não fica mais sem aparecer quando duas mensagens
+  da conexão chegam coladas, e se uma se perder o app manda de novo.
+- Com muitos quadros, o de cima não fica mais cortado.
+
+### Outros
+
+- Com uma tela ou câmera em destaque, um botão no canto minimiza os quadros de
+  baixo: a imagem ocupa o espaço e fica só a foto de cada um por cima dela, com
+  o anel de quem fala e o símbolo de microfone desligado.
+- O microfone que não abre diz o motivo certo, e um microfone escolhido que
+  sumiu vira o padrão do Windows.
+- Microfone estéreo com o supressor de ruído ligado não sai mais com o volume
+  pela metade.
+- No apertar pra falar, o "Segure a tecla pra falar" fica só no centro da
+  chamada, e não mais embaixo do seu nome.
+
+## [0.1.0] — 2026-12-18
 
 ### Revisão de segurança
 

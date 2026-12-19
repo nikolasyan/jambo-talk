@@ -5,6 +5,7 @@
    */
   import CallView from "../lib/components/CallView.svelte";
   import ChannelPreview from "../lib/components/ChannelPreview.svelte";
+  import Conexoes from "../lib/components/Conexoes.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import MemberList from "../lib/components/MemberList.svelte";
   import Sidebar from "../lib/components/Sidebar.svelte";
@@ -19,6 +20,13 @@
     (group.hasChannel(picked) ? picked : null) ?? call.channel ?? group.channels[0]?.id ?? "geral",
   );
   const count = $derived(group.inChannel(selected).length);
+  /** Cor do botão de conexões: verde com todos, amarelo conectando, rosa insistindo. */
+  const links = $derived.by(() => {
+    const others = group.inChannel(selected).filter((m) => !m.isMe);
+    if (others.some((m) => call.peerAttempts[m.id])) return "bad";
+    return others.every((m) => call.peerState[m.id] === "connected") ? "good" : "warn";
+  });
+  let showLinks = $state(false);
   const expanded = $derived(ui.expanded && call.channel === selected);
 </script>
 
@@ -30,20 +38,14 @@
       <header>
         <Icon name="volume" />
         <h2>{group.channelName(selected)}</h2>
+        {#if call.channel === selected && count > 1}
+          <button class={`links ${links}`} title="Ver a sua conexão com cada pessoa" onclick={() => (showLinks = true)}>
+            <Icon name="signal" size={16} />
+            Conexões
+          </button>
+        {/if}
         <span class="count">{count ? `${people(count)} no canal` : "Canal vazio"}</span>
       </header>
-    {/if}
-    {#if group.net === "offline" && !expanded}
-      <button class="offline" onclick={() => group.recheck()}>
-        <Icon name="alert" size={18} />
-        <span>
-          Sem conexão com o grupo.
-          {group.report?.retryInSecs
-            ? `Tentando de novo em ${group.report.retryInSecs}s.`
-            : "Tentando de novo…"}
-        </span>
-        <strong>Tentar agora</strong>
-      </button>
     {/if}
     {#if call.channel === selected}
       <CallView channel={selected} />
@@ -54,6 +56,8 @@
 
   {#if !expanded}<MemberList />{/if}
 </div>
+
+{#if showLinks}<Conexoes onclose={() => (showLinks = false)} />{/if}
 
 <style>
   .layout {
@@ -85,28 +89,34 @@
     font: 700 18px/1 var(--font-title);
     letter-spacing: -0.02em;
   }
+  .links {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    margin-left: auto;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: transparent;
+    color: var(--ink-soft);
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .links.good :global(svg) {
+    color: var(--leaf);
+  }
+  .links.warn :global(svg) {
+    color: var(--amber);
+  }
+  .links.bad :global(svg) {
+    color: var(--pink);
+  }
+  .links + .count {
+    margin-left: 0;
+  }
   .count {
     margin-left: auto;
     font-size: 13px;
-  }
-  .offline {
-    position: relative;
-    z-index: 1;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 12px 24px 0;
-    padding: 10px 14px;
-    border: 1px solid #5c1a2b;
-    border-radius: 10px;
-    background: #2a0f17;
-    color: var(--pink-soft);
-    text-align: left;
-  }
-  .offline span {
-    flex: 1;
-  }
-  .offline strong {
-    color: var(--ink);
   }
 </style>

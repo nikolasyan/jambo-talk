@@ -57,20 +57,20 @@ fechar de verdade, clique com o botão direito no ícone e escolha **Sair**.
 ## Logs
 
 O app grava um log por dia (guarda os últimos 7) em
-`%APPDATA%\com.nikolasyan.jambotalk\logs`. Em **Ajustes › Abrir pasta dos
-logs**, ou pelo link no diagnóstico, a pasta abre no Explorador: é só mandar o
+`%APPDATA%\com.nikolasyan.jambotalk\logs`. Em **Ajustes › Sobre › Abrir
+pasta dos logs**, ou pelo link no diagnóstico, a pasta abre no Explorador: é só mandar o
 arquivo de hoje. Pra ver mais detalhes, rode com `RUST_LOG=debug`.
 
 ## Código do grupo
 
 O código do grupo é o segredo que faz os PCs se acharem. Ele **não** fica no
 app nem no repositório (ADR 0010): na tela de entrada, quem está criando o
-grupo clica em **crie um código novo**, copia e manda pra galera; cada um cola
+grupo clica em **Criar um grupo novo**, copia e manda pra galera; cada um cola
 o código recebido. Ele fica salvo só no PC de cada um e aparece em
-**Ajustes**, escondido, com os botões de mostrar e copiar.
+**Ajustes › Grupo**, escondido, com os botões de mostrar e copiar.
 
 Quem tem o código entra no grupo. Se ele vazar, gere um código novo, mande pra
-galera e cada um troca em **Ajustes › Entrar em outro grupo**.
+galera e cada um troca em **Ajustes › Grupo › Entrar em outro grupo**.
 
 Como o app gera os arquivos da atualização automática, o `tauri build` pede a
 chave que assina as versões:

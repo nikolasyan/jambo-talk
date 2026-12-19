@@ -2,6 +2,10 @@
 //!
 //! Lógica pura, sem rede: recebe as mensagens já abertas e o horário, e
 //! responde se algo mudou. Assim dá pra testar tudo sem abrir conexão.
+//!
+//! O horário é de um contador que só anda pra frente (milissegundos desde que
+//! o app abriu), não o do Windows: acertar o relógio do PC com o app aberto
+//! não pode derrubar nem congelar a lista.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +23,7 @@ struct Entry {
     presence: Option<Presence>,
     presence_seq: u64,
     profile_seq: u64,
-    last_seen_ms: u64,
+    heard_at_ms: u64,
     online: bool,
 }
 
@@ -38,7 +42,6 @@ impl PresenceBook {
                 let entry = Entry {
                     name: Some(m.name.clone()),
                     avatar: m.avatar.clone(),
-                    last_seen_ms: m.last_seen_ms,
                     ..Entry::default()
                 };
                 (id.clone(), entry)
@@ -56,7 +59,7 @@ impl PresenceBook {
         let changed = !entry.online || entry.presence.as_ref() != Some(&presence_state(&presence));
         entry.presence_seq = presence.seq;
         entry.presence = Some(presence_state(&presence));
-        entry.last_seen_ms = now_ms;
+        entry.heard_at_ms = now_ms;
         entry.online = true;
         changed
     }
@@ -73,19 +76,26 @@ impl PresenceBook {
         entry.profile_seq = profile.seq;
         entry.name = Some(profile.name);
         entry.avatar = profile.avatar;
-        entry.last_seen_ms = now_ms;
+        entry.heard_at_ms = now_ms;
         entry.online = true;
         changed
     }
 
     /// Marca como offline quem sumiu. Devolve `true` se alguém saiu.
+    ///
+    /// A contagem de sequência de quem saiu recomeça. Ela nasce da hora do PC
+    /// da pessoa: quem estava com o relógio adiantado, acertou e reabriu o
+    /// app volta com números menores, e sem isso seria ignorado até a hora
+    /// certa alcançar a errada.
     pub fn expire(&mut self, now_ms: u64) -> bool {
         let limit = OFFLINE_AFTER_SECS * 1000;
         let mut changed = false;
         for entry in self.entries.values_mut() {
-            if entry.online && now_ms.saturating_sub(entry.last_seen_ms) > limit {
+            if entry.online && now_ms.saturating_sub(entry.heard_at_ms) > limit {
                 entry.online = false;
                 entry.presence = None;
+                entry.presence_seq = 0;
+                entry.profile_seq = 0;
                 changed = true;
             }
         }
@@ -93,13 +103,9 @@ impl PresenceBook {
     }
 
     /// Nome e foto conhecidos de um membro, pra guardar no disco.
-    pub fn profile_of(&self, id: &str) -> Option<(String, Option<String>, u64)> {
+    pub fn profile_of(&self, id: &str) -> Option<(String, Option<String>)> {
         let entry = self.entries.get(id)?;
-        Some((
-            entry.name.clone()?,
-            entry.avatar.clone(),
-            entry.last_seen_ms,
-        ))
+        Some((entry.name.clone()?, entry.avatar.clone()))
     }
 
     /// A lista pro front: eu primeiro, depois quem está online e por fim quem
@@ -235,6 +241,23 @@ mod tests {
         let bia = &book.snapshot(me())[1];
         assert!(!bia.online);
         assert_eq!(bia.channel, None);
+    }
+
+    #[test]
+    fn quem_acertou_o_relogio_e_reabriu_volta_a_aparecer() {
+        let mut book = PresenceBook::default();
+        // Relógio adiantado: a sequência sai lá da frente.
+        book.apply_presence("caio", presence(9_000, Some("Geral")), 1_000);
+        book.apply_profile("caio", profile(9_001, "Caio"), 1_000);
+        // Acertou a hora e reabriu: os números voltam pra trás.
+        assert!(!book.apply_presence("caio", presence(10, Some("Geral")), 8_000));
+        // Passado o tempo de offline, ele é aceito de novo.
+        assert!(book.expire(17_000));
+        assert!(book.apply_presence("caio", presence(11, Some("Geral")), 18_000));
+        assert!(book.apply_profile("caio", profile(12, "Caio C."), 18_000));
+        let caio = &book.snapshot(me())[1];
+        assert!(caio.online);
+        assert_eq!(caio.name, "Caio C.");
     }
 
     #[test]

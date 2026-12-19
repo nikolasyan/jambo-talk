@@ -82,6 +82,7 @@ pub fn run() {
             commands::signal_send,
             commands::log_write,
             commands::logs_open,
+            commands::windows_settings_open,
             commands::ptt_mouse_start,
             commands::ptt_mouse_stop,
         ])

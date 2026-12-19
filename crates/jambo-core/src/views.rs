@@ -120,6 +120,12 @@ pub struct NetReport {
     pub dht: CheckState,
     /// Quantos nós da DHT responderam.
     pub dht_nodes: u32,
+    /// A hora do PC está certa? Errada, ninguém se acha. `Pending` até
+    /// algum servidor de hora responder.
+    pub clock: CheckState,
+    /// Quantos segundos o PC está adiantado (positivo) ou atrasado
+    /// (negativo). `None` se ainda não deu pra conferir.
+    pub clock_offset_secs: Option<i32>,
     /// Amigos conectados direto a este PC.
     pub neighbors: u32,
     /// Quantas vezes a conexão com o grupo foi refeita.
