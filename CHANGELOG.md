@@ -3,6 +3,43 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.1.2] — não lançada
+
+- Som de entrada e saída: um aviso curto quando alguém entra ou sai do canal em
+  que você está, inclusive você. Quem entra são três notas agudas subindo; quem
+  sai, duas mais baixas descendo. Dá pra desligar em Ajustes › Áudio, e com o áudio
+  desligado ele não toca.
+- A tela pode ir com som, em estéreo: de uma janela, só o som daquele programa;
+  da tela inteira, o som do PC sem a voz da galera (ADR 0012). Quem compartilha
+  liga a opção na janela em que escolhe a tela, e o quadro mostra "com som" ou
+  "sem som".
+- Volume próprio pro som da tela de cada pessoa, de 0 a 200%, no canto do quadro
+  ou com o botão direito. Não mexe no volume da voz.
+- "Dividir telas": com duas ou mais telas compartilhadas, todas ficam do mesmo
+  tamanho no modo expandido. Clicar numa delas dá destaque só a ela.
+- "Só quem compartilha": esconde os quadros de quem está sem câmera e sem tela.
+  No modo expandido essas pessoas viram só a foto, por cima da imagem.
+- Cesta de jambos: num canal, o jambo do logo mostra e esconde a cesta no pé da
+  lista de pessoas. Pegue um, arraste e solte no embalo pra arremessar num
+  quadro. Quem está no canal vê o jambo estourar; se errar, ele despenca no
+  fundo. Dá pra desligar em Ajustes › Interface.
+- Uma surpresa na Terra do carregamento, pra quem clicar nela.
+- O jambo ficou com cor de jambo: carmim com sombra vinho e cabinho marrom, no
+  ícone, na logo, no carregamento, na cesta e nos respingos. Antes era rosa.
+- A setinha das listas de Ajustes não fica mais colada na borda.
+- A foto de quem ainda está conectando não aparece mais por trás da animação.
+- Quem para de compartilhar é esquecido na hora pela conexão dos outros; antes a
+  imagem velha ficava guardada até a próxima.
+- Quando o PC engasga e perde avisos da rede, o app segue no grupo em vez de cair
+  e esperar pra reconectar, e relê quem está conectado.
+- Ligar e desligar a tela ou a câmera muitas vezes na mesma chamada não trava mais
+  o vídeo. Antes, depois de umas 8 vezes, a imagem parava de chegar nos outros.
+- Duas pessoas que ligam câmera ou tela quase no mesmo instante não ficam mais sem
+  ouvir uma à outra. A voz sumia de um dos lados, com a conexão dizendo que estava
+  boa; agora a dupla reconecta sozinha, com um corte rápido.
+- Sair do canal enquanto a câmera ou o seletor de tela está abrindo não deixa mais
+  a captura ligada, e dois cliques seguidos não abrem duas câmeras.
+
 ## [0.1.1] — 2026-12-19
 
 Correções do que a galera relatou no primeiro dia de uso.

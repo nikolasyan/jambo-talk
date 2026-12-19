@@ -34,7 +34,7 @@ use distributed_topic_tracker::{
     AutoDiscoveryGossip, Config, GossipReceiver, GossipSender, RecordPublisher, TopicId,
 };
 use iroh::{endpoint::presets, protocol::Router, Endpoint, PublicKey, SecretKey};
-use iroh_gossip::{Event, Gossip};
+use iroh_gossip::Gossip;
 use tokio::sync::{mpsc, Notify};
 
 use crate::{
@@ -46,6 +46,7 @@ use crate::{
     },
     error::{CoreError, Result},
     identity,
+    neighbors::{next_step, Neighbors, Step},
     presence::PresenceBook,
     store::{KnownMember, KnownMembers, SavedProfile, Store},
     views::{CheckState, GroupView, MemberView, NetReport, NetStatus, ProfileView, SignalFrom},
@@ -134,6 +135,7 @@ struct Inner {
     sender: Mutex<Option<GossipSender>>,
     events: mpsc::UnboundedSender<CoreEvent>,
     seq: AtomicU64,
+    /// Quantos amigos estão conectados direto. Quem conta é o [`receive_loop`].
     neighbors: AtomicUsize,
     report: Mutex<NetReport>,
     /// Recomeça a busca na hora ("tentar de novo"), sem esperar.
@@ -715,6 +717,24 @@ impl Inner {
         });
     }
 
+    /// Guarda quantos vizinhos há e acerta o estado da conexão com isso.
+    fn set_neighbors(&self, neighbors: &Neighbors) {
+        let count = neighbors.len();
+        self.neighbors.store(count, Ordering::Relaxed);
+        self.set_status(if count > 0 {
+            NetStatus::Connected
+        } else {
+            NetStatus::Searching
+        });
+    }
+
+    /// Conta tudo pra quem acabou de chegar, que ainda não sabe nosso nome
+    /// nem os canais.
+    async fn greet(&self) {
+        self.announce(true).await;
+        self.announce_group().await;
+    }
+
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }
@@ -820,8 +840,10 @@ enum End {
     Failed(String),
 }
 
-/// Ouve o grupo até o tópico fechar ou o código mudar.
+/// Ouve o grupo até o tópico fechar ou o código mudar. Atrasar a leitura não
+/// derruba nada: relê os vizinhos e segue.
 async fn receive_loop(inner: &Arc<Inner>, mut receiver: GossipReceiver) -> End {
+    let mut neighbors = Neighbors::default();
     loop {
         if inner.is_closed() {
             return End::Closed;
@@ -836,29 +858,36 @@ async fn receive_loop(inner: &Arc<Inner>, mut receiver: GossipReceiver) -> End {
                 return End::Restart;
             }
         };
-        match event {
-            Ok(Event::Received(message)) => inner.on_message(&message.content),
-            Ok(Event::NeighborUp(peer)) => {
-                inner.neighbors.fetch_add(1, Ordering::Relaxed);
+        match next_step(event) {
+            Step::Message(message) => inner.on_message(&message.content),
+            Step::Up(peer) => {
                 tracing::info!(%peer, "amigo conectado");
-                inner.set_status(NetStatus::Connected);
-                // Quem acabou de chegar ainda não sabe nosso nome nem os canais.
-                inner.announce(true).await;
-                inner.announce_group().await;
+                neighbors.up(peer);
+                inner.set_neighbors(&neighbors);
+                inner.greet().await;
             }
-            Ok(Event::NeighborDown(peer)) => {
+            Step::Down(peer) => {
                 tracing::info!(%peer, "amigo desconectado");
-                let before = inner.neighbors.fetch_sub(1, Ordering::Relaxed);
-                if before <= 1 {
-                    inner.neighbors.store(0, Ordering::Relaxed);
-                    inner.set_status(NetStatus::Searching);
-                } else {
-                    inner.update_report(|_| {});
-                }
+                neighbors.down(&peer);
+                inner.set_neighbors(&neighbors);
             }
-            Ok(Event::Lagged) => tracing::debug!("algumas mensagens do gossip se perderam"),
-            Ok(_) => {}
-            Err(err) => return End::Failed(format!("o gossip parou: {err}")),
+            Step::Resync => match receiver.neighbors().await {
+                Ok(current) => {
+                    let someone_new = neighbors.resync(current);
+                    tracing::warn!(
+                        vizinhos = neighbors.len(),
+                        "a leitura do gossip atrasou e alguns eventos se perderam"
+                    );
+                    inner.set_neighbors(&neighbors);
+                    if someone_new {
+                        inner.greet().await;
+                    }
+                }
+                // O gossip parou: o próximo `next` devolve o canal fechado.
+                Err(err) => tracing::debug!("não consegui reler os vizinhos: {err}"),
+            },
+            Step::Ignore => {}
+            Step::Stop(reason) => return End::Failed(reason),
         }
     }
 }

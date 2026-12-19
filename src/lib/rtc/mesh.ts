@@ -5,10 +5,17 @@
  * mesmo tempo, e o lado "educado" cede quando isso acontece. Quem é educado
  * sai da comparação dos ids, então os dois lados sempre concordam.
  *
+ * Ceder só vale antes da primeira resposta. Com a conexão já de pé, desfazer a
+ * própria oferta faz o Chromium parar de entregar a voz ou o vídeo que já
+ * chegava, sem erro nenhum. Aí os dois lados recomeçam a conexão.
+ *
  * Cada PC manda até três coisas: a voz (sempre), a câmera e a tela. Câmera e
- * tela entram e saem com `addTrack`/`removeTrack`, e a negociação perfeita
- * refaz a oferta sozinha. Como os dois chegam como vídeo, antes de mandar a
- * gente avisa o outro lado qual stream é o quê (`media`).
+ * tela entram com `addTrack` e saem mudando a direção da linha combinada, e a
+ * negociação perfeita refaz a oferta sozinha. Ligar de novo usa a mesma linha:
+ * uma linha nova a cada vez faria a oferta crescer até não caber numa mensagem
+ * do gossip (64 KB). Como os dois chegam como vídeo, antes de mandar a
+ * gente avisa o outro lado qual stream é o quê (`media`). O som da tela vai
+ * no mesmo stream dela: quem está numa versão sem esse som só não ouve.
  *
  * As mensagens passam por uma rede que pode perder alguma, e uma oferta
  * perdida deixaria a dupla parada em "conectando" pra sempre. Por isso um vigia
@@ -26,11 +33,21 @@
  */
 
 import type { LinkSample } from "./linkStatus";
+import { askStereo, audioMids, originOf } from "./sdp";
+import type { Hit } from "../stores/jambos.svelte";
 
 export type MediaKind = "audio" | "cam" | "screen";
 
+/** Cada trilha que sai daqui. A tela pode ter duas: a imagem e o som. */
+type Slot = MediaKind | "screenSound";
+
+const SLOTS: readonly Slot[] = ["audio", "cam", "screen", "screenSound"];
+
 /** Bitrate da voz no Opus. O padrão do navegador fica perto de 32 kbps. */
 const VOICE_BITRATE = 64_000;
+
+/** Som da tela: estéreo, com música e jogo. */
+const SCREEN_SOUND_BITRATE = 128_000;
 
 /**
  * Quanto o lado educado espera antes de trocar a própria oferta pela do outro.
@@ -48,6 +65,9 @@ export type Wants = { cam: boolean; screen: boolean };
 /** De quanto em quanto tempo o vigia confere as conexões. */
 const WATCH_MS = 3000;
 
+/** Conexão aberta há menos que isso já é o recomeço que o outro lado pediu. */
+const FRESH_MS = 3000;
+
 /** Tempo sem conectar até o vigia agir (e entre uma ação e outra). */
 const STUCK_MS = 10_000;
 
@@ -60,6 +80,8 @@ type SignalMessage = {
   reset?: "pedir" | "fazer";
   /** Quais vídeos seus eu quero receber. Sem aviso, vale tudo. */
   want?: Partial<Wants>;
+  /** Acertei um jambo no quadro de alguém do canal. */
+  jambo?: Hit;
 };
 
 export type MeshHooks = {
@@ -75,6 +97,8 @@ export type MeshHooks = {
   onRetry?: (id: string, attempt: number) => void;
   /** Quais vídeos dessa pessoa eu quero receber agora. */
   wants?: (id: string) => Wants;
+  /** Essa pessoa acertou um jambo em alguém. */
+  onJambo?: (from: string, hit: Hit) => void;
 };
 
 type Peer = {
@@ -85,11 +109,18 @@ type Peer = {
   offering: Promise<void>;
   ignoreOffer: boolean;
   pendingCandidates: RTCIceCandidateInit[];
-  senders: Partial<Record<MediaKind, RTCRtpSender>>;
+  /** A linha combinada de cada trilha. Fica aqui mesmo com a trilha desligada. */
+  lines: Partial<Record<Slot, RTCRtpTransceiver>>;
   /** O que o outro lado disse que cada stream é. */
   kinds: Record<string, MediaKind>;
+  /** O que cada stream é, mesmo depois que o outro lado para de anunciar. */
+  known: Map<string, MediaKind>;
   /** Streams que já chegaram, pelo id. */
   streams: Map<string, MediaStream>;
+  /** Quando esta conexão foi aberta. */
+  openedAt: number;
+  /** Recomeçou pela oferta, antes de chegar o aviso de recomeço. */
+  early: boolean;
   /** Última vez que estava conectada ou que o vigia agiu. */
   since: number;
   /** Quantas vezes o vigia já tentou desde a última conexão. */
@@ -112,14 +143,25 @@ type Peer = {
 
 type Local = { track: MediaStreamTrack; stream: MediaStream };
 
+/** Essa linha está mandando a minha trilha (e não só recebendo, ou parada). */
+const sends = (line: RTCRtpTransceiver) => line.direction === "sendrecv" || line.direction === "sendonly";
+
 export class Mesh {
   private peers = new Map<string, Peer>();
-  private local: Partial<Record<MediaKind, Local>> = {};
-  /** Teto de banda de cada envio, por pessoa. A voz é fixa. */
-  private bitrate: Record<MediaKind, number | null> = {
+  /** De que conexão de cada pessoa a gente já desistiu, pra ignorar o que sobrou dela. */
+  private gone = new Map<string, string>();
+  private local: Partial<Record<Slot, Local>> = {};
+  /**
+   * Com que stream a câmera e a tela se apresentam. É sempre o mesmo, e só o id
+   * importa: assim desligar e ligar rápido não confunde quem recebe.
+   */
+  private readonly badges = { cam: new MediaStream(), screen: new MediaStream() };
+  /** Teto de banda de cada envio, por pessoa. Voz e som da tela são fixos. */
+  private bitrate: Record<Slot, number | null> = {
     audio: VOICE_BITRATE,
     cam: null,
     screen: null,
+    screenSound: SCREEN_SOUND_BITRATE,
   };
   private readonly watcher = window.setInterval(() => this.watch(), WATCH_MS);
 
@@ -144,15 +186,22 @@ export class Mesh {
     }
   }
 
-  /** Liga, troca ou desliga (`null`) a câmera ou a tela pra todo mundo. */
+  /** Liga, troca ou desliga (`null`) a câmera ou a tela pra todo mundo. A
+   * tela leva o som dela junto, se tiver. */
   setVideo(kind: "cam" | "screen", stream: MediaStream | null): void {
-    const track = stream?.getVideoTracks()[0] ?? null;
-    if (track && stream) this.local[kind] = { track, stream };
-    else delete this.local[kind];
+    const badge = this.badges[kind];
+    this.setLocal(kind, badge, stream?.getVideoTracks()[0]);
+    if (kind === "screen") this.setLocal("screenSound", badge, stream?.getAudioTracks()[0]);
     for (const [id, peer] of this.peers) {
       this.announceMedia(id);
       this.applyLocal(peer, kind);
+      if (kind === "screen") this.applyLocal(peer, "screenSound");
     }
+  }
+
+  private setLocal(slot: Slot, stream: MediaStream, track: MediaStreamTrack | undefined): void {
+    if (track) this.local[slot] = { track, stream };
+    else delete this.local[slot];
   }
 
   /** Muda o teto de banda da câmera ou da tela pra todo mundo. */
@@ -173,6 +222,11 @@ export class Mesh {
     }
   }
 
+  /** Mostra pra todo mundo do canal um jambo que eu acertei. */
+  tossJambo(hit: Hit): void {
+    for (const id of this.peers.keys()) this.send(id, { jambo: hit });
+  }
+
   /** Trata uma mensagem que chegou de outro membro. */
   async handleSignal(from: string, raw: string): Promise<void> {
     let message: SignalMessage;
@@ -181,11 +235,24 @@ export class Mesh {
     } catch {
       return;
     }
+    if (message.jambo) {
+      // Só de quem está no canal comigo, e sem passar pela fila da conexão.
+      if (this.peers.has(from)) this.hooks.onJambo?.(from, message.jambo);
+      return;
+    }
     if (message.reset) {
       // Só o lado não educado decide. O educado obedece.
       const polite = this.myId > from;
-      if (message.reset === "pedir" && !polite) this.reset(from);
-      if (message.reset === "fazer" && polite) this.reopen(from);
+      if (message.reset === "pedir" && !polite) {
+        const peer = this.peers.get(from);
+        if (peer && performance.now() - peer.openedAt > FRESH_MS) this.reset(from);
+      }
+      if (message.reset === "fazer" && polite) {
+        const peer = this.peers.get(from);
+        // Se a oferta chegou antes deste aviso, já recomeçou.
+        if (peer?.early && performance.now() - peer.openedAt < FRESH_MS) peer.early = false;
+        else this.reopen(from);
+      }
       return;
     }
     // Uma de cada vez: aplicar uma resposta leva um instante, e uma oferta que
@@ -199,11 +266,25 @@ export class Mesh {
   private async process(from: string, peer: Peer, message: SignalMessage): Promise<void> {
     const { pc } = peer;
     if (this.peers.get(from) !== peer) return; // Recomeçou no meio do caminho.
+    const origin = originOf(message.description?.sdp ?? "");
+    // Sobra de antes do recomeço: aplicar na conexão nova estragaria ela.
+    if (origin && origin === this.gone.get(from)) return;
+    const known = originOf(pc.remoteDescription?.sdp ?? "");
+    if (peer.polite && origin && known && origin !== known) {
+      // O outro lado recomeçou, e a oferta passou na frente do aviso.
+      this.reopen(from);
+      const fresh = this.peers.get(from);
+      if (!fresh) return;
+      fresh.early = true;
+      fresh.queue = this.process(from, fresh, message);
+      return fresh.queue;
+    }
     try {
       if (message.want) {
         peer.theirs = { cam: message.want.cam !== false, screen: message.want.screen !== false };
         this.applyLocal(peer, "cam");
         this.applyLocal(peer, "screen");
+        this.applyLocal(peer, "screenSound");
       }
       if (message.media) {
         peer.kinds = message.media;
@@ -213,7 +294,14 @@ export class Mesh {
       if (message.description) {
         const offer = message.description.type === "offer";
         const collision = offer && (peer.makingOffer || pc.signalingState !== "stable");
-        peer.ignoreOffer = !peer.polite && collision;
+        const standing = pc.currentRemoteDescription !== null;
+        peer.ignoreOffer = collision && (!peer.polite || standing);
+        if (collision && standing) {
+          console.info(`[rtc] ${from.slice(-4)} as duas ofertas se cruzaram, recomeçando`);
+          if (peer.polite) this.send(from, { reset: "pedir" });
+          else this.reset(from);
+          return;
+        }
         if (peer.ignoreOffer) return;
         if (collision) {
           await peer.offering.catch(() => {});
@@ -224,7 +312,7 @@ export class Mesh {
         await pc.setRemoteDescription(message.description);
         await this.flushCandidates(peer);
         if (offer) {
-          await pc.setLocalDescription();
+          await this.describeMyself(peer, "answer");
           this.describe(from, pc);
         }
       } else if (message.candidate) {
@@ -315,6 +403,8 @@ export class Mesh {
     const old = this.peers.get(id);
     // Não está mais no canal: quem abre é o `reconcile`.
     if (!old) return;
+    const origin = originOf(old.pc.remoteDescription?.sdp ?? "");
+    if (origin) this.gone.set(id, origin);
     this.close(id);
     const peer = this.open(id);
     peer.attempts = old.attempts;
@@ -347,12 +437,13 @@ export class Mesh {
     let rttMs: number | null = null;
     let received = 0;
     let lost = 0;
+    const voice = this.voiceTracks(peer);
     const stats = await peer.pc.getStats().catch(() => null);
     stats?.forEach((s) => {
       if (s.type === "candidate-pair" && s.nominated && s.currentRoundTripTime !== undefined) {
         rttMs = s.currentRoundTripTime * 1000;
       }
-      if (s.type === "inbound-rtp" && s.kind === "audio") {
+      if (s.type === "inbound-rtp" && s.kind === "audio" && voice.has(s.trackIdentifier)) {
         received += s.packetsReceived ?? 0;
         lost += s.packetsLost ?? 0;
       }
@@ -380,6 +471,38 @@ export class Mesh {
     };
   }
 
+  /** Trilhas de voz dessa pessoa, sem contar o som da tela dela. */
+  private voiceTracks(peer: Peer): Set<string> {
+    const tracks = new Set<string>();
+    for (const stream of peer.streams.values()) {
+      if (this.kindOf(peer, stream) !== "audio") continue;
+      for (const track of stream.getAudioTracks()) tracks.add(track.id);
+    }
+    return tracks;
+  }
+
+  /**
+   * Monta a minha oferta ou resposta. Se a pessoa manda o som da tela, pede
+   * ele em estéreo; sem isso, deixa o navegador montar sozinho.
+   */
+  private async describeMyself(peer: Peer, type: "offer" | "answer"): Promise<void> {
+    const { pc } = peer;
+    const mids = audioMids(
+      pc.remoteDescription?.sdp ?? "",
+      (streamId) => (peer.kinds[streamId] ?? peer.known.get(streamId)) === "screen",
+    );
+    if (mids.size > 0) {
+      try {
+        const mine = type === "offer" ? await pc.createOffer() : await pc.createAnswer();
+        await pc.setLocalDescription({ type, sdp: askStereo(mine.sdp ?? "", mids) });
+        return;
+      } catch (err) {
+        console.warn("[rtc] som da tela sem estéreo", err);
+      }
+    }
+    await pc.setLocalDescription();
+  }
+
   private open(id: string): Peer {
     this.hooks.onState(id, "new");
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
@@ -390,9 +513,12 @@ export class Mesh {
       offering: Promise.resolve(),
       ignoreOffer: false,
       pendingCandidates: [],
-      senders: {},
+      lines: {},
       kinds: {},
+      known: new Map(),
       streams: new Map(),
+      openedAt: performance.now(),
+      early: false,
       since: performance.now(),
       attempts: 0,
       changedAt: performance.now(),
@@ -409,7 +535,7 @@ export class Mesh {
     pc.onnegotiationneeded = async () => {
       try {
         peer.makingOffer = true;
-        peer.offering = pc.setLocalDescription();
+        peer.offering = this.describeMyself(peer, "offer");
         await peer.offering;
         this.describe(id, pc);
       } catch (err) {
@@ -425,11 +551,16 @@ export class Mesh {
       const stream = streams[0] ?? new MediaStream([track]);
       peer.streams.set(stream.id, stream);
       stream.onremovetrack = () => {
-        if (stream.getTracks().length === 0) {
-          peer.streams.delete(stream.id);
-          const kind = peer.kinds[stream.id];
-          if (kind && kind !== "audio") this.hooks.onMedia(id, kind, null);
+        if (stream.getTracks().length > 0) {
+          // Saiu só o som da tela: a imagem continua.
+          this.classify(id, peer, stream);
+          return;
         }
+        const kind = this.kindOf(peer, stream);
+        peer.streams.delete(stream.id);
+        // Parou e ligou de novo rápido: o stream novo já pode estar no lugar.
+        const replaced = [...peer.streams.values()].some((s) => this.kindOf(peer, s) === kind);
+        if (kind && kind !== "audio" && !replaced) this.hooks.onMedia(id, kind, null);
       };
       this.classify(id, peer, stream);
     };
@@ -446,51 +577,67 @@ export class Mesh {
       if (pc.connectionState === "connected") {
         // Reconectou: o outro lado pode ter esquecido o que eu não quero ver.
         if (!peer.asked.cam || !peer.asked.screen) peer.askAgain = Math.max(peer.askAgain, 1);
-        for (const kind of ["audio", "cam", "screen"] as const) void this.tune(peer, kind);
+        for (const slot of SLOTS) void this.tune(peer, slot);
       }
     };
 
     this.announceMedia(id);
-    for (const kind of ["audio", "cam", "screen"] as const) this.applyLocal(peer, kind);
+    for (const slot of SLOTS) this.applyLocal(peer, slot);
     this.syncWants();
     return peer;
   }
 
   /** Avisa quem chegou de quê é cada stream, pelo `classify` do outro lado. */
   private classify(id: string, peer: Peer, stream: MediaStream): void {
-    const hasVideo = stream.getVideoTracks().length > 0;
-    const kind = peer.kinds[stream.id] ?? (hasVideo ? null : "audio");
-    if (kind) this.hooks.onMedia(id, kind, stream);
+    const kind = this.kindOf(peer, stream);
+    if (!kind) return;
+    peer.known.set(stream.id, kind);
+    this.hooks.onMedia(id, kind, stream);
+  }
+
+  /** O que é esse stream: o que a pessoa disse ou, sem aviso e sem vídeo, a voz. */
+  private kindOf(peer: Peer, stream: MediaStream): MediaKind | null {
+    const told = peer.kinds[stream.id] ?? peer.known.get(stream.id);
+    return told ?? (stream.getVideoTracks().length > 0 ? null : "audio");
   }
 
   /** Põe, troca, esvazia ou tira uma trilha local numa conexão. */
-  private applyLocal(peer: Peer, kind: MediaKind): void {
-    const local = this.local[kind];
-    const sender = peer.senders[kind];
-    // Vídeo que a pessoa não quer ver: a trilha fica, mas vazia.
-    const track = local && (kind === "audio" || peer.theirs[kind]) ? local.track : null;
+  private applyLocal(peer: Peer, slot: Slot): void {
+    const local = this.local[slot];
+    const line = peer.lines[slot];
+    // Vídeo que a pessoa não quer ver: a trilha fica, mas vazia. O som da
+    // tela acompanha a tela.
+    const wanted = slot === "audio" || peer.theirs[slot === "screenSound" ? "screen" : slot];
+    const track = local && wanted ? local.track : null;
     try {
-      if (local && !sender) {
-        const added = peer.pc.addTrack(local.track, local.stream);
-        peer.senders[kind] = added;
-        if (!track) void added.replaceTrack(null);
-        void this.tune(peer, kind);
-      } else if (local && sender && sender.track !== track) {
-        void sender.replaceTrack(track);
-      } else if (!local && sender) {
-        peer.pc.removeTrack(sender);
-        delete peer.senders[kind];
+      if (!line) {
+        if (!local) return;
+        const sender = peer.pc.addTrack(local.track, local.stream);
+        peer.lines[slot] = peer.pc.getTransceivers().find((t) => t.sender === sender);
+        if (!track) this.swap(sender, slot, null);
+        void this.tune(peer, slot);
+        return;
       }
+      const receives = line.direction === "sendrecv" || line.direction === "recvonly";
+      if (local && !sends(line)) line.direction = receives ? "sendrecv" : "sendonly";
+      if (!local && sends(line)) line.direction = receives ? "recvonly" : "inactive";
+      this.swap(line.sender, slot, track);
+      if (local) void this.tune(peer, slot);
     } catch (err) {
-      console.warn("[rtc] trilha", kind, err);
+      console.warn("[rtc] trilha", slot, err);
     }
   }
 
-  /** Aplica o teto de banda: a voz sobe pra 64 kbps no Opus; câmera e tela
-   * ficam no teto da qualidade escolhida. */
-  private async tune(peer: Peer, kind: MediaKind): Promise<void> {
-    const sender = peer.senders[kind];
-    const bps = this.bitrate[kind];
+  /** Troca o que vai numa linha. As trocas entram em fila: vale a última. */
+  private swap(sender: RTCRtpSender, slot: Slot, track: MediaStreamTrack | null): void {
+    sender.replaceTrack(track).catch((err) => console.warn("[rtc] troca de trilha", slot, err));
+  }
+
+  /** Aplica o teto de banda: a voz sobe pra 64 kbps no Opus e o som da tela
+   * pra 128; câmera e tela ficam no teto da qualidade escolhida. */
+  private async tune(peer: Peer, slot: Slot): Promise<void> {
+    const sender = peer.lines[slot]?.sender;
+    const bps = this.bitrate[slot];
     if (!sender || !bps) return;
     try {
       const params = sender.getParameters();
@@ -506,8 +653,9 @@ export class Mesh {
   /** Qual stream meu é o quê. */
   private media(): Record<string, MediaKind> {
     const media: Record<string, MediaKind> = {};
-    for (const [kind, local] of Object.entries(this.local) as [MediaKind, Local][]) {
-      media[local.stream.id] = kind;
+    for (const kind of ["audio", "cam", "screen"] as const) {
+      const local = this.local[kind];
+      if (local) media[local.stream.id] = kind;
     }
     return media;
   }
@@ -525,7 +673,10 @@ export class Mesh {
 
   private async flushCandidates(peer: Peer): Promise<void> {
     const pending = peer.pendingCandidates.splice(0);
-    for (const candidate of pending) await this.addCandidate(peer, candidate);
+    for (const candidate of pending) {
+      // Um candidato de antes do recomeço não pode impedir a resposta.
+      await this.addCandidate(peer, candidate).catch((err) => console.warn("[rtc] candidato", err));
+    }
   }
 
   private async addCandidate(peer: Peer, candidate: RTCIceCandidateInit): Promise<void> {

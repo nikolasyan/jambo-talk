@@ -5,7 +5,8 @@
    *
    * Clicar num quadro abre o modo expandido: as colunas somem e o quadro
    * escolhido fica grande, com os outros numa faixa embaixo. Minimizada, a
-   * faixa some e fica só a foto de cada um por cima do quadro grande.
+   * faixa some e fica só a foto de cada um por cima do quadro grande. Com duas
+   * telas ou mais, "Dividir telas" põe todas do mesmo tamanho.
    */
   import type { MemberView } from "../api";
   import { CAM_PRESETS, SCREEN_PRESETS } from "../rtc/media";
@@ -17,9 +18,12 @@
   import { shortcutLabel } from "../keys";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import JamboVoo from "./JamboVoo.svelte";
+  import LiveVolume from "./LiveVolume.svelte";
   import Loader from "./Loader.svelte";
   import Noise from "./Noise.svelte";
   import QualityMenu from "./QualityMenu.svelte";
+  import Respingos from "./Respingos.svelte";
   import VideoFrame from "./VideoFrame.svelte";
 
   let { channel }: { channel: string } = $props();
@@ -31,9 +35,18 @@
     stream: MediaStream | null;
     /** Tem vídeo, mas você ainda não clicou pra ver (opção em Ajustes). */
     held: boolean;
+    /** É o quadro que mostra se a pessoa fala ou está muda: o da câmera ou, com
+     * ele escondido, o da tela. */
+    voice: boolean;
   };
 
   const inside = $derived(group.inChannel(channel));
+
+  /** Quem está sem câmera e sem tela, escondido por "Só quem compartilha". Se
+   * ninguém compartilha nada, todo mundo aparece. */
+  const idle = $derived(inside.filter((m) => !m.cam && !m.screen));
+  const canHideIdle = $derived(idle.length > 0 && idle.length < inside.length);
+  const hidden = $derived(ui.onlySharing && canHideIdle ? idle : []);
 
   const tiles = $derived.by((): Tile[] => {
     const list: Tile[] = [];
@@ -42,20 +55,62 @@
       if (!m.screen) continue;
       const held = !m.isMe && !call.watching(m.id, "screen");
       const stream = m.isMe ? call.localScreen : (call.remoteScreen[m.id] ?? null);
-      list.push({ key: `${m.id}:screen`, member: m, kind: "screen", stream: held ? null : stream, held });
+      const voice = ui.onlySharing && canHideIdle && !m.cam;
+      list.push({ key: `${m.id}:screen`, member: m, kind: "screen", stream: held ? null : stream, held, voice });
     }
     for (const m of inside) {
+      // Quem só compartilha a tela já tem o quadro dela.
+      if (ui.onlySharing && canHideIdle && !m.cam) continue;
       const held = m.cam && !m.isMe && !call.watching(m.id, "cam");
       const stream = m.cam ? (m.isMe ? call.localCam : (call.remoteCam[m.id] ?? null)) : null;
-      list.push({ key: `${m.id}:cam`, member: m, kind: "cam", stream: held ? null : stream, held });
+      list.push({ key: `${m.id}:cam`, member: m, kind: "cam", stream: held ? null : stream, held, voice: true });
     }
     return list;
   });
 
-  const focused = $derived(
-    ui.expanded ? (tiles.find((t) => t.key === ui.focus) ?? tiles[0] ?? null) : null,
-  );
-  const strip = $derived(focused ? tiles.filter((t) => t.key !== focused.key) : tiles);
+  const screens = $derived(tiles.filter((t) => t.kind === "screen"));
+  const divided = $derived(ui.expanded && ui.divided && screens.length > 1);
+
+  /** O que ocupa o espaço grande no modo expandido: um quadro ou todas as telas. */
+  const stage = $derived.by((): Tile[] => {
+    if (!ui.expanded) return [];
+    if (divided) return screens;
+    const focused = tiles.find((t) => t.key === ui.focus) ?? tiles[0];
+    return focused ? [focused] : [];
+  });
+  const strip = $derived(tiles.filter((t) => !stage.some((s) => s.key === t.key)));
+  /** Fotos por cima da imagem: todo mundo com a faixa minimizada, ou só quem
+   * ficou sem quadro. */
+  const photos = $derived(ui.stripOpen && strip.length ? hidden : inside);
+
+  const GAP = 12;
+  let stageWidth = $state(0);
+  let stageHeight = $state(0);
+
+  /** Tamanho de cada tela dividida: a arrumação em que um vídeo 16:9 fica maior. */
+  const cell = $derived.by(() => {
+    const n = stage.length;
+    let best = { width: stageWidth, height: stageHeight, video: 0 };
+    for (let cols = 1; cols <= n; cols++) {
+      const rows = Math.ceil(n / cols);
+      const width = Math.floor((stageWidth - GAP * (cols - 1)) / cols);
+      const height = Math.floor((stageHeight - GAP * (rows - 1)) / rows);
+      const video = Math.min(width, (height * 16) / 9);
+      if (video > best.video) best = { width, height, video };
+    }
+    return best;
+  });
+
+  function toggleDivided() {
+    if (divided) ui.expand(screens[0]?.key ?? null);
+    else ui.divide();
+  }
+
+  function toggleExpanded() {
+    if (ui.expanded) ui.collapse();
+    else if (screens.length > 1) ui.divide();
+    else ui.expand(tiles[0]?.key ?? null);
+  }
 
   /** Pela foto, abre a tela da pessoa; sem tela, o quadro dela. */
   function openPerson(id: string) {
@@ -67,7 +122,8 @@
     if (tile.held) {
       call.setWatching(tile.member.id, tile.kind, true);
       // Fora do modo expandido, o primeiro clique só liga o vídeo ali mesmo.
-      if (!ui.expanded || ui.focus === tile.key) return;
+      // Com as telas divididas também: ela começa ali, no lugar dela.
+      if (!ui.expanded || divided || ui.focus === tile.key) return;
     }
     if (ui.expanded && ui.focus === tile.key) ui.collapse();
     else ui.expand(tile.key);
@@ -77,12 +133,19 @@
 <svelte:window onkeydown={(e) => e.key === "Escape" && ui.expanded && ui.collapse()} />
 
 {#snippet frame(tile: Tile, big: boolean)}
-  <div class="slot" class:big class:screen={tile.kind === "screen"}>
+  <div class="slot" class:big class:screen={tile.kind === "screen"} data-tile={tile.key}>
   <button
     class="tile"
-    class:speaking={tile.kind === "cam" && call.speaking[tile.member.id]}
+    class:speaking={tile.voice && call.speaking[tile.member.id]}
     onclick={() => open(tile)}
-    oncontextmenu={(e) => volumeMenu.show(e, tile.member.id, tile.member.name, tile.member.isMe)}
+    oncontextmenu={(e) =>
+      volumeMenu.show(
+        e,
+        tile.member.id,
+        tile.member.name,
+        tile.member.isMe,
+        tile.kind === "screen" && call.remoteScreenSound[tile.member.id] ? "tela" : "voz",
+      )}
     aria-label={tile.kind === "screen" ? `Tela de ${tile.member.name}` : tile.member.name}
   >
     {#if tile.stream}
@@ -123,27 +186,43 @@
         : tile.member.isMe
           ? "Você"
           : tile.member.name}
-      {#if tile.kind === "cam" && !tile.member.mic}<Icon name="mic-off" size={14} />{/if}
+      {#if tile.voice && !tile.member.mic}<Icon name="mic-off" size={14} />{/if}
+      {#if tile.kind === "screen" && tile.member.isMe}· {call.screenHasSound ? "com som" : "sem som"}{/if}
     </span>
   </button>
-  {#if settings.videoOnClick && tile.stream && !tile.member.isMe}
-    <button class="stop" onclick={() => call.setWatching(tile.member.id, tile.kind, false)}>
-      <Icon name="x" size={14} />
-      Parar de ver
-    </button>
+  {#if tile.stream && !tile.member.isMe}
+    <div class="tools">
+      {#if tile.kind === "screen" && call.remoteScreenSound[tile.member.id]}
+        <LiveVolume id={tile.member.id} name={tile.member.name} compact={ui.expanded && !big} />
+      {/if}
+      {#if settings.videoOnClick}
+        <button class="stop" onclick={() => call.setWatching(tile.member.id, tile.kind, false)}>
+          <Icon name="x" size={14} />
+          Parar de ver
+        </button>
+      {/if}
+    </div>
   {/if}
+  <Respingos id={tile.member.id} kind={tile.kind} />
   </div>
 {/snippet}
 
 <div class="call" class:expanded={ui.expanded}>
   <Noise />
-  {#if focused}
+  {#if settings.jambos}<JamboVoo behind />{/if}
+  {#if stage.length}
     <div class="stage">
-      {@render frame(focused, true)}
-      {#if strip.length}
+      <div class="area" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
+        {#each stage as tile (tile.key)}
+          <div class="cell" style:width="{cell.width}px" style:height="{cell.height}px">
+            {@render frame(tile, true)}
+          </div>
+        {/each}
+      </div>
+      {#if strip.length || hidden.length}
         <div class="people">
-          {#if !ui.stripOpen}
-            {#each inside as m (m.id)}
+          {#if photos.length}
+            {#each photos as m (m.id)}
               {@const linking = !m.isMe && call.peerState[m.id] !== "connected"}
               <button
                 class="person"
@@ -160,6 +239,7 @@
               </button>
             {/each}
           {/if}
+          {#if strip.length}
           <button
             class="strip-toggle"
             class:wide={ui.stripOpen}
@@ -171,6 +251,7 @@
             <Icon name={ui.stripOpen ? "chevron-down" : "chevron-up"} size={20} />
             {#if ui.stripOpen}Minimizar quadros{/if}
           </button>
+          {/if}
         </div>
       {/if}
     </div>
@@ -197,6 +278,31 @@
     </p>
   {/if}
   {#if call.error}<p class="error" role="alert">{call.error}</p>{/if}
+
+  {#if screens.length > 1 || canHideIdle}
+    <div class="view">
+      {#if screens.length > 1}
+        <button
+          aria-pressed={divided}
+          title="Todas as telas do mesmo tamanho. Clique numa tela pra dar destaque só a ela."
+          onclick={toggleDivided}
+        >
+          <Icon name="grid" size={15} />
+          Dividir telas
+        </button>
+      {/if}
+      {#if canHideIdle}
+        <button
+          aria-pressed={ui.onlySharing}
+          title="Esconde o quadro de quem está sem câmera e sem tela"
+          onclick={() => ui.toggleOnlySharing()}
+        >
+          <Icon name="eye-off" size={15} />
+          Só quem compartilha
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <div class="controls">
     <button
@@ -256,7 +362,7 @@
       class="ctl"
       aria-label={ui.expanded ? "Sair do modo expandido" : "Modo expandido"}
       aria-pressed={ui.expanded}
-      onclick={() => (ui.expanded ? ui.collapse() : ui.expand(tiles[0]?.key ?? null))}
+      onclick={toggleExpanded}
     >
       <Icon name={ui.expanded ? "minimize" : "maximize"} size={22} />
     </button>
@@ -283,7 +389,7 @@
     flex-direction: column;
   }
   /* Tudo acima do fundo animado. */
-  .call > :not(:global(.noise)) {
+  .call > :not(:global(.noise), :global(.void)) {
     position: relative;
   }
   .tiles {
@@ -302,6 +408,56 @@
     min-height: 0;
     display: flex;
     padding: 16px 16px 8px;
+  }
+  .area {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-content: center;
+    justify-content: center;
+    gap: 12px;
+    overflow: hidden;
+  }
+  .cell {
+    display: flex;
+    min-width: 0;
+  }
+  /* Opções de exibição: linha própria, e no canto no modo expandido. */
+  .view {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    padding-top: 10px;
+  }
+  .view button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: var(--bg);
+    color: var(--ink-soft);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .view button[aria-pressed="true"] {
+    border-color: transparent;
+    background: #123524;
+    color: var(--leaf);
+  }
+  .call.expanded > .view {
+    position: absolute;
+    left: 16px;
+    bottom: 10px;
+    z-index: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
   }
   /* Por cima do quadro grande: as fotos (faixa minimizada) e o botão. */
   .people {
@@ -469,7 +625,7 @@
   .link-state.failed {
     color: var(--pink-soft);
   }
-  /* Cobre o quadro de quem ainda está conectando. */
+  /* Cobre o quadro de quem ainda está conectando, foto inclusive. */
   .connecting {
     position: absolute;
     inset: 0;
@@ -477,7 +633,7 @@
     align-items: center;
     justify-content: center;
     border-radius: inherit;
-    background: rgba(30, 17, 22, 0.88);
+    background: var(--tile);
   }
   .waiting {
     color: var(--muted);
@@ -491,10 +647,18 @@
     font-weight: 600;
   }
   .hint,
-  .stop {
+  .tools {
     position: absolute;
     top: 12px;
     right: 12px;
+  }
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .hint,
+  .stop {
     display: flex;
     align-items: center;
     gap: 6px;

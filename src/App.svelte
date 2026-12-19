@@ -10,6 +10,7 @@
   import { onSignal } from "./lib/api";
   import Ajustes from "./lib/components/Ajustes.svelte";
   import Brand from "./lib/components/Brand.svelte";
+  import JamboVoo from "./lib/components/JamboVoo.svelte";
   import Loader from "./lib/components/Loader.svelte";
   import Notices from "./lib/components/Notices.svelte";
   import RemoteAudio from "./lib/components/RemoteAudio.svelte";
@@ -80,11 +81,22 @@
   />
 {/each}
 
+{#each Object.entries(call.remoteScreenSound) as [id, stream] (id)}
+  <RemoteAudio
+    {stream}
+    muted={call.deafened}
+    volume={settings.liveVolumeOf(id)}
+    sinkId={settings.speakerId}
+  />
+{/each}
+
+{#if settings.jambos && call.channel}<JamboVoo />{/if}
+
 {#if settings.open}<Ajustes onclose={() => (settings.open = false)} />{/if}
 
 {#if volumeMenu.open}
   {@const m = volumeMenu.open}
-  <VolumeMenu id={m.id} name={m.name} x={m.x} y={m.y} onclose={() => volumeMenu.close()} />
+  <VolumeMenu id={m.id} name={m.name} kind={m.kind} x={m.x} y={m.y} onclose={() => volumeMenu.close()} />
 {/if}
 
 <style>

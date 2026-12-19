@@ -60,7 +60,11 @@
 
 <nav class="sidebar" aria-label="Canais">
   <header>
-    <Brand />
+    <Brand
+      onfruit={settings.jambos && call.channel ? () => ui.toggleBasket() : undefined}
+      fruitLabel="Cesta de jambos"
+      pressed={ui.basketOpen && ui.membersOpen}
+    />
     <button class="group-name" title="Renomear o grupo" onclick={() => (editing = { kind: "group" })}>
       <h1>{group.name}</h1>
       <span class="pencil"><Icon name="pencil" size={15} /></span>

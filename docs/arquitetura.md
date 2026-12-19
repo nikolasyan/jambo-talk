@@ -32,7 +32,7 @@ Nenhum servidor nosso entra no caminho.
 6. Oferta, resposta e candidatos do WebRTC vão pelo comando `signal_send` e
    chegam do outro lado pelo evento `signal_received`, passando pelo gossip.
 7. Conectado, áudio e vídeo vão direto entre os PCs, sem passar pelo Rust.
-   Câmera e tela entram e saem com `addTrack`/`removeTrack`, e um aviso
+   Câmera e tela entram e saem dessas mesmas conexões, e um aviso
    `media` na sinalização diz qual stream é a câmera e qual é a tela.
 
 ## Núcleo em Rust (`crates/jambo-core`)

@@ -1,10 +1,15 @@
-# Confere o núcleo em Rust e o front a cada push e pull request.
+# Confere o núcleo em Rust, o front e o app do Windows a cada push e pull request.
+# A release (release.yml) chama este mesmo arquivo: o que falha aqui não é publicado.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   core:
@@ -37,3 +42,25 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm build
+
+  windows:
+    name: App do Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: pnpm install --frozen-lockfile
+      # O Tauri embute a pasta dist no app: sem ela o src-tauri nem compila.
+      - run: pnpm build
+      - run: cargo clippy --workspace --all-targets -- -D warnings

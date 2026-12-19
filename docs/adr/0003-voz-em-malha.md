@@ -11,6 +11,11 @@ Grupo de até 6 pessoas, sem servidor de mídia.
 - Cada pessoa no canal abre uma conexão WebRTC com cada outra (malha).
 - A negociação usa o padrão de **negociação perfeita**: os dois lados podem
   oferecer ao mesmo tempo, e o lado "educado" (o de id maior) cede.
+- Ceder só vale antes da primeira resposta. Com a conexão de pé, desfazer a
+  própria oferta faz o Chromium parar de entregar o som ou a imagem que já
+  chegava, embora os contadores do WebRTC sigam normais (visto em 19/12/2026 com
+  duas pontas no mesmo PC). Nesse caso os dois lados recomeçam a conexão, com um
+  corte de cerca de meio segundo.
 - Candidatos que chegam antes da descrição ficam guardados até ela chegar,
   porque o gossip não garante ordem.
 - STUN públicos (Google e Cloudflare) pra descobrir o endereço público. Sem

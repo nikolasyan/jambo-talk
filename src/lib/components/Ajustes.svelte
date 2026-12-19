@@ -44,7 +44,7 @@
     const now = settings.snapshot();
     // O volume de cada pessoa não é daqui: muda no menu dela.
     return (Object.keys(now) as (keyof Saved)[]).some(
-      (key) => key !== "volumes" && now[key] !== draft[key],
+      (key) => key !== "volumes" && key !== "liveVolumes" && now[key] !== draft[key],
     );
   });
   const failures = $derived(Object.keys(errors).length);
@@ -208,7 +208,7 @@
 {/snippet}
 
 {#snippet toggle(
-  key: "noiseSuppression" | "cutQuiet" | "videoOnClick" | "joinOnClick" | "animatedBackground" | "fancyLoader",
+  key: "noiseSuppression" | "cutQuiet" | "channelSounds" | "videoOnClick" | "joinOnClick" | "animatedBackground" | "jambos" | "fancyLoader",
   title: string,
   text: string,
 )}
@@ -370,6 +370,11 @@
               <span class="help">Toca na saída escolhida aqui em cima, antes mesmo de aplicar.</span>
             {/if}
           </div>
+          {@render toggle(
+            "channelSounds",
+            "Som de entrada e saída",
+            "Toca um aviso curto quando alguém entra ou sai do canal em que você está.",
+          )}
 
           <fieldset>
             <legend>Modo de voz</legend>
@@ -421,6 +426,9 @@
               {/each}
             </select>
             {#if errors.screenQuality}<span class="error" role="alert">{errors.screenQuality}</span>{/if}
+            <span class="help">
+              Pra mandar o som junto, ligue a opção de compartilhar o áudio na janela em que você escolhe a tela.
+            </span>
           </label>
           {@render toggle(
             "videoOnClick",
@@ -437,6 +445,11 @@
             "animatedBackground",
             "Fundo animado",
             "O fundo que se mexe e segue o mouse. Desligado, fica escuro e parado, mais leve.",
+          )}
+          {@render toggle(
+            "jambos",
+            "Cesta de jambos",
+            "Num canal, clique no jambo do logo, no alto à esquerda, e arremesse jambos nos quadros. Todo mundo do canal vê. Desligada, você não joga nem vê os dos outros.",
           )}
           {@render toggle(
             "fancyLoader",
@@ -618,17 +631,19 @@
     color: var(--ink-soft);
   }
   select {
-    height: 42px;
-    padding: 0 10px;
-    border-radius: 8px;
-    border: 1px solid #3b2630;
-    background: var(--bg);
-    color: var(--ink);
-    font: inherit;
-  }
-  select {
     width: 100%;
     min-width: 0;
+    height: 42px;
+    /* À direita, espaço pra setinha, que é nossa: a do navegador cola na borda. */
+    padding: 0 40px 0 12px;
+    border-radius: 8px;
+    border: 1px solid #3b2630;
+    appearance: none;
+    background: var(--bg)
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23cdb8be' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+      no-repeat right 14px center / 16px;
+    color: var(--ink);
+    font: inherit;
     text-overflow: ellipsis;
   }
   .hint {

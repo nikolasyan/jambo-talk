@@ -23,6 +23,9 @@ function context(): AudioContext {
 /** Volume máximo por pessoa: 4 = 400%. */
 export const MAX_VOLUME = 4;
 
+/** Volume máximo do som de uma tela: 2 = 200%. */
+export const MAX_LIVE_VOLUME = 2;
+
 export type Playback = {
   /** O som com o volume aplicado, pra tocar. */
   stream: MediaStream;

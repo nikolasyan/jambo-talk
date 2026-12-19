@@ -6,6 +6,7 @@
     | "headphones"
     | "headphones-off"
     | "volume"
+    | "volume-off"
     | "logout"
     | "camera"
     | "camera-off"
@@ -14,6 +15,8 @@
     | "monitor-off"
     | "maximize"
     | "minimize"
+    | "grid"
+    | "eye-off"
     | "chevron-left"
     | "chevron-up"
     | "chevron-down"
@@ -46,6 +49,7 @@
     headphones: HEADPHONES,
     "headphones-off": HEADPHONES + SLASH,
     volume: "M11 5 6 9H2v6h4l5 4V5Z M15.5 8.5a5 5 0 0 1 0 7",
+    "volume-off": "M11 5 6 9H2v6h4l5 4V5Z M22 9l-6 6 M16 9l6 6",
     logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9",
     camera: VIDEO,
     "camera-off": VIDEO + SLASH,
@@ -56,6 +60,9 @@
     "monitor-off": MONITOR + SLASH,
     maximize: "M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7",
     minimize: "M4 14h6v6 M20 10h-6V4 M14 10l7-7 M3 21l7-7",
+    grid: "M4 3h6v7H4Z M14 3h6v7h-6Z M4 14h6v7H4Z M14 14h6v7h-6Z",
+    "eye-off":
+      "M10.7 5.1A10 10 0 0 1 22 12a13 13 0 0 1-1.7 2.7 M6.6 6.6A13 13 0 0 0 2 12a10 10 0 0 0 15.4 5.4 M9.9 9.9a3 3 0 1 0 4.2 4.2 M2 2l20 20",
     "chevron-left": "m15 18-6-6 6-6",
     "chevron-up": "m18 15-6-6-6 6",
     "chevron-down": "m6 9 6 6 6-6",

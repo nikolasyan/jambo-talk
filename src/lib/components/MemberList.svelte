@@ -5,9 +5,11 @@
    */
   import { call } from "../stores/call.svelte";
   import { group } from "../stores/group.svelte";
+  import { settings } from "../stores/settings.svelte";
   import { ui } from "../stores/ui.svelte";
   import { volumeMenu } from "../stores/volumeMenu.svelte";
   import Avatar from "./Avatar.svelte";
+  import Cesta from "./Cesta.svelte";
   import Icon from "./Icon.svelte";
 </script>
 
@@ -55,12 +57,18 @@
       {/each}
     </ul>
   {/if}
+
+  {#if settings.jambos && ui.basketOpen && call.channel}
+    <div class="fruit"><Cesta /></div>
+  {/if}
 </aside>
 {/if}
 
 <style>
   aside {
     flex: 0 0 240px;
+    display: flex;
+    flex-direction: column;
     padding: 20px 16px;
     overflow-y: auto;
     background: var(--side);
@@ -89,6 +97,25 @@
   }
   .head + ul {
     margin-top: 8px;
+  }
+  /* No pé da coluna, à vista mesmo com a lista comprida. */
+  .fruit {
+    position: sticky;
+    bottom: -20px;
+    margin-top: auto;
+    padding: 16px 0;
+    /* A cesta sobe de baixo daqui: cortar evita uma barra de rolagem relâmpago. */
+    overflow: clip;
+    background: linear-gradient(transparent, var(--side) 16px);
+  }
+  .fruit > :global(*) {
+    animation: rise 0.35s cubic-bezier(0.2, 1.4, 0.5, 1);
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(60px);
+    }
   }
   .rail {
     flex: 0 0 48px;
