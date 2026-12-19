@@ -90,10 +90,11 @@
     {#if tile.kind === "screen"}<span class="live">AO VIVO</span>{/if}
     {#if !tile.member.isMe}
       {@const state = call.peerState[tile.member.id]}
+      {@const attempts = call.peerAttempts[tile.member.id] ?? 0}
       {#if state === "failed"}
         <span class="link-state failed">Não conectou · tentando de novo</span>
       {:else if state !== "connected" && tile.kind === "cam"}
-        <span class="connecting"><Loader size={big ? 72 : 44} label="Conectando…" /></span>
+        <span class="connecting"><Loader size={big ? 72 : 44} label={attempts ? `Tentando de novo (${attempts})…` : "Conectando…"} /></span>
       {/if}
     {/if}
     <span class="tag">

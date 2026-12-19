@@ -4,6 +4,7 @@
 //! pra poder ser testado com `cargo test`:
 //!
 //! - [`config`]: código e nome do grupo, tempos e servidores STUN.
+//! - [`clock`]: confere a hora do PC, que a busca do grupo precisa certa.
 //! - [`channels`]: nome do grupo e canais, criados pela galera.
 //! - [`identity`]: a chave do iroh, que é a identidade de cada PC.
 //! - [`store`]: perfil e membros já vistos, salvos em JSON no disco.
@@ -15,6 +16,7 @@
 //! [`Node`] e repassa os [`CoreEvent`] pro front.
 
 pub mod channels;
+pub mod clock;
 pub mod config;
 pub mod error;
 pub mod identity;

@@ -10,7 +10,6 @@
   import { settings } from "../stores/settings.svelte";
   import { ui } from "../stores/ui.svelte";
   import { volumeMenu } from "../stores/volumeMenu.svelte";
-  import { shortcutLabel } from "../keys";
   import Avatar from "./Avatar.svelte";
   import Brand from "./Brand.svelte";
   import Icon from "./Icon.svelte";
@@ -50,11 +49,7 @@
       ? "Áudio desligado"
       : call.muted
         ? "Microfone desligado"
-        : call.channel && settings.voiceMode === "apertar"
-          ? call.pttDown
-            ? "Falando…"
-            : `Segure ${shortcutLabel(settings.pttKey)} pra falar`
-          : "Online",
+        : "Online",
   );
 
   function pick(id: string) {

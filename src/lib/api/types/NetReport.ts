@@ -23,6 +23,16 @@ dht: CheckState,
  */
 dhtNodes: number, 
 /**
+ * A hora do PC está certa? Errada, ninguém se acha. `Pending` até
+ * algum servidor de hora responder.
+ */
+clock: CheckState, 
+/**
+ * Quantos segundos o PC está adiantado (positivo) ou atrasado
+ * (negativo). `None` se ainda não deu pra conferir.
+ */
+clockOffsetSecs: number | null, 
+/**
  * Amigos conectados direto a este PC.
  */
 neighbors: number, 

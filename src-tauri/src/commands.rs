@@ -164,6 +164,21 @@ pub fn logs_open(app: tauri::AppHandle) -> Reply<()> {
     Ok(())
 }
 
+/// Abre uma página das Configurações do Windows. Só as desta lista.
+#[tauri::command]
+pub fn windows_settings_open(page: String) -> Reply<()> {
+    let uri = match page.as_str() {
+        "relogio" => "ms-settings:dateandtime",
+        "microfone" => "ms-settings:privacy-microphone",
+        _ => return Err("página desconhecida".into()),
+    };
+    std::process::Command::new("explorer")
+        .arg(uri)
+        .spawn()
+        .map_err(|e| format!("não consegui abrir as Configurações: {e}"))?;
+    Ok(())
+}
+
 /// Manda uma mensagem do WebRTC (oferta, resposta ou candidato) pra um membro.
 #[tauri::command]
 pub async fn signal_send(state: State<'_, AppState>, to: String, payload: String) -> Reply<()> {

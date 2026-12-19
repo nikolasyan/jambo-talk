@@ -4,7 +4,12 @@
  * prontos no `NetReport`.
  */
 
-export type FrontCheck = { ok: boolean; detail: string };
+export type FrontCheck = {
+  ok: boolean;
+  detail: string;
+  /** O Windows bloqueou: só resolve nas Configurações. */
+  blocked?: boolean;
+};
 
 /**
  * Confere se o WebRTC descobre o endereço público deste PC pelo STUN. Sem
@@ -39,6 +44,20 @@ export function checkStun(iceServers: RTCIceServer[], timeoutMs = 8000): Promise
   });
 }
 
+/** Explica em português por que o microfone não abriu. */
+export function micErrorText(e: unknown): string {
+  const name = e instanceof DOMException ? e.name : "";
+  if (name === "OverconstrainedError") return "Esse microfone não está mais conectado.";
+  if (name === "NotFoundError") return "Nenhum microfone encontrado. Conecte um e teste de novo.";
+  if (name === "NotAllowedError") {
+    return "O Windows bloqueou o microfone. Abra Configurações › Privacidade e segurança › Microfone e ligue \"Permitir que aplicativos da área de trabalho acessem o microfone\".";
+  }
+  if (name === "NotReadableError") {
+    return "O microfone está ocupado ou travado. Feche outros apps que usam ele (Discord, Meet) e tente de novo.";
+  }
+  return `Não consegui abrir o microfone (${name || String(e)}).`;
+}
+
 /** Confere se o microfone abre. Fecha logo em seguida. */
 export async function checkMicrophone(): Promise<FrontCheck> {
   try {
@@ -47,17 +66,9 @@ export async function checkMicrophone(): Promise<FrontCheck> {
     stream.getTracks().forEach((t) => t.stop());
     return { ok: true, detail: label ? `Usando: ${label}` : "Microfone liberado." };
   } catch (e) {
-    const name = e instanceof DOMException ? e.name : "";
-    if (name === "NotFoundError") {
-      return { ok: false, detail: "Nenhum microfone encontrado. Conecte um e teste de novo." };
-    }
-    if (name === "NotAllowedError") {
-      return {
-        ok: false,
-        detail:
-          "O Windows bloqueou o microfone. Abra Configurações › Privacidade › Microfone e libere os apps da área de trabalho.",
-      };
-    }
-    return { ok: false, detail: "Não consegui abrir o microfone. Ele está sendo usado por outro app?" };
+    console.warn("[diagnóstico] microfone", e);
+    const blocked = e instanceof DOMException && e.name === "NotAllowedError";
+    return { ok: false, detail: micErrorText(e), blocked };
   }
 }
+

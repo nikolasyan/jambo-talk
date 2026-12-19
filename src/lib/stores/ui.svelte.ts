@@ -2,7 +2,7 @@
 
 const MEMBERS_KEY = "jambo.membros";
 
-export type View = "canais" | "diagnostico";
+export type View = "canais" | "diagnostico" | "inicio";
 
 class UiStore {
   view = $state<View>("canais");
@@ -20,6 +20,11 @@ class UiStore {
 
   showDiagnostics(): void {
     this.view = "diagnostico";
+  }
+
+  /** Volta pra tela de nome, foto e código do grupo. */
+  showStart(): void {
+    this.view = "inicio";
   }
 
   showChannels(): void {

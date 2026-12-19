@@ -33,18 +33,6 @@
         <span class="count">{count ? `${people(count)} no canal` : "Canal vazio"}</span>
       </header>
     {/if}
-    {#if group.net === "offline" && !expanded}
-      <button class="offline" onclick={() => group.recheck()}>
-        <Icon name="alert" size={18} />
-        <span>
-          Sem conexão com o grupo.
-          {group.report?.retryInSecs
-            ? `Tentando de novo em ${group.report.retryInSecs}s.`
-            : "Tentando de novo…"}
-        </span>
-        <strong>Tentar agora</strong>
-      </button>
-    {/if}
     {#if call.channel === selected}
       <CallView channel={selected} />
     {:else}
@@ -88,25 +76,5 @@
   .count {
     margin-left: auto;
     font-size: 13px;
-  }
-  .offline {
-    position: relative;
-    z-index: 1;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 12px 24px 0;
-    padding: 10px 14px;
-    border: 1px solid #5c1a2b;
-    border-radius: 10px;
-    background: #2a0f17;
-    color: var(--pink-soft);
-    text-align: left;
-  }
-  .offline span {
-    flex: 1;
-  }
-  .offline strong {
-    color: var(--ink);
   }
 </style>

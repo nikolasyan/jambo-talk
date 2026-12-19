@@ -10,6 +10,13 @@
  * refaz a oferta sozinha. Como os dois chegam como vídeo, antes de mandar a
  * gente avisa o outro lado qual stream é o quê (`media`).
  *
+ * As mensagens passam por uma rede que pode perder alguma, e uma oferta
+ * perdida deixaria a dupla parada em "conectando" pra sempre. Por isso um vigia
+ * confere cada conexão: se não conectou a tempo, manda a oferta de novo, depois
+ * refaz o caminho (ICE) e, na terceira, os dois lados recomeçam do zero. Quem
+ * manda recomeçar é sempre o lado "não educado", pra não recomeçarem os dois
+ * ao mesmo tempo; o outro só pede (`reset`).
+ *
  * As mensagens (ofertas, respostas, candidatos e o aviso `media`) não saem
  * daqui direto: elas vão pelo Rust, que as entrega pelo gossip do iroh.
  */
@@ -19,11 +26,19 @@ export type MediaKind = "audio" | "cam" | "screen";
 /** Bitrate da voz no Opus. O padrão do navegador fica perto de 32 kbps. */
 const VOICE_BITRATE = 64_000;
 
+/** De quanto em quanto tempo o vigia confere as conexões. */
+const WATCH_MS = 3000;
+
+/** Tempo sem conectar até o vigia agir (e entre uma ação e outra). */
+const STUCK_MS = 10_000;
+
 type SignalMessage = {
   description?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
   /** Qual stream é o quê, pelo id do stream. */
   media?: Record<string, MediaKind>;
+  /** Recomeçar a conexão do zero: "pedir" (o outro decide) ou "fazer". */
+  reset?: "pedir" | "fazer";
 };
 
 export type MeshHooks = {
@@ -35,6 +50,8 @@ export type MeshHooks = {
   onClosed: (id: string) => void;
   /** A conexão com alguém mudou de estado (conectando, conectado, falhou). */
   onState: (id: string, state: RTCPeerConnectionState) => void;
+  /** Não conectou a tempo e o vigia está tentando de novo (1, 2, 3…). */
+  onRetry?: (id: string, attempt: number) => void;
 };
 
 type Peer = {
@@ -48,6 +65,10 @@ type Peer = {
   kinds: Record<string, MediaKind>;
   /** Streams que já chegaram, pelo id. */
   streams: Map<string, MediaStream>;
+  /** Última vez que estava conectada ou que o vigia agiu. */
+  since: number;
+  /** Quantas vezes o vigia já tentou desde a última conexão. */
+  attempts: number;
 };
 
 type Local = { track: MediaStreamTrack; stream: MediaStream };
@@ -61,6 +82,7 @@ export class Mesh {
     cam: null,
     screen: null,
   };
+  private readonly watcher = window.setInterval(() => this.watch(), WATCH_MS);
 
   constructor(
     private readonly myId: string,
@@ -108,6 +130,13 @@ export class Mesh {
     } catch {
       return;
     }
+    if (message.reset) {
+      // Só o lado não educado decide. O educado obedece.
+      const polite = this.myId > from;
+      if (message.reset === "pedir" && !polite) this.reset(from);
+      if (message.reset === "fazer" && polite) this.reopen(from);
+      return;
+    }
     const peer = this.peers.get(from) ?? this.open(from);
     const { pc } = peer;
 
@@ -150,8 +179,57 @@ export class Mesh {
     this.hooks.onClosed(id);
   }
 
+  /** Fecha tudo de vez. Depois disso a malha não serve mais. */
   closeAll(): void {
+    window.clearInterval(this.watcher);
     for (const id of [...this.peers.keys()]) this.close(id);
+  }
+
+  /** Confere cada conexão e insiste nas que não conectaram. */
+  private watch(): void {
+    const now = performance.now();
+    for (const [id, peer] of [...this.peers]) {
+      const { pc } = peer;
+      if (pc.connectionState === "connected") {
+        peer.since = now;
+        peer.attempts = 0;
+        continue;
+      }
+      if (now - peer.since < STUCK_MS) continue;
+      peer.since = now;
+      peer.attempts += 1;
+      this.hooks.onRetry?.(id, peer.attempts);
+      console.info(
+        `[rtc] ${id.slice(-4)} não conectou (${pc.connectionState}, ${pc.signalingState}), tentativa ${peer.attempts}`,
+      );
+      if (peer.attempts % 3 === 0) {
+        if (peer.polite) this.send(id, { reset: "pedir" });
+        else this.reset(id);
+      } else if (pc.signalingState === "have-local-offer" && pc.localDescription) {
+        // A oferta ou a resposta se perdeu: manda de novo, já com os
+        // candidatos que apareceram até aqui.
+        this.announceMedia(id);
+        this.send(id, { description: pc.localDescription.toJSON() });
+      } else {
+        this.announceMedia(id);
+        pc.restartIce();
+      }
+    }
+  }
+
+  /** Recomeça do zero com alguém, avisando o outro lado pra fazer o mesmo. */
+  private reset(id: string): void {
+    if (!this.peers.has(id)) return;
+    this.send(id, { reset: "fazer" });
+    this.reopen(id);
+  }
+
+  private reopen(id: string): void {
+    const attempts = this.peers.get(id)?.attempts;
+    // Não está mais no canal: quem abre é o `reconcile`.
+    if (attempts === undefined) return;
+    this.close(id);
+    this.open(id).attempts = attempts;
   }
 
   private open(id: string): Peer {
@@ -166,6 +244,8 @@ export class Mesh {
       senders: {},
       kinds: {},
       streams: new Map(),
+      since: performance.now(),
+      attempts: 0,
     };
     this.peers.set(id, peer);
 
@@ -196,6 +276,7 @@ export class Mesh {
       this.classify(id, peer, stream);
     };
     pc.onconnectionstatechange = () => {
+      console.info(`[rtc] ${id.slice(-4)} ${pc.connectionState}`);
       this.hooks.onState(id, pc.connectionState);
       if (pc.connectionState === "failed") pc.restartIce();
       if (pc.connectionState === "connected") {

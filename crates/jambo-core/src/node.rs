@@ -15,7 +15,8 @@
 //!   entre as tentativas (de [`RETRY_MIN_SECS`] até [`RETRY_MAX_SECS`]);
 //! - enquanto ninguém responde pela DHT, tenta também falar direto com quem
 //!   já apareceu antes, pelo id guardado no disco;
-//! - testa o servidor de reserva e a DHT, pra tela de diagnóstico.
+//! - testa o servidor de reserva e a DHT, pra tela de diagnóstico;
+//! - confere a hora do PC, e recomeça a busca se ela for acertada.
 //!
 //! Tudo o que muda sai como um [`CoreEvent`] no canal devolvido por
 //! [`Node::start`].
@@ -38,6 +39,7 @@ use tokio::sync::{mpsc, Notify};
 
 use crate::{
     channels::{GroupState, Stamp},
+    clock::{self, JumpDetector},
     config::{
         self, HEARTBEAT_SECS, MAX_AVATAR_BYTES, MAX_GOSSIP_MESSAGE_BYTES,
         PROFILE_EVERY_N_HEARTBEATS, RETRY_MAX_SECS, RETRY_MIN_SECS,
@@ -56,6 +58,13 @@ const RELAY_CHECK_SECS: u64 = 15;
 /// Quanto esperar a DHT responder no diagnóstico. No Windows o cliente às
 /// vezes leva mais de 20 s só pra começar (resolvendo os nós de entrada).
 const DHT_CHECK_SECS: u64 = 45;
+
+/// De quanto em quanto tempo conferir a hora do PC quando ela está certa.
+const CLOCK_CHECK_SECS: u64 = 10 * 60;
+
+/// De quanto em quanto tempo conferir a hora errada ou ainda desconhecida,
+/// pra perceber logo quando a pessoa acertar.
+const CLOCK_RETRY_SECS: u64 = 30;
 
 /// De quanto em quanto tempo, sem ninguém conectado, tentar falar direto
 /// com quem já apareceu antes.
@@ -127,8 +136,12 @@ struct Inner {
     seq: AtomicU64,
     neighbors: AtomicUsize,
     report: Mutex<NetReport>,
-    /// Acorda a reconexão antes da hora ("testar de novo").
+    /// Recomeça a busca na hora ("tentar de novo"), sem esperar.
     wake: Notify,
+    /// Pede pra conferir a hora do PC agora.
+    check_clock: Notify,
+    /// Quando o nó abriu. Base do contador que só anda pra frente.
+    started: Instant,
     closed: AtomicBool,
     router: Router,
 }
@@ -193,12 +206,16 @@ impl Node {
                 relay_url: None,
                 dht: CheckState::Pending,
                 dht_nodes: 0,
+                clock: CheckState::Pending,
+                clock_offset_secs: None,
                 neighbors: 0,
                 reconnects: 0,
                 retry_in_secs: None,
                 last_error: None,
             }),
             wake: Notify::new(),
+            check_clock: Notify::new(),
+            started: Instant::now(),
             closed: AtomicBool::new(false),
             router,
         });
@@ -209,6 +226,7 @@ impl Node {
         tokio::spawn(heartbeat_loop(inner.clone()));
         tokio::spawn(check_relay(inner.clone()));
         tokio::spawn(check_dht(inner.clone()));
+        tokio::spawn(clock_loop(inner.clone()));
 
         tracing::info!(id = %inner.id, "nó iniciado");
         Ok((Node { inner }, rx))
@@ -263,12 +281,14 @@ impl Node {
 
     /// Guarda o código do grupo e entra nele. Trocar de código troca de grupo:
     /// canais, membros conhecidos e presença do grupo antigo são esquecidos.
+    /// Digitar o mesmo código recomeça a busca.
     pub async fn set_group_code(&self, code: String) -> Result<ProfileView> {
         let code = config::clean_group_code(&code)?;
         let switched = {
             let mut local = self.inner.local.lock().unwrap();
             let old = local.profile.group_code.clone();
             if old.as_deref() == Some(code.as_str()) {
+                self.inner.search_again("mesmo código digitado de novo");
                 return Ok(ProfileView {
                     id: self.inner.id.clone(),
                     name: local.profile.name.clone(),
@@ -402,12 +422,18 @@ impl Node {
         self.inner.report.lock().unwrap().clone()
     }
 
-    /// Refaz os testes do diagnóstico e, se estiver sem conexão, tenta
-    /// reconectar agora em vez de esperar.
+    /// Refaz os testes do diagnóstico e, se ninguém estiver conectado,
+    /// recomeça a busca do zero agora em vez de esperar.
     pub fn recheck(&self) {
-        tokio::spawn(check_relay(self.inner.clone()));
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            // Faz o iroh olhar a rede de novo (trocou de Wi-Fi, ligou VPN).
+            inner.endpoint.network_change().await;
+            check_relay(inner).await;
+        });
         tokio::spawn(check_dht(self.inner.clone()));
-        self.inner.wake.notify_one();
+        self.inner.check_clock.notify_one();
+        self.inner.search_again("pedido da pessoa");
     }
 
     /// Fecha as conexões. Chamado quando o app fecha.
@@ -514,7 +540,7 @@ impl Inner {
         if from == self.id {
             return;
         }
-        let now = now_ms();
+        let now = self.steady_ms();
         match message {
             Message::Presence(presence) => {
                 let changed = self
@@ -552,7 +578,7 @@ impl Inner {
             Message::Group(theirs) => {
                 let merged = {
                     let mut mine = self.group.lock().unwrap();
-                    mine.merge(&theirs, now).then(|| mine.clone())
+                    mine.merge(&theirs, now_ms()).then(|| mine.clone())
                 };
                 if let Some(state) = merged {
                     if let Err(err) = self.store.save_group(&state) {
@@ -567,7 +593,7 @@ impl Inner {
 
     /// Guarda nome e foto de um membro, pra mostrar mesmo offline.
     fn remember(&self, id: &str) {
-        let Some((name, avatar, last_seen_ms)) = self.book.lock().unwrap().profile_of(id) else {
+        let Some((name, avatar)) = self.book.lock().unwrap().profile_of(id) else {
             return;
         };
         let mut known = self.known.lock().unwrap();
@@ -576,7 +602,7 @@ impl Inner {
             KnownMember {
                 name,
                 avatar,
-                last_seen_ms,
+                last_seen_ms: now_ms(),
             },
         );
         if let Err(err) = self.store.save_members(&known) {
@@ -594,6 +620,21 @@ impl Inner {
         *self.known.lock().unwrap() = known;
         *self.book.lock().unwrap() = PresenceBook::default();
         Ok(())
+    }
+
+    /// Recomeça a busca do grupo do zero, se ninguém estiver conectado. Com
+    /// alguém conectado não mexe: derrubaria quem já está conversando.
+    fn search_again(&self, reason: &str) {
+        if self.neighbors.load(Ordering::Relaxed) > 0 {
+            return;
+        }
+        tracing::info!(motivo = reason, "recomeçando a busca do grupo");
+        self.wake.notify_one();
+    }
+
+    /// Milissegundos desde que o nó abriu: não muda se a hora do PC mudar.
+    fn steady_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
     }
 
     /// Ids de quem já apareceu antes, pra tentar falar direto.
@@ -732,8 +773,9 @@ async fn connect_loop(inner: Arc<Inner>) {
                 inner.neighbors.store(0, Ordering::Relaxed);
                 let reason = match end {
                     End::Closed => break,
-                    End::Switched => {
-                        // Trocou de grupo: entra no novo na hora.
+                    End::Restart => {
+                        // Trocou de grupo ou pediu pra tentar de novo:
+                        // entra na hora.
                         backoff = RETRY_MIN_SECS;
                         continue;
                     }
@@ -772,8 +814,8 @@ async fn connect_loop(inner: Arc<Inner>) {
 enum End {
     /// O app está fechando.
     Closed,
-    /// A pessoa trocou o código do grupo.
-    Switched,
+    /// A pessoa trocou o código do grupo ou a busca foi recomeçada.
+    Restart,
     /// O tópico caiu, com o motivo.
     Failed(String),
 }
@@ -786,7 +828,13 @@ async fn receive_loop(inner: &Arc<Inner>, mut receiver: GossipReceiver) -> End {
         }
         let event = tokio::select! {
             event = receiver.next() => event,
-            _ = inner.code_changed.notified() => return End::Switched,
+            _ = inner.code_changed.notified() => return End::Restart,
+            _ = inner.wake.notified() => {
+                if inner.is_closed() {
+                    return End::Closed;
+                }
+                return End::Restart;
+            }
         };
         match event {
             Ok(Event::Received(message)) => inner.on_message(&message.content),
@@ -835,6 +883,7 @@ async fn known_peers_loop(inner: Arc<Inner>, sender: GossipSender) {
 async fn heartbeat_loop(inner: Arc<Inner>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(HEARTBEAT_SECS));
     let mut tick: u64 = 0;
+    let mut clock = JumpDetector::default();
     loop {
         ticker.tick().await;
         if inner.is_closed() || Arc::strong_count(&inner) == 1 {
@@ -846,9 +895,47 @@ async fn heartbeat_loop(inner: Arc<Inner>) {
         if full {
             inner.announce_group().await;
         }
-        let expired = inner.book.lock().unwrap().expire(now_ms());
+        let expired = inner.book.lock().unwrap().expire(inner.steady_ms());
         if expired {
             inner.emit_presence();
+        }
+        if let Some(secs) = clock.check() {
+            tracing::info!(segundos = secs, "a hora do PC mudou");
+            inner.update_report(|r| {
+                r.clock = CheckState::Pending;
+                r.clock_offset_secs = None;
+            });
+            inner.check_clock.notify_one();
+            inner.search_again("a hora do PC mudou");
+        }
+    }
+}
+
+/// Confere a hora do PC ao abrir e de tempos em tempos.
+async fn clock_loop(inner: Arc<Inner>) {
+    while !inner.is_closed() {
+        let offset = clock::offset_secs().await;
+        let before = inner.report.lock().unwrap().clock;
+        if let Some(offset) = offset {
+            let state = clock::state(offset);
+            if state != before {
+                tracing::info!(estado = ?state, segundos = offset, "teste do relógio");
+            }
+            inner.update_report(|r| {
+                r.clock = state;
+                r.clock_offset_secs = Some(offset.clamp(i32::MIN.into(), i32::MAX.into()) as i32);
+            });
+        } else {
+            // Ficar sem resposta não muda o que já se sabe da hora.
+            tracing::debug!("nenhum servidor de hora respondeu");
+        }
+        let wait = match inner.report.lock().unwrap().clock {
+            CheckState::Ok => CLOCK_CHECK_SECS,
+            _ => CLOCK_RETRY_SECS,
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+            _ = inner.check_clock.notified() => {}
         }
     }
 }
