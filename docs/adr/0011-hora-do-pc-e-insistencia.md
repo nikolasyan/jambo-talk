@@ -18,6 +18,10 @@ Olhando o código, dois defeitos deixavam pessoas sem se ver:
 - A oferta do WebRTC saía uma vez só. Se ela se perdesse, a dupla ficava em
   "conectando" pra sempre, porque o estado nunca virava `failed`.
 
+- Quando os dois lados mandavam a oferta no mesmo instante, o que cede desfazia a
+  própria oferta logo depois de criá-la. No Chromium isso trava a procura de
+  caminhos (ICE) daquela conexão. Reproduzido com WebRTC puro, 6 de 6 vezes.
+
 ## Decisão
 
 - O núcleo pergunta a hora certa a servidores públicos por SNTP
@@ -32,6 +36,8 @@ Olhando o código, dois defeitos deixavam pessoas sem se ver:
 - Um vigia confere as conexões do WebRTC. Sem conectar em 10 segundos, manda a
   oferta de novo, depois refaz o caminho (ICE) e, na terceira vez, os dois lados
   recomeçam do zero.
+- O lado que cede espera 100 ms antes de trocar a própria oferta pela do outro, e
+  as mensagens de cada pessoa são tratadas uma de cada vez, na ordem.
 - Os problemas de conexão aparecem num aviso por cima dos canais, com o motivo
   e o que fazer. Só um por vez: o que explica os outros.
 

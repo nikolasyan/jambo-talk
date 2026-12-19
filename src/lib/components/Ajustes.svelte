@@ -208,7 +208,7 @@
 {/snippet}
 
 {#snippet toggle(
-  key: "noiseSuppression" | "cutQuiet" | "joinOnClick" | "animatedBackground" | "fancyLoader",
+  key: "noiseSuppression" | "cutQuiet" | "videoOnClick" | "joinOnClick" | "animatedBackground" | "fancyLoader",
   title: string,
   text: string,
 )}
@@ -422,6 +422,11 @@
             </select>
             {#if errors.screenQuality}<span class="error" role="alert">{errors.screenQuality}</span>{/if}
           </label>
+          {@render toggle(
+            "videoOnClick",
+            "Ver tela e câmera só quando eu clicar",
+            "O vídeo dos outros só chega depois do clique no quadro. Economiza internet e processador, seu e de quem compartilha. A voz não muda.",
+          )}
         {:else if tab === "interface"}
           {@render toggle(
             "joinOnClick",

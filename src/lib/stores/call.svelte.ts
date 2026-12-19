@@ -20,6 +20,7 @@ import {
   type Quality,
   type VideoPreset,
 } from "../rtc/media";
+import type { LinkSample } from "../rtc/linkStatus";
 import { Mesh, type MediaKind } from "../rtc/mesh";
 import { checkSpeaker } from "../rtc/speaker";
 import { SpeakingMeter } from "../rtc/speaking";
@@ -60,6 +61,9 @@ class CallStore {
   peerState = $state.raw<Record<string, RTCPeerConnectionState>>({});
   /** Tentativas de conectar com cada pessoa, enquanto não conecta. */
   peerAttempts = $state.raw<Record<string, number>>({});
+
+  /** Vídeos que você clicou pra ver (`id:cam`, `id:screen`), com "ver só ao clicar" ligado. */
+  private watched = $state.raw<readonly string[]>([]);
 
   private mic: MicPipeline | null = null;
   private mesh: Mesh | null = null;
@@ -108,6 +112,7 @@ class CallStore {
           if (state === "connected") this.setAttempts(id, 0);
         },
         onRetry: (id, attempt) => this.setAttempts(id, attempt),
+        wants: (id) => ({ cam: this.watching(id, "cam"), screen: this.watching(id, "screen") }),
       });
       await commands.channelJoin(channel);
       this.channel = channel;
@@ -231,6 +236,9 @@ class CallStore {
       if (problem) errors.pttKey = problem;
     }
 
+    settings.videoOnClick = next.videoOnClick;
+    this.mesh?.syncWants();
+
     settings.joinOnClick = next.joinOnClick;
     settings.animatedBackground = next.animatedBackground;
     settings.fancyLoader = next.fancyLoader;
@@ -317,11 +325,43 @@ class CallStore {
     const inside = members.filter((m) => m.online && m.channel === this.channel);
     this.mesh.reconcile(inside.filter((m) => !m.isMe).map((m) => m.id));
 
+    // Quem desligou o vídeo sai da lista: se ligar de novo, precisa de outro clique.
+    const live = new Set(
+      inside.flatMap((m) => [m.cam ? `${m.id}:cam` : "", m.screen ? `${m.id}:screen` : ""]),
+    );
+    if (this.watched.some((k) => !live.has(k))) {
+      this.watched = this.watched.filter((k) => live.has(k));
+      this.mesh.syncWants();
+    }
+
     const crowded = inside.filter((m) => m.cam).length > MAX_HD_CAMS;
     if (crowded !== this.crowded) {
       this.crowded = crowded;
       void this.applyCamPreset();
     }
+  }
+
+  /** Você está recebendo esse vídeo? Sempre, menos com "ver só ao clicar". */
+  watching(id: string, kind: "cam" | "screen"): boolean {
+    return !settings.videoOnClick || this.watched.includes(`${id}:${kind}`);
+  }
+
+  /** Começa ou para de receber a câmera ou a tela de alguém. */
+  setWatching(id: string, kind: "cam" | "screen", on: boolean): void {
+    const key = `${id}:${kind}`;
+    const rest = this.watched.filter((k) => k !== key);
+    this.watched = on ? [...rest, key] : rest;
+    this.mesh?.syncWants();
+  }
+
+  /** Como está a sua conexão com cada pessoa do canal, pelo id. */
+  async measureLinks(): Promise<Record<string, LinkSample>> {
+    return (await this.mesh?.measure()) ?? {};
+  }
+
+  /** Recomeça a conexão só com uma pessoa. */
+  retryLink(id: string): void {
+    this.mesh?.retry(id);
   }
 
   handleSignal(from: string, payload: string): void {
@@ -422,6 +462,7 @@ class CallStore {
     this.speaking = {};
     this.peerState = {};
     this.peerAttempts = {};
+    this.watched = [];
   }
 }
 

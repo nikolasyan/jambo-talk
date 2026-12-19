@@ -3,7 +3,7 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
-## [0.1.1] — 2026-12-18
+## [0.1.1] — 2026-12-19
 
 Correções do que a galera relatou no primeiro dia de uso.
 
@@ -22,6 +22,12 @@ Correções do que a galera relatou no primeiro dia de uso.
   invisível pra quem já tinha visto essa pessoa.
 - Duas pessoas no mesmo canal não ficam mais paradas em "Conectando…" quando
   uma mensagem se perde: o app insiste a cada 10 segundos.
+- Duas pessoas que entram no canal no mesmo instante não travam mais em
+  "Conectando…": as ofertas das duas se cruzavam e, no Chromium, uma delas
+  parava de procurar caminhos de rede.
+- Botão "Conexões" no alto do canal: mostra a sua conexão com cada pessoa, com
+  atraso, perda de som, há quanto tempo e o motivo provável quando não conecta,
+  e um "Tentar de novo" só com ela.
 
 ### Ajustes
 
@@ -36,8 +42,21 @@ Correções do que a galera relatou no primeiro dia de uso.
 - Criar um grupo novo e voltar pra tela inicial (nome, foto e código) por
   dentro do app. Na tela inicial, criar grupo virou um botão.
 
+### Vídeo
+
+- Opção "Ver tela e câmera só quando eu clicar", em Ajustes › Vídeo, desligada
+  por padrão. Ligada, o vídeo de cada pessoa só chega depois do clique no
+  quadro, e "Parar de ver" desliga de novo. Quem compartilha nem envia o vídeo
+  pra quem não clicou, o que economiza internet e processador dos dois lados.
+- A câmera ou a tela de alguém não fica mais sem aparecer quando duas mensagens
+  da conexão chegam coladas, e se uma se perder o app manda de novo.
+- Com muitos quadros, o de cima não fica mais cortado.
+
 ### Outros
 
+- Com uma tela ou câmera em destaque, um botão no canto minimiza os quadros de
+  baixo: a imagem ocupa o espaço e fica só a foto de cada um por cima dela, com
+  o anel de quem fala e o símbolo de microfone desligado.
 - O microfone que não abre diz o motivo certo, e um microfone escolhido que
   sumiu vira o padrão do Windows.
 - Microfone estéreo com o supressor de ruído ligado não sai mais com o volume

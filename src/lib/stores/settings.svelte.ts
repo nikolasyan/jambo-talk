@@ -22,6 +22,8 @@ export type Saved = {
   gateThreshold: number;
   camQuality: Quality;
   screenQuality: Quality;
+  /** Câmera e tela dos outros só vêm depois de clicar no quadro. */
+  videoOnClick: boolean;
   /** "aberto": o microfone fica ligado; "apertar": só enquanto segura a tecla. */
   voiceMode: VoiceMode;
   /** Tecla do apertar pra falar, no formato do Tauri (`F8`, `Shift+KeyV`). */
@@ -49,6 +51,7 @@ const DEFAULTS: Saved = {
   gateThreshold: -40,
   camQuality: "alta",
   screenQuality: "media",
+  videoOnClick: false,
   voiceMode: "aberto",
   pttKey: "F8",
   joinOnClick: true,
@@ -75,6 +78,7 @@ class SettingsStore {
   gateThreshold = $state(-40);
   camQuality = $state<Quality>("alta");
   screenQuality = $state<Quality>("media");
+  videoOnClick = $state(false);
   voiceMode = $state<VoiceMode>("aberto");
   pttKey = $state("F8");
   joinOnClick = $state(true);
@@ -95,6 +99,7 @@ class SettingsStore {
     this.gateThreshold = saved.gateThreshold;
     this.camQuality = saved.camQuality;
     this.screenQuality = saved.screenQuality;
+    this.videoOnClick = saved.videoOnClick;
     this.voiceMode = saved.voiceMode;
     this.pttKey = saved.pttKey;
     this.joinOnClick = saved.joinOnClick;
@@ -140,6 +145,7 @@ class SettingsStore {
       gateThreshold: this.gateThreshold,
       camQuality: this.camQuality,
       screenQuality: this.screenQuality,
+      videoOnClick: this.videoOnClick,
       voiceMode: this.voiceMode,
       pttKey: this.pttKey,
       joinOnClick: this.joinOnClick,
