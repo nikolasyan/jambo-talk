@@ -3,7 +3,7 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
-## [0.1.2] — não lançada
+## [0.1.2] — 2026-12-19
 
 - Som de entrada e saída: um aviso curto quando alguém entra ou sai do canal em
   que você está, inclusive você. Quem entra são três notas agudas subindo; quem
