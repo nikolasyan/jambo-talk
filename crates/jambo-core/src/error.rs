@@ -9,6 +9,12 @@ pub enum CoreError {
     #[error("não consegui ler ou gravar os arquivos do app: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("não consegui ler {file}: {source}")]
+    Unreadable {
+        file: String,
+        source: std::io::Error,
+    },
+
     #[error("arquivo salvo com formato inválido: {0}")]
     Json(#[from] serde_json::Error),
 
@@ -17,6 +23,9 @@ pub enum CoreError {
 
     #[error("mensagem da rede com assinatura inválida")]
     BadSignature,
+
+    #[error("mensagem da rede fora dos limites: {0}")]
+    OutOfLimits(&'static str),
 
     #[error("não consegui abrir a conexão de rede: {0}")]
     Network(String),

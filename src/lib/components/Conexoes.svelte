@@ -10,7 +10,7 @@
   import { call } from "../stores/call.svelte";
   import { group } from "../stores/group.svelte";
   import Avatar from "./Avatar.svelte";
-  import Icon from "./Icon.svelte";
+  import Dialog from "./Dialog.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -23,6 +23,11 @@
   const people = $derived(
     call.channel ? group.inChannel(call.channel).filter((m) => !m.isMe) : [],
   );
+
+  // A chamada acabou (o canal foi apagado, por exemplo): nada mais pra mostrar.
+  $effect(() => {
+    if (!call.channel) onclose();
+  });
 
   async function refresh() {
     samples = await call.measureLinks();
@@ -44,98 +49,47 @@
   });
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && onclose()} />
-
-<div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Suas conexões" tabindex="-1">
-    <header>
-      <div>
-        <h2>Suas conexões</h2>
-        <p>Você se liga direto com cada pessoa. Se só uma falha, o problema é entre vocês dois.</p>
-      </div>
-      <button class="close" aria-label="Fechar" onclick={onclose}><Icon name="x" /></button>
-    </header>
-
-    {#if people.length === 0}
-      <p class="empty">Ninguém mais no canal por enquanto.</p>
-    {:else}
-      <ul>
-        {#each people as m (m.id)}
-          {@const sample = samples[m.id]}
-          {@const status = sample ? describeLink(sample) : null}
-          <li>
-            <Avatar id={m.id} name={m.name} avatar={m.avatar} size={40} speaking={call.speaking[m.id]} />
-            <div class="text">
-              <strong>{m.name}</strong>
-              {#if status}
-                <span class={`state ${status.tone}`}><span class="dot"></span>{status.title}</span>
-                <small>{status.detail}</small>
-              {:else}
-                <span class="state warn"><span class="dot"></span>Medindo…</span>
-              {/if}
-            </div>
-            {#if status?.canRetry}
-              <button class="retry" disabled={retried === m.id} onclick={() => retry(m.id)}>
-                {retried === m.id ? "Tentando…" : "Tentar de novo"}
-              </button>
+<Dialog
+  title="Suas conexões"
+  subtitle="Você se liga direto com cada pessoa. Se só uma falha, o problema é entre vocês dois."
+  width={520}
+  {onclose}
+>
+  {#if people.length === 0}
+    <p class="empty">Ninguém mais no canal por enquanto.</p>
+  {:else}
+    <ul>
+      {#each people as m (m.id)}
+        {@const sample = samples[m.id]}
+        {@const status = sample ? describeLink(sample) : null}
+        <li>
+          <Avatar id={m.id} name={m.name} avatar={m.avatar} size={40} speaking={call.speaking[m.id]} />
+          <div class="text">
+            <strong>{m.name}</strong>
+            {#if status}
+              <span class={`state ${status.tone}`}><span class="dot"></span>{status.title}</span>
+              <small>{status.detail}</small>
+            {:else}
+              <span class="state warn"><span class="dot"></span>Medindo…</span>
             {/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </div>
-</div>
+          </div>
+          {#if status?.canRetry}
+            <button class="retry" disabled={retried === m.id} onclick={() => retry(m.id)}>
+              {retried === m.id ? "Tentando…" : "Tentar de novo"}
+            </button>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</Dialog>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(6, 3, 5, 0.7);
-  }
-  .dialog {
-    width: min(520px, calc(100% - 32px));
-    max-height: calc(100vh - 48px);
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    background: var(--side);
-    overflow: hidden;
-  }
-  header {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 20px 24px 16px;
-    border-bottom: 1px solid var(--line-soft);
-  }
-  header div {
-    flex: 1;
-  }
-  h2 {
-    margin: 0;
-    font: 700 20px/1.2 var(--font-title);
-  }
-  header p,
   .empty {
     margin: 6px 0 0;
+    padding: 8px 24px 24px;
     color: var(--muted);
     font-size: 13px;
-  }
-  .empty {
-    padding: 8px 24px 24px;
-  }
-  .close {
-    display: flex;
-    padding: 6px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--muted);
   }
   ul {
     margin: 0;

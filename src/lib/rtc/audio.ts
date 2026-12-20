@@ -3,7 +3,8 @@
  *
  * O caminho do som é: microfone → (RNNoise, se ligado) → (corte de sons
  * baixos, se ligado) → volume → saída. A trilha de saída nunca muda, então
- * trocar de microfone ou mexer no tratamento não renegocia as conexões.
+ * trocar de microfone ou mexer no tratamento não renegocia as conexões. Ela
+ * existe até sem microfone nenhum: manda silêncio até um abrir.
  *
  * O corte fica depois do RNNoise, pra julgar o som já limpo, e antes do
  * volume, pra aumentar o microfone não mudar o ponto de corte.
@@ -52,7 +53,15 @@ function mono<T extends AudioNode>(node: T): T {
 }
 
 export class MicPipeline {
+  /** O microfone em uso foi desconectado. Recebe o nome dele. */
+  onLost: ((label: string) => void) | null = null;
+
+  /** Que escolha de Ajustes o microfone aberto atende. */
+  asked: string | null = null;
+
   private raw: MediaStream | null = null;
+  /** Muda a cada pedido de microfone: um que abre atrasado não vale mais. */
+  private asking = 0;
   private source: MediaStreamAudioSourceNode | null = null;
   private rnnoise: RnnoiseWorkletNode | null = null;
   private gateNode: NoiseGateWorkletNode | null = null;
@@ -86,17 +95,22 @@ export class MicPipeline {
     this.setVolume(options.volume);
   }
 
+  /** O caminho pronto, ainda sem microfone: só silêncio até um `setDevice`. */
+  static silent(options: MicOptions): MicPipeline {
+    const ctx = new AudioContext({ sampleRate: 48_000 });
+    void ctx.resume();
+    return new MicPipeline(ctx, options);
+  }
+
   /** Abre o microfone escolhido (ou o padrão) já ligado no supressor. */
   static async open(deviceId: string | null, options: MicOptions): Promise<MicPipeline> {
-    const ctx = new AudioContext({ sampleRate: 48_000 });
-    const pipeline = new MicPipeline(ctx, options);
+    const pipeline = MicPipeline.silent(options);
     try {
       await pipeline.setDevice(deviceId);
     } catch (e) {
-      void ctx.close();
+      pipeline.close();
       throw e;
     }
-    void ctx.resume();
     return pipeline;
   }
 
@@ -121,8 +135,10 @@ export class MicPipeline {
   /**
    * Troca de microfone sem derrubar a chamada. Se falhar, o de antes continua
    * ligado. Com `fallback`, um microfone que sumiu vira o padrão do Windows.
+   * Devolve `false` se este pedido perdeu a vez enquanto o microfone abria.
    */
-  async setDevice(deviceId: string | null, fallback = true): Promise<void> {
+  async setDevice(deviceId: string | null, fallback = true): Promise<boolean> {
+    const turn = ++this.asking;
     // Com o RNNoise ligado, o supressor do navegador sai, pra não tratar duas vezes.
     let raw: MediaStream;
     try {
@@ -135,11 +151,34 @@ export class MicPipeline {
       console.warn("[audio] microfone escolhido não encontrado, usando o padrão", name);
       raw = await getMicrophone(null, !this.suppress);
     }
+    if (turn !== this.asking) {
+      // Fechou, ou outro pedido veio depois. Sem isso o microfone ficaria aberto.
+      stopStream(raw);
+      return false;
+    }
     stopStream(this.raw);
     this.raw = raw;
+    this.asked = deviceId;
     this.source?.disconnect();
     this.source = this.ctx.createMediaStreamSource(raw);
+    // Só dispara quando o aparelho some: `stop()` não avisa.
+    raw.getAudioTracks()[0]?.addEventListener("ended", () => this.lost(raw), { once: true });
     await this.wire();
+    return this.raw === raw; // Pode ter sumido, ou sido trocado, na montagem.
+  }
+
+  /** Desiste do microfone que ainda está abrindo, se houver. */
+  cancelOpening(): void {
+    this.asking += 1;
+  }
+
+  private lost(raw: MediaStream): void {
+    if (this.raw !== raw) return;
+    const label = this.label;
+    this.source?.disconnect();
+    this.source = null;
+    this.raw = null;
+    this.onLost?.(label);
   }
 
   /** Liga ou desliga o RNNoise. */
@@ -171,19 +210,29 @@ export class MicPipeline {
     this.stream.getAudioTracks().forEach((t) => (t.enabled = enabled));
   }
 
+  /** Tem um microfone aberto agora. */
+  get isOpen(): boolean {
+    return this.raw !== null;
+  }
+
   /** Nome do microfone em uso. */
   get label(): string {
     return this.raw?.getAudioTracks()[0]?.label ?? "";
   }
 
   close(): void {
-    this.source?.disconnect();
+    this.asking += 1;
     this.wiring += 1;
+    this.onLost = null;
+    // Primeiro o microfone: nada aqui pode deixar ele aberto.
+    stopStream(this.raw);
+    this.raw = null;
+    stopStream(this.dest.stream);
+    this.source?.disconnect();
+    this.source = null;
     this.rnnoise?.disconnect();
     this.rnnoise?.destroy();
     this.gateNode?.disconnect();
-    stopStream(this.raw);
-    stopStream(this.dest.stream);
     void this.ctx.close();
   }
 
@@ -207,7 +256,8 @@ export class MicPipeline {
         console.warn("[audio] corte de sons baixos indisponível, seguindo sem", e);
       }
     }
-    if (turn !== this.wiring) return;
+    // Outra montagem começou, ou o microfone sumiu, enquanto esta se preparava.
+    if (turn !== this.wiring || !this.source) return;
 
     this.source.disconnect();
     this.rnnoise?.disconnect();

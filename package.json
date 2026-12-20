@@ -1,11 +1,13 @@
 {
   "name": "jambo-talk",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test": "vitest run",
+    "test:ponta": "node --experimental-websocket testes/ponta-a-ponta/rodar.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "types": "cargo test -p jambo-core",
     "tauri": "tauri"
@@ -26,6 +28,7 @@
     "svelte": "^5.61.1",
     "svelte-check": "^4.8.1",
     "typescript": "^5.9.3",
-    "vite": "^8.4.4"
+    "vite": "^8.4.4",
+    "vitest": "^4.1.12"
   }
 }

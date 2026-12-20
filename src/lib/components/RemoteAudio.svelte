@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Toca o áudio de uma pessoa, no volume escolhido pra ela (0 a 200%) e na
+   * Toca a voz de uma pessoa, ou o som da tela dela, no volume escolhido e na
    * saída de som escolhida. Fica escondido.
    */
   import { createPlayback, type Playback } from "../rtc/playback";

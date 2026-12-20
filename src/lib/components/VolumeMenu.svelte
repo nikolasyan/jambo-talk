@@ -1,24 +1,36 @@
 <script lang="ts">
   /**
-   * Volume de uma pessoa, de 0 a 400%, só pra você. Abre com o botão direito
-   * em cima da pessoa (na barra de canais ou no quadro da chamada).
+   * Volume de uma pessoa (0 a 400%) ou do som da tela dela (0 a 200%), só pra
+   * você. Abre com o botão direito em cima da pessoa, na barra de canais ou no
+   * quadro da chamada, ou em cima da tela compartilhada.
    */
-  import { MAX_VOLUME } from "../rtc/playback";
+  import { rememberVolume } from "../liveMute";
+  import { MAX_LIVE_VOLUME, MAX_VOLUME } from "../rtc/playback";
   import { settings } from "../stores/settings.svelte";
+  import type { VolumeKind } from "../stores/volumeMenu.svelte";
   import Icon from "./Icon.svelte";
 
-  type Props = { id: string; name: string; x: number; y: number; onclose: () => void };
-  let { id, name, x, y, onclose }: Props = $props();
+  type Props = { id: string; name: string; kind: VolumeKind; x: number; y: number; onclose: () => void };
+  let { id, name, kind, x, y, onclose }: Props = $props();
+
+  const title = $derived(kind === "tela" ? `Som da tela de ${name}` : `Volume de ${name}`);
+  const max = $derived(kind === "tela" ? MAX_LIVE_VOLUME : MAX_VOLUME);
 
   let root: HTMLDivElement | undefined = $state();
-  const percent = $derived(Math.round(settings.volumeOf(id) * 100));
+  const percent = $derived(Math.round((kind === "tela" ? settings.liveVolumeOf(id) : settings.volumeOf(id)) * 100));
 
   // Não deixa o menu sair da janela.
   const left = $derived(Math.min(x, window.innerWidth - 276));
   const top = $derived(Math.min(y, window.innerHeight - 150));
 
+  /** O botão no quadro religa o som da tela nesse volume. */
+  function remember() {
+    if (kind === "tela") rememberVolume(id, percent / 100);
+  }
+
   function set(value: number) {
-    settings.setVolumeOf(id, value / 100);
+    if (kind === "tela") settings.setLiveVolumeOf(id, value / 100);
+    else settings.setVolumeOf(id, value / 100);
   }
 </script>
 
@@ -28,23 +40,30 @@
   onblur={onclose}
 />
 
-<div class="menu" role="dialog" aria-label={`Volume de ${name}`} bind:this={root} style:left="{left}px" style:top="{top}px">
-  <p class="title">Volume de {name}</p>
+<div class="menu" role="dialog" aria-label={title} bind:this={root} style:left="{left}px" style:top="{top}px">
+  <p class="title">{title}</p>
   <label class="row">
     <Icon name="volume" size={18} />
     <input
       type="range"
       min="0"
-      max={MAX_VOLUME * 100}
+      max={max * 100}
       step="5"
       value={percent}
+      onfocus={remember}
+      onpointerdown={remember}
       oninput={(e) => set(Number(e.currentTarget.value))}
-      aria-label={`Volume de ${name}`}
+      aria-label={title}
     />
     <span class="value" class:loud={percent > 100}>{percent}%</span>
   </label>
   <div class="actions">
-    <button onclick={() => set(0)}>Silenciar</button>
+    <button
+      onclick={() => {
+        remember();
+        set(0);
+      }}>Silenciar</button
+    >
     <button onclick={() => set(100)} disabled={percent === 100}>Voltar pra 100%</button>
   </div>
   <p class="note">Só muda pra você.</p>

@@ -3,6 +3,66 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.1.2] — 2026-12-19
+
+- Som de entrada e saída: um aviso curto quando alguém entra ou sai do canal em
+  que você está, inclusive você. Quem entra são três notas agudas subindo; quem
+  sai, duas mais baixas descendo. Eles tocam mesmo com o microfone abrindo ou fechando
+  na mesma hora (ADR 0013). Dá pra desligar em Ajustes › Áudio, e com o áudio
+  desligado ele não toca.
+- A tela pode ir com som, em estéreo: de uma janela, só o som daquele programa;
+  da tela inteira, o som do PC sem a voz da galera (ADR 0012). Quem compartilha
+  liga a opção na janela em que escolhe a tela, e o quadro mostra "com som" ou
+  "sem som".
+- Volume próprio pro som da tela de cada pessoa, de 0 a 200%, no canto do quadro
+  ou com o botão direito. Não mexe no volume da voz.
+- "Dividir telas": com duas ou mais telas compartilhadas, todas ficam do mesmo
+  tamanho no modo expandido. Clicar numa delas dá destaque só a ela.
+- "Só quem compartilha": esconde os quadros de quem está sem câmera e sem tela.
+  No modo expandido essas pessoas viram só a foto, por cima da imagem.
+- Cesta de jambos: num canal, o jambo do logo mostra e esconde a cesta no pé da
+  lista de pessoas. Pegue um, arraste e solte no embalo pra arremessar num
+  quadro. Quem está no canal vê o jambo estourar; se errar, ele despenca no
+  fundo. Dá pra desligar em Ajustes › Interface.
+- Uma surpresa na Terra do carregamento, pra quem clicar nela.
+- O jambo ficou com cor de jambo: carmim com sombra vinho e cabinho marrom, no
+  ícone, na logo, no carregamento, na cesta e nos respingos. Antes era rosa.
+- A setinha das listas de Ajustes não fica mais colada na borda.
+- A foto de quem ainda está conectando não aparece mais por trás da animação.
+- Quem para de compartilhar é esquecido na hora pela conexão dos outros; antes a
+  imagem velha ficava guardada até a próxima.
+- Quando o PC engasga e perde avisos da rede, o app segue no grupo em vez de cair
+  e esperar pra reconectar, e relê quem está conectado.
+- Ligar e desligar a tela ou a câmera muitas vezes na mesma chamada não trava mais
+  o vídeo. Antes, depois de umas 8 vezes, a imagem parava de chegar nos outros.
+- Duas pessoas que ligam câmera ou tela quase no mesmo instante não ficam mais sem
+  ouvir uma à outra. A voz sumia de um dos lados, com a conexão dizendo que estava
+  boa; agora a dupla reconecta sozinha, com um corte rápido.
+- Sair do canal enquanto a câmera ou o seletor de tela está abrindo não deixa mais
+  a captura ligada, e dois cliques seguidos não abrem duas câmeras.
+- A voz não cai mais quando só os avisos da rede falham: se a conexão direta com a
+  pessoa está boa, a conversa continua.
+- Quem fecha ou atualiza o app sai do canal dos outros na hora, e não 15 s depois.
+- Dá pra entrar no canal sem microfone, só ouvindo, e tentar abrir ele depois pelo
+  botão. Se o microfone for desconectado no meio, o app passa pro padrão do Windows,
+  no mudo, e pede um clique pra você voltar a falar.
+- Só conversa com você quem está no seu canal: uma mensagem atrasada não abre mais
+  conexão com quem está fora.
+- O volume 100% agora é o volume original. Antes o app subia 2,3 dB, então a galera
+  pode parecer um pouco mais baixa.
+- Silenciar o som da tela de alguém e religar volta pro volume de antes, e "Parar de
+  ver" corta o som na hora.
+- Nas janelinhas, o Tab não alcança mais a tela de trás, e selecionar um texto
+  arrastando pra fora não fecha nem apaga o que foi digitado.
+- Canais novos chegam nos amigos mesmo depois de muitos apagados, e quem mudou um
+  canal com a hora do PC errada volta a ficar igual aos outros ao acertar ela.
+- Um arquivo preso ou estragado não faz mais você virar outra pessoa pro grupo nem
+  impede o app de abrir por causa da lista de amigos. O arquivo ruim fica guardado.
+- Trocar de grupo acontece inteiro ou não acontece: uma falha no meio não mistura
+  mais os canais dos dois.
+- Se o Windows não deixar escutar o botão lateral do mouse, o app avisa.
+- O instalador também tem o ícone do jambo.
+
 ## [0.1.1] — 2026-12-19
 
 Correções do que a galera relatou no primeiro dia de uso.

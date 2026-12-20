@@ -1,0 +1,541 @@
+//! O estado do nó: o que este PC anuncia, o que sabe dos outros e o que fazer
+//! com cada mensagem que chega.
+
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use distributed_topic_tracker::GossipSender;
+use iroh::{protocol::Router, Endpoint, PublicKey, SecretKey};
+use iroh_gossip::Gossip;
+use tokio::sync::{mpsc, Notify};
+
+use super::CoreEvent;
+use crate::{
+    channels::{GroupState, Stamp},
+    clock,
+    config::GOODBYE_MS,
+    error::Result,
+    neighbors::Neighbors,
+    presence::PresenceBook,
+    store::{KnownMember, KnownMembers, SavedProfile, Store},
+    views::{CheckState, GroupView, MemberView, NetReport, NetStatus, SignalFrom},
+    wire::{self, Message, Presence, Profile},
+};
+
+/// Estado local: o que este PC anuncia.
+#[derive(Debug, Default)]
+pub(super) struct Local {
+    pub(super) profile: SavedProfile,
+    pub(super) channel: Option<String>,
+    pub(super) mic: bool,
+    pub(super) cam: bool,
+    pub(super) screen: bool,
+}
+
+pub(super) struct Inner {
+    pub(super) key: SecretKey,
+    pub(super) id: String,
+    /// Código do grupo em uso. `None` até a pessoa digitar.
+    pub(super) group_code: Mutex<Option<String>>,
+    /// Avisa a conexão que o código mudou (entrar no grupo pela primeira vez
+    /// ou trocar de grupo).
+    pub(super) code_changed: Notify,
+    pub(super) store: Store,
+    pub(super) local: Mutex<Local>,
+    pub(super) book: Mutex<PresenceBook>,
+    pub(super) known: Mutex<KnownMembers>,
+    pub(super) group: Mutex<GroupState>,
+    /// O `group.json` existe e ainda não abriu. Até abrir, nada é gravado por
+    /// cima dele.
+    pub(super) group_unread: AtomicBool,
+    /// Os canais mudaram e a gravação falhou: falta tentar de novo.
+    pub(super) group_unsaved: AtomicBool,
+    pub(super) endpoint: Endpoint,
+    pub(super) gossip: Gossip,
+    /// Por onde mandar pro grupo. `None` enquanto a conexão é refeita.
+    pub(super) sender: Mutex<Option<GossipSender>>,
+    pub(super) events: mpsc::UnboundedSender<CoreEvent>,
+    pub(super) seq: AtomicU64,
+    /// Quantos amigos estão conectados direto. Quem conta é o `receive_loop`.
+    pub(super) neighbors: AtomicUsize,
+    pub(super) report: Mutex<NetReport>,
+    /// Recomeça a busca na hora ("tentar de novo"), sem esperar.
+    pub(super) wake: Notify,
+    /// Pede pra conferir a hora do PC agora.
+    pub(super) check_clock: Notify,
+    /// Quando o nó abriu. Base do contador que só anda pra frente.
+    pub(super) started: Instant,
+    pub(super) closed: AtomicBool,
+    pub(super) router: Router,
+}
+
+impl Inner {
+    /// Número de sequência sempre crescente, mesmo depois de reiniciar o app.
+    pub(super) fn next_seq(&self) -> u64 {
+        let floor = now_ms() * 1000;
+        let mut current = self.seq.load(Ordering::Relaxed);
+        loop {
+            let next = current.max(floor) + 1;
+            match self
+                .seq
+                .compare_exchange(current, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return next,
+                Err(seen) => current = seen,
+            }
+        }
+    }
+
+    /// Carimbo de uma mudança feita aqui, pros canais.
+    pub(super) fn stamp(&self) -> Stamp {
+        Stamp::new(now_ms(), &self.id)
+    }
+
+    /// Anuncia a presença e, se pedido, o perfil. Só depois da tela de
+    /// entrada, quando já existe um nome.
+    pub(super) async fn announce(&self, with_profile: bool) {
+        let messages = {
+            let local = self.local.lock().unwrap();
+            // Depois da despedida ninguém anuncia mais nada: um anúncio
+            // atrasado poria a pessoa de volta no canal.
+            if self.is_closed() {
+                return;
+            }
+            let Some(name) = local.profile.name.clone() else {
+                return;
+            };
+            let mut messages = vec![self.presence_of(&local)];
+            if with_profile {
+                messages.push(Message::Profile(Profile {
+                    seq: self.next_seq(),
+                    name,
+                    avatar: local.profile.avatar.clone(),
+                }));
+            }
+            messages
+        };
+        for message in &messages {
+            self.broadcast(message).await;
+        }
+    }
+
+    /// O anúncio de presença do estado atual. Pede o estado já travado pra
+    /// ordem dos números de sequência ser a das mudanças.
+    fn presence_of(&self, local: &Local) -> Message {
+        Message::Presence(Presence {
+            seq: self.next_seq(),
+            channel: local.channel.clone(),
+            mic: local.mic,
+            cam: local.cam,
+            screen: local.screen,
+        })
+    }
+
+    /// Anuncia que saiu do canal e dá um tempo pra isso sair pela rede. Sem
+    /// isso, os amigos veriam a pessoa no canal até o prazo de offline.
+    pub(super) async fn say_goodbye(&self, sender: &GossipSender) {
+        let message = {
+            let mut local = self.local.lock().unwrap();
+            if local.profile.name.is_none() {
+                return;
+            }
+            local.channel = None;
+            local.cam = false;
+            local.screen = false;
+            self.presence_of(&local)
+        };
+        // O gossip não avisa quando a mensagem foi entregue, só quando entrou
+        // na fila. Fechar a conexão na hora jogaria a fila fora.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(GOODBYE_MS);
+        let _ = tokio::time::timeout_at(deadline, self.send(sender, &message)).await;
+        tokio::time::sleep_until(deadline).await;
+    }
+
+    /// Manda o nome do grupo e os canais pra quem estiver conectado.
+    pub(super) async fn announce_group(&self) {
+        let state = self.group.lock().unwrap().clone();
+        self.broadcast(&Message::Group(state)).await;
+    }
+
+    /// Salva, mostra e espalha uma mudança feita aqui nos canais.
+    pub(super) async fn group_changed(&self) {
+        self.emit_group();
+        self.emit_presence();
+        self.announce_group().await;
+        self.save_group();
+    }
+
+    /// Grava os canais. Falhar aqui não é erro de quem mudou algo: a mudança já
+    /// vale e o grupo já sabe. Fica pendente, e o [`heartbeat_loop`] e o
+    /// fechamento do app tentam de novo.
+    ///
+    /// [`heartbeat_loop`]: super::loops::heartbeat_loop
+    pub(super) fn save_group(&self) {
+        on_disk(|| {
+            let turn = self.store.turn();
+            let saved = self.read_group_again().and_then(|()| {
+                let group = self.group.lock().unwrap().clone();
+                turn.save_group(&group)
+            });
+            if let Err(err) = &saved {
+                tracing::warn!("não consegui salvar os canais, tento de novo depois: {err}");
+            }
+            self.group_unsaved.store(saved.is_err(), Ordering::Relaxed);
+        });
+    }
+
+    /// Se o `group.json` não abriu quando o app começou, tenta de novo e junta
+    /// os canais dele com os de agora.
+    fn read_group_again(&self) -> Result<()> {
+        if !self.group_unread.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let saved = self.store.load_group()?;
+        // Sem limite de horário: o que está no disco é deste PC.
+        self.group.lock().unwrap().merge(&saved, u64::MAX);
+        self.group_unread.store(false, Ordering::Relaxed);
+        tracing::info!("o group.json abriu, os canais voltaram");
+        self.emit_group();
+        self.emit_presence();
+        Ok(())
+    }
+
+    /// Anota o resultado do teste da hora. Com ela certa, o que foi mudado aqui
+    /// com o relógio adiantado volta pro presente.
+    pub(super) fn clock_checked(&self, offset_secs: i64) {
+        let state = clock::state(offset_secs);
+        if state != self.report.lock().unwrap().clock {
+            tracing::info!(estado = ?state, segundos = offset_secs, "teste do relógio");
+        }
+        self.update_report(|r| {
+            r.clock = state;
+            r.clock_offset_secs = Some(offset_secs.clamp(i32::MIN.into(), i32::MAX.into()) as i32);
+        });
+        if state == CheckState::Ok {
+            self.settle_group();
+        }
+    }
+
+    /// Sem resposta dos servidores de hora, vale a de um amigo: o número de
+    /// sequência da presença nasce do relógio dele. Dois PCs com a mesma hora
+    /// errada é bem mais raro que uma rede que barra o SNTP.
+    fn compare_clock(&self, their_seq: u64) {
+        if self.report.lock().unwrap().clock != CheckState::Pending {
+            return;
+        }
+        let ahead_ms = now_ms() as i64 - (their_seq / 1000) as i64;
+        if clock::state(ahead_ms / 1000) == CheckState::Ok {
+            self.settle_group();
+        }
+    }
+
+    fn settle_group(&self) {
+        let changed = {
+            let mut group = self.group.lock().unwrap();
+            let before = group.clone();
+            group.settle(now_ms());
+            *group != before
+        };
+        if changed {
+            tracing::info!("mudanças feitas com a hora adiantada voltaram pro presente");
+            self.emit_group();
+            self.save_group();
+        }
+    }
+
+    pub(super) async fn broadcast(&self, message: &Message) {
+        let sender = self.sender.lock().unwrap().clone();
+        if let Some(sender) = sender {
+            self.send(&sender, message).await;
+        }
+    }
+
+    async fn send(&self, sender: &GossipSender, message: &Message) {
+        match wire::seal(&self.key, message) {
+            Ok(bytes) => {
+                if let Err(err) = sender.broadcast(bytes).await {
+                    tracing::debug!("não consegui enviar ao grupo: {err}");
+                }
+            }
+            Err(err) => tracing::warn!("não consegui montar a mensagem: {err}"),
+        }
+    }
+
+    /// Trata uma mensagem que chegou do gossip. Os limites de tamanho já foram
+    /// conferidos em [`wire::open`].
+    ///
+    /// `code` é o grupo de onde ela veio. Se a pessoa trocou de grupo, o que
+    /// ainda chega do antigo é ignorado; a conferência é feita com a lista já
+    /// travada, pra troca não acontecer no meio.
+    pub(super) fn on_message(&self, bytes: &[u8], code: &str) {
+        let (from, message) = match wire::open(bytes) {
+            Ok(opened) => opened,
+            Err(err) => {
+                tracing::debug!("mensagem descartada: {err}");
+                return;
+            }
+        };
+        let from = from.to_z32();
+        if from == self.id {
+            return;
+        }
+        let left = || self.group_code.lock().unwrap().as_deref() != Some(code);
+        let now = self.steady_ms();
+        match message {
+            Message::Presence(presence) => {
+                self.compare_clock(presence.seq);
+                let changed = {
+                    let mut book = self.book.lock().unwrap();
+                    !left() && book.apply_presence(&from, presence, now)
+                };
+                if changed {
+                    self.emit_presence();
+                }
+            }
+            Message::Profile(profile) => {
+                let changed = {
+                    let mut book = self.book.lock().unwrap();
+                    !left() && book.apply_profile(&from, profile, now)
+                };
+                if changed {
+                    self.remember(&from);
+                    self.emit_presence();
+                }
+            }
+            Message::Signal(signal) => {
+                if signal.to == *self.key.public().as_bytes() {
+                    let _ = self.events.send(CoreEvent::Signal(SignalFrom {
+                        from,
+                        payload: signal.payload,
+                    }));
+                }
+            }
+            Message::Group(theirs) => {
+                let (changed, visible) = {
+                    let mut mine = self.group.lock().unwrap();
+                    if left() {
+                        return;
+                    }
+                    let before = mine.clone();
+                    let visible = mine.merge(&theirs, now_ms());
+                    (*mine != before, visible)
+                };
+                if visible {
+                    self.emit_group();
+                    self.emit_presence();
+                }
+                // O que não aparece (um canal apagado que este PC nem
+                // conhecia) também precisa sobreviver a um reinício.
+                if changed {
+                    self.save_group();
+                }
+            }
+        }
+    }
+
+    /// Guarda nome e foto de um membro, pra mostrar mesmo offline.
+    fn remember(&self, id: &str) {
+        {
+            let mut known = self.known.lock().unwrap();
+            let book = self.book.lock().unwrap();
+            let Some((name, avatar)) = book.profile_of(id) else {
+                return;
+            };
+            // Quem a lista esqueceu por falta de vaga também sai do disco.
+            known.retain(|id, _| book.contains(id));
+            let member = KnownMember {
+                name,
+                avatar,
+                last_seen_ms: now_ms(),
+            };
+            known.insert(id.to_owned(), member);
+        }
+        let saved = on_disk(|| {
+            let turn = self.store.turn();
+            let known = self.known.lock().unwrap().clone();
+            turn.save_members(&known)
+        });
+        if let Err(err) = saved {
+            tracing::warn!("não consegui salvar os membros: {err}");
+        }
+    }
+
+    /// Guarda o código do grupo. Trocando de grupo, esquece o antigo: ou tudo
+    /// muda, ou nada muda. Devolve se trocou.
+    ///
+    /// O código vai por último pro disco. Se o app morrer no meio, ele abre no
+    /// grupo antigo sem a lista de canais, que os amigos devolvem; nunca com os
+    /// canais de um grupo no outro.
+    pub(super) fn set_group_code(&self, code: String) -> Result<bool> {
+        let turn = self.store.turn();
+        let mut profile = self.local.lock().unwrap().profile.clone();
+        let switched = profile.group_code.replace(code.clone()).is_some();
+        if switched {
+            self.read_group_again()?;
+            let group = self.group.lock().unwrap().clone();
+            let known = self.known.lock().unwrap().clone();
+            let saved = turn
+                .save_group(&GroupState::default())
+                .and_then(|()| turn.save_members(&KnownMembers::new()))
+                .and_then(|()| turn.save_profile(&profile));
+            if let Err(err) = saved {
+                let undone = [turn.save_group(&group), turn.save_members(&known)];
+                for err in undone.into_iter().filter_map(Result::err) {
+                    tracing::warn!("não consegui desfazer a troca de grupo: {err}");
+                }
+                return Err(err);
+            }
+        } else {
+            turn.save_profile(&profile)?;
+        }
+
+        // O código muda antes: daí em diante o que ainda chega do grupo antigo
+        // é ignorado.
+        *self.group_code.lock().unwrap() = Some(code);
+        let mut local = self.local.lock().unwrap();
+        local.profile = profile;
+        if switched {
+            local.channel = None;
+            local.cam = false;
+            local.screen = false;
+            drop(local);
+            *self.group.lock().unwrap() = GroupState::default();
+            *self.book.lock().unwrap() = PresenceBook::default();
+            self.known.lock().unwrap().clear();
+        }
+        Ok(switched)
+    }
+
+    /// Recomeça a busca do grupo do zero, se ninguém estiver conectado. Com
+    /// alguém conectado não mexe: derrubaria quem já está conversando.
+    pub(super) fn search_again(&self, reason: &str) {
+        if self.neighbors.load(Ordering::Relaxed) > 0 {
+            return;
+        }
+        tracing::info!(motivo = reason, "recomeçando a busca do grupo");
+        self.wake.notify_one();
+    }
+
+    /// Milissegundos desde que o nó abriu: não muda se a hora do PC mudar.
+    pub(super) fn steady_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// Ids de quem já apareceu antes, pra tentar falar direto.
+    pub(super) fn known_peers(&self) -> Vec<PublicKey> {
+        self.known
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|id| **id != self.id)
+            .filter_map(|id| PublicKey::from_z32(id).ok())
+            .collect()
+    }
+
+    fn me(&self) -> MemberView {
+        let local = self.local.lock().unwrap();
+        MemberView {
+            id: self.id.clone(),
+            name: local.profile.name.clone().unwrap_or_else(|| "Você".into()),
+            avatar: local.profile.avatar.clone(),
+            online: true,
+            is_me: true,
+            channel: local.channel.clone(),
+            mic: local.mic,
+            cam: local.cam,
+            screen: local.screen,
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Vec<MemberView> {
+        let me = self.me();
+        self.book.lock().unwrap().snapshot(me)
+    }
+
+    pub(super) fn group_view(&self) -> GroupView {
+        let group = self.group.lock().unwrap();
+        GroupView {
+            name: group.name.value.clone(),
+            channels: group.views(),
+        }
+    }
+
+    pub(super) fn emit_presence(&self) {
+        let _ = self.events.send(CoreEvent::Presence(self.snapshot()));
+    }
+
+    pub(super) fn emit_group(&self) {
+        let _ = self.events.send(CoreEvent::Group(self.group_view()));
+    }
+
+    /// Muda o diagnóstico e avisa o front. O estado também sai sozinho no
+    /// evento `Net`, que a barra de canais usa.
+    pub(super) fn update_report(&self, change: impl FnOnce(&mut NetReport)) {
+        let (report, status_changed) = {
+            let mut report = self.report.lock().unwrap();
+            let before = report.status;
+            change(&mut report);
+            report.neighbors = self.neighbors.load(Ordering::Relaxed) as u32;
+            (report.clone(), before != report.status)
+        };
+        if status_changed {
+            tracing::info!(
+                estado = ?report.status,
+                vizinhos = report.neighbors,
+                tentativas = report.reconnects,
+                "conexão com o grupo mudou"
+            );
+            let _ = self.events.send(CoreEvent::Net(report.status));
+        }
+        let _ = self.events.send(CoreEvent::Report(report));
+    }
+
+    pub(super) fn set_status(&self, status: NetStatus) {
+        self.update_report(|r| {
+            r.status = status;
+            if status != NetStatus::Offline {
+                r.retry_in_secs = None;
+            }
+        });
+    }
+
+    /// Guarda quantos vizinhos há e acerta o estado da conexão com isso.
+    pub(super) fn set_neighbors(&self, neighbors: &Neighbors) {
+        let count = neighbors.len();
+        self.neighbors.store(count, Ordering::Relaxed);
+        self.set_status(if count > 0 {
+            NetStatus::Connected
+        } else {
+            NetStatus::Searching
+        });
+    }
+
+    /// Conta tudo pra quem acabou de chegar, que ainda não sabe nosso nome
+    /// nem os canais.
+    pub(super) async fn greet(&self) {
+        self.announce(true).await;
+        self.announce_group().await;
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
+    }
+}
+
+/// Faz um trabalho de disco, que pode demorar com um antivírus no caminho, sem
+/// parar o resto do app.
+pub(super) fn on_disk<T>(work: impl FnOnce() -> T) -> T {
+    tokio::task::block_in_place(work)
+}
+
+pub(super) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}

@@ -5,11 +5,12 @@
    * chamada toca aqui, fora das telas, pra não cortar quando você troca de
    * canal na barra.
    */
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import { onSignal } from "./lib/api";
   import Ajustes from "./lib/components/Ajustes.svelte";
   import Brand from "./lib/components/Brand.svelte";
+  import JamboVoo from "./lib/components/JamboVoo.svelte";
   import Loader from "./lib/components/Loader.svelte";
   import Notices from "./lib/components/Notices.svelte";
   import RemoteAudio from "./lib/components/RemoteAudio.svelte";
@@ -45,7 +46,8 @@
   // Toda vez que a lista de membros ou os canais mudam, abre ou fecha conexões.
   $effect(() => {
     void group.channels;
-    call.reconcile(group.members);
+    const members = group.announced;
+    untrack(() => call.reconcile(members));
   });
 </script>
 
@@ -80,11 +82,23 @@
   />
 {/each}
 
+{#each Object.entries(call.remoteScreenSound) as [id, stream] (id)}
+  <!-- "Parar de ver" cala já, sem esperar o outro lado parar de mandar. -->
+  <RemoteAudio
+    {stream}
+    muted={call.deafened || !call.watching(id, "screen")}
+    volume={settings.liveVolumeOf(id)}
+    sinkId={settings.speakerId}
+  />
+{/each}
+
+{#if settings.jambos && call.channel}<JamboVoo />{/if}
+
 {#if settings.open}<Ajustes onclose={() => (settings.open = false)} />{/if}
 
 {#if volumeMenu.open}
   {@const m = volumeMenu.open}
-  <VolumeMenu id={m.id} name={m.name} x={m.x} y={m.y} onclose={() => volumeMenu.close()} />
+  <VolumeMenu id={m.id} name={m.name} kind={m.kind} x={m.x} y={m.y} onclose={() => volumeMenu.close()} />
 {/if}
 
 <style>

@@ -8,10 +8,11 @@ mod commands;
 mod logs;
 mod mixer;
 mod mouse;
+mod sound;
 mod state;
 mod tray;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use jambo_core::{CoreEvent, Node, NodeConfig};
 use tauri::{Emitter, Manager, RunEvent};
@@ -56,6 +57,7 @@ pub fn run() {
             );
             tray::install(app.handle())?;
             mixer::spawn();
+            app.resources_table().add(Goodbye(app.handle().clone()));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 start_node(handle, data_dir).await;
@@ -80,6 +82,7 @@ pub fn run() {
             commands::channel_leave,
             commands::media_state_set,
             commands::signal_send,
+            commands::sound_play,
             commands::log_write,
             commands::logs_open,
             commands::windows_settings_open,
@@ -92,11 +95,33 @@ pub fn run() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             tracing::info!("Jambo Talk fechando");
-            if let Some(node) = handle.state::<AppState>().node() {
-                tauri::async_runtime::block_on(node.shutdown());
-            }
+            say_goodbye(handle);
         }
     });
+}
+
+/// Avisa o grupo e fecha a rede. Depois da primeira vez não faz mais nada.
+fn say_goodbye(handle: &tauri::AppHandle) {
+    if let Some(node) = handle.state::<AppState>().node() {
+        tauri::async_runtime::block_on(node.shutdown());
+    }
+}
+
+/// A despedida de quem fecha sem passar pelo `RunEvent::Exit`.
+///
+/// No Windows, instalar uma atualização abre o instalador e encerra o
+/// processo na hora. A única chance antes disso é a limpeza do Tauri
+/// (`cleanup_before_exit`), que solta tudo o que está na tabela de recursos.
+struct Goodbye(tauri::AppHandle);
+
+impl tauri::Resource for Goodbye {}
+
+impl Drop for Goodbye {
+    fn drop(&mut self) {
+        let handle = self.0.clone();
+        // A limpeza roda dentro do tokio, que não deixa esperar ali mesmo.
+        let _ = std::thread::spawn(move || say_goodbye(&handle)).join();
+    }
 }
 
 /// Pasta de dados do app. `JAMBO_DATA_DIR` troca a pasta, pra rodar dois
@@ -108,14 +133,27 @@ pub(crate) fn data_dir(handle: &tauri::AppHandle) -> tauri::Result<PathBuf> {
     }
 }
 
+/// Quantas vezes tentar ligar o nó, e a pausa entre elas. A tela espera por até
+/// 15 segundos (`AppState::ready`), então tudo precisa caber nisso.
+const START_TRIES: u32 = 3;
+const START_PAUSE: Duration = Duration::from_secs(3);
+
 /// Liga o nó e fica repassando os eventos dele pro front.
 async fn start_node(handle: tauri::AppHandle, data_dir: PathBuf) {
-    let (node, mut events) = match Node::start(NodeConfig::new(data_dir)).await {
-        Ok(started) => started,
-        Err(err) => {
-            tracing::error!("não consegui ligar a rede: {err}");
-            handle.state::<AppState>().fail(err.to_string());
-            return;
+    let mut tries = 1;
+    let (node, mut events) = loop {
+        match Node::start(NodeConfig::new(&data_dir)).await {
+            Ok(started) => break started,
+            Err(err) if tries < START_TRIES => {
+                tracing::warn!("não consegui ligar, tentando de novo: {err}");
+                tries += 1;
+                tokio::time::sleep(START_PAUSE).await;
+            }
+            Err(err) => {
+                tracing::error!("não consegui ligar: {err}");
+                handle.state::<AppState>().fail(err.to_string());
+                return;
+            }
         }
     };
     handle.state::<AppState>().set_node(node);

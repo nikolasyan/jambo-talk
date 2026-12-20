@@ -111,6 +111,23 @@ export function getMicrophone(
   });
 }
 
+/**
+ * Espera um aparelho abrir, mas não pra sempre: um driver travado, ou a
+ * pergunta de permissão esquecida na tela, deixa o `getUserMedia` sem resposta.
+ * O pedido continua correndo: quem chama cuida do que chegar atrasado.
+ */
+export async function within<T>(opening: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, fail) => {
+    timer = setTimeout(() => fail(new DOMException("sem resposta", "TimeoutError")), ms);
+  });
+  try {
+    return await Promise.race([opening, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Pede a câmera escolhida (ou a padrão) na qualidade pedida. */
 export function getCamera(deviceId: string | null, preset: VideoPreset): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia({
@@ -151,21 +168,59 @@ export async function applyPreset(
   if (kind === "screen") track.contentHint = screenHint(preset);
 }
 
+/** Opções do `getDisplayMedia` que o TypeScript ainda não conhece. */
+type ScreenOptions = DisplayMediaStreamOptions & {
+  audio: MediaTrackConstraints & { restrictOwnAudio: boolean };
+  systemAudio: "include" | "exclude";
+  windowAudio: "window" | "system" | "exclude";
+};
+
+/** O WebView2 deste PC sabe tirar o som do próprio app da captura? */
+function canLeaveOwnSoundOut(): boolean {
+  const known = navigator.mediaDevices.getSupportedConstraints() as Record<string, boolean>;
+  return known.restrictOwnAudio === true;
+}
+
 /**
  * Abre o seletor do Windows pra escolher a tela inteira ou uma janela, já na
  * qualidade escolhida e com a dica de conteúdo certa (`screenHint`).
+ *
+ * O som vai junto se a pessoa marcar a opção no seletor: de uma janela, só o
+ * som daquele programa; da tela inteira, o som do PC menos o do Jambo Talk.
+ * Sem essa última parte a galera ouviria a própria voz de volta, então, se
+ * ela não funcionar, a tela vai sem som (ADR 0012).
  */
 export async function getScreen(preset: VideoPreset): Promise<MediaStream> {
-  const stream = await navigator.mediaDevices.getDisplayMedia({
+  const options: ScreenOptions = {
     video: {
       width: { max: preset.width },
       height: { max: preset.height },
       frameRate: { ideal: preset.frameRate, max: preset.frameRate },
     },
-    audio: false,
-  });
-  const track = stream.getVideoTracks()[0];
-  if (track) track.contentHint = screenHint(preset);
+    audio: {
+      restrictOwnAudio: true,
+      // É música e jogo, não voz: nada de tratar o som.
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
+    systemAudio: canLeaveOwnSoundOut() ? "include" : "exclude",
+    windowAudio: "window",
+  };
+  const stream = await navigator.mediaDevices.getDisplayMedia(options);
+  const video = stream.getVideoTracks()[0];
+  if (video) video.contentHint = screenHint(preset);
+  const wholeScreen = video?.getSettings().displaySurface === "monitor";
+  for (const sound of stream.getAudioTracks()) {
+    const settings = sound.getSettings() as MediaTrackSettings & { restrictOwnAudio?: boolean };
+    if (wholeScreen && settings.restrictOwnAudio !== true) {
+      console.warn("[tela] o som do app não saiu da captura: compartilhando sem som");
+      sound.stop();
+      stream.removeTrack(sound);
+      continue;
+    }
+    sound.contentHint = "music";
+  }
   return stream;
 }
 

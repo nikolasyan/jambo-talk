@@ -5,87 +5,31 @@
    * Fechado, só volta se o problema sumir e aparecer de novo.
    */
   import { commands } from "../api";
-  import { clockOffsetText, CLOCK_FIX } from "../netText";
+  import { netNotice, type Notice } from "../netText";
   import { group } from "../stores/group.svelte";
   import { ui } from "../stores/ui.svelte";
   import Icon from "./Icon.svelte";
 
-  type Action = { label: string; run: () => unknown };
-  type Notice = { id: string; title: string; text: string; actions: Action[]; calm?: boolean };
+  type ActionId = Notice["actions"][number];
 
-  const retry: Action = { label: "Tentar de novo", run: () => group.recheck() };
-  const details: Action = { label: "Ver detalhes", run: () => ui.showDiagnostics() };
+  const ACTIONS: Record<ActionId, { label: string; run: () => unknown }> = {
+    clock: { label: "Abrir Data e hora", run: () => commands.windowsSettingsOpen("relogio") },
+    retry: { label: "Tentar de novo", run: () => group.recheck() },
+    details: { label: "Ver detalhes", run: () => ui.showDiagnostics() },
+  };
 
-  const active = $derived.by((): Notice | null => {
-    const r = group.report;
-    if (!r) return null;
-    const alone = r.neighbors === 0;
-
-    if (!group.internet && alone) {
-      return {
-        id: "internet",
-        title: "Este PC está sem internet",
-        text: "Confira o Wi-Fi ou o cabo. Quando a internet voltar, o app reconecta sozinho.",
-        actions: [retry],
-      };
-    }
-    if (r.clock === "failed") {
-      return {
-        id: "relogio",
-        title: `O relógio deste PC está ${clockOffsetText(r.clockOffsetSecs ?? 0)}`,
-        text: `Com a hora errada, o app não consegue achar a galera. ${CLOCK_FIX}`,
-        actions: [
-          { label: "Abrir Data e hora", run: () => commands.windowsSettingsOpen("relogio") },
-          retry,
-        ],
-      };
-    }
-    if (alone && r.relay === "failed" && r.dht === "failed") {
-      return {
-        id: "bloqueio",
-        title: "Nada de fora respondeu",
-        text: "Pode ser a internet, um antivírus ou um firewall bloqueando o Jambo Talk.",
-        actions: [retry, details],
-      };
-    }
-    if (group.net === "offline") {
-      return {
-        id: "caiu",
-        title: "A conexão com o grupo caiu",
-        text: r.retryInSecs ? `Tentando de novo em ${r.retryInSecs}s.` : "Tentando de novo…",
-        actions: [retry, details],
-      };
-    }
-    if (alone && r.dht === "failed") {
-      return {
-        id: "dht",
-        title: "Esta rede está barrando a busca do grupo",
-        text: "Libere o Jambo Talk no Firewall do Windows, em redes privadas e públicas. Se continuar, tente outra rede.",
-        actions: [retry, details],
-      };
-    }
-    if (group.searchingLong) {
-      return {
-        id: "ninguem",
-        title: "Ainda não achei ninguém",
-        text: "Pode ser que ninguém esteja com o app aberto. Se tem gente online, confira se o código do grupo é igual ao deles.",
-        actions: [retry, details],
-        calm: true,
-      };
-    }
-    return null;
-  });
+  const active = $derived(netNotice(group));
 
   let dismissed = $state<string | null>(null);
   $effect(() => {
     if (active?.id !== dismissed) dismissed = null;
   });
 
-  async function run(action: Action) {
+  async function run(id: ActionId) {
     try {
-      await action.run();
+      await ACTIONS[id].run();
     } catch (e) {
-      console.warn("[aviso]", action.label, e);
+      console.warn("[aviso]", id, e);
     }
   }
 </script>
@@ -97,8 +41,8 @@
       <strong>{active.title}</strong>
       <p>{active.text}</p>
       <div class="actions">
-        {#each active.actions as action, i (action.label)}
-          <button class:main={i === 0} onclick={() => run(action)}>{action.label}</button>
+        {#each active.actions as id, i (id)}
+          <button class:main={i === 0} onclick={() => run(id)}>{ACTIONS[id].label}</button>
         {/each}
       </div>
     </div>

@@ -5,7 +5,7 @@
    */
   import { untrack } from "svelte";
 
-  import Icon from "./Icon.svelte";
+  import Dialog from "./Dialog.svelte";
 
   type Props = {
     title: string;
@@ -61,15 +61,8 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && onclose()} />
-
-<div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-label={title} tabindex="-1">
+<Dialog {title} width={420} compact {onclose}>
   <form onsubmit={submit}>
-    <header>
-      <h2>{title}</h2>
-      <button type="button" class="close" aria-label="Fechar" onclick={onclose}><Icon name="x" /></button>
-    </header>
     <label>
       <span>{label}</span>
       <input bind:this={input} bind:value={name} maxlength="32" />
@@ -93,47 +86,14 @@
       <button type="submit" class="primary" disabled={!name.trim() || busy}>{confirm}</button>
     </footer>
   </form>
-  </div>
-</div>
+</Dialog>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(6, 3, 5, 0.7);
-  }
-  .dialog {
-    width: min(420px, calc(100% - 32px));
-  }
   form {
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding: 24px;
-    border-radius: 14px;
-    background: var(--side);
-    border: 1px solid var(--line);
-  }
-  header {
-    display: flex;
-    align-items: center;
-  }
-  h2 {
-    flex: 1;
-    margin: 0;
-    font: 700 20px/1.2 var(--font-title);
-  }
-  .close {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    display: flex;
-    padding: 6px;
-    border-radius: 8px;
+    padding: 14px 24px 24px;
   }
   label {
     display: flex;

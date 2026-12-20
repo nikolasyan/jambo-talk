@@ -1,20 +1,24 @@
 <script lang="ts">
-  /** A fruta do Jambo com o nome e "TALK" embaixo ou do lado. */
-  let { size = 24, stacked = false }: { size?: number; stacked?: boolean } = $props();
+  import Jambo from "./Jambo.svelte";
+
+  /**
+   * A fruta do Jambo com o nome e "TALK" embaixo ou do lado. Com `onfruit`, a
+   * fruta vira um botão.
+   */
+  type Props = { size?: number; stacked?: boolean; onfruit?: () => void; fruitLabel?: string; pressed?: boolean };
+  let { size = 24, stacked = false, onfruit, fruitLabel, pressed }: Props = $props();
 </script>
 
+{#snippet fruit()}
+  <Jambo {size} />
+{/snippet}
+
 <div class="brand" class:stacked>
-  <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
-    <path
-      d="M16 9.6c4.9 0 8.2 3.7 8.2 8.9 0 5.4-3.6 9.5-8.2 9.5s-8.2-4.1-8.2-9.5c0-5.2 3.3-8.9 8.2-8.9Z"
-      fill="#FF5C7C"
-    />
-    <path d="M16 9.6V5.2" stroke="#FF5C7C" stroke-width="2.2" stroke-linecap="round" />
-    <path
-      d="M16.8 5.4c1.5-2.1 4.2-2.6 5.8-2.1.1 2.1-1.6 4.3-3.8 4.7-1.4.3-2.3-.3-2.4-1.1-.1-.6.1-1.1.4-1.5Z"
-      fill="#4FD98E"
-    />
-  </svg>
+  {#if onfruit}
+    <button class="fruit" aria-label={fruitLabel} aria-pressed={pressed} onclick={onfruit}>{@render fruit()}</button>
+  {:else}
+    {@render fruit()}
+  {/if}
   <div class="words">
     <span class="name" style:font-size="{Math.round(size * 0.66)}px">Jambo</span>
     <span class="talk">TALK</span>
@@ -26,6 +30,35 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  /* Parece só o logo; balança ao passar o mouse, pra dar a dica. */
+  .fruit {
+    display: flex;
+    margin: -6px;
+    padding: 6px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+  }
+  .fruit:hover :global(svg) {
+    animation: wiggle 0.5s ease-in-out;
+  }
+  .fruit:active :global(svg) {
+    scale: 0.85;
+  }
+  .fruit :global(svg) {
+    transform-origin: 50% 15%;
+  }
+  @keyframes wiggle {
+    25% {
+      transform: rotate(-16deg);
+    }
+    60% {
+      transform: rotate(13deg);
+    }
+    85% {
+      transform: rotate(-6deg);
+    }
   }
   .words {
     display: flex;

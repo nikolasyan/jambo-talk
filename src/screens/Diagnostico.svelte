@@ -10,14 +10,15 @@
   import Brand from "../lib/components/Brand.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import Noise from "../lib/components/Noise.svelte";
-  import { clockOffsetText, CLOCK_FIX } from "../lib/netText";
+  import { netSteps, type Step as NetStep } from "../lib/netText";
   import { checkMicrophone, checkStun, type FrontCheck } from "../lib/rtc/checks";
   import { group } from "../lib/stores/group.svelte";
   import { ui } from "../lib/stores/ui.svelte";
 
-  type State = "pending" | "ok" | "failed" | "waiting";
   type Action = { label: string; run: () => Promise<void> };
-  type Step = { title: string; state: State; detail: string; tip?: string; action?: Action };
+  type Step = NetStep & { action?: Action };
+
+  const CLOCK: Action = { label: "Abrir Data e hora", run: () => commands.windowsSettingsOpen("relogio") };
 
   let stun = $state<FrontCheck | null>(null);
   let mic = $state<FrontCheck | null>(null);
@@ -38,104 +39,7 @@
   });
 
   const steps = $derived.by((): Step[] => {
-    const r = group.report;
-    const relay = r?.relay ?? "pending";
-    const dht = r?.dht ?? "pending";
-
-    const internet: Step = !group.internet
-      ? {
-          title: "Internet",
-          state: "failed",
-          detail: "O Windows diz que este PC está sem internet.",
-          tip: "Confira o Wi-Fi ou o cabo e teste de novo.",
-        }
-      : relay === "ok" || dht === "ok"
-        ? { title: "Internet", state: "ok", detail: "Este PC chega na internet." }
-        : relay === "failed" && dht === "failed"
-          ? {
-              title: "Internet",
-              state: "failed",
-              detail: "Nenhum serviço de fora respondeu.",
-              tip: "Pode ser a internet, um antivírus ou um proxy bloqueando o app.",
-            }
-          : { title: "Internet", state: "pending", detail: "Testando…" };
-
-    const offset = r?.clockOffsetSecs ?? null;
-    const clockStep: Step =
-      offset === null
-        ? {
-            title: "Relógio do Windows",
-            state: "waiting",
-            detail: "Conferindo a hora. Se ela estiver errada, o app não acha a galera.",
-          }
-        : r?.clock === "failed"
-          ? {
-              title: "Relógio do Windows",
-              state: "failed",
-              detail: `Está ${clockOffsetText(offset)}. Com a hora errada, o app não acha a galera.`,
-              tip: CLOCK_FIX,
-              action: {
-                label: "Abrir Data e hora",
-                run: () => commands.windowsSettingsOpen("relogio"),
-              },
-            }
-          : { title: "Relógio do Windows", state: "ok", detail: "A hora está certa." };
-
-    const relayStep: Step =
-      relay === "ok"
-        ? {
-            title: "Servidor de reserva",
-            state: "ok",
-            detail: "Conectado. Se a conexão direta não rolar, a conversa passa por ele.",
-          }
-        : relay === "failed"
-          ? {
-              title: "Servidor de reserva",
-              state: "failed",
-              detail: "O servidor de reserva do iroh não respondeu.",
-              tip: "Algum firewall ou antivírus pode estar barrando o Jambo Talk. Libere o app e teste de novo.",
-            }
-          : { title: "Servidor de reserva", state: "pending", detail: "Testando…" };
-
-    const dhtStep: Step =
-      dht === "ok"
-        ? {
-            title: "Lista telefônica (DHT)",
-            state: "ok",
-            detail: `A DHT respondeu: ${r?.dhtNodes ?? 0} nós encontrados.`,
-          }
-        : dht === "failed"
-          ? {
-              title: "Lista telefônica (DHT)",
-              state: "failed",
-              detail: "A DHT do BitTorrent não respondeu nesta rede, então o app não acha o grupo por ela.",
-              tip: "Libere o Jambo Talk no Firewall do Windows pra redes privadas e públicas. Se continuar, o roteador ou o provedor deve estar barrando o tráfego UDP: teste em outra rede, tipo o 4G do celular.",
-            }
-          : { title: "Lista telefônica (DHT)", state: "pending", detail: "Procurando nós da DHT…" };
-
-    const neighbors = r?.neighbors ?? 0;
-    const groupStep: Step =
-      neighbors > 0
-        ? {
-            title: "Grupo",
-            state: "ok",
-            detail: `Conectado a ${neighbors === 1 ? "1 amigo" : `${neighbors} amigos`}.`,
-          }
-        : group.net === "offline"
-          ? {
-              title: "Grupo",
-              state: "failed",
-              detail: r?.retryInSecs
-                ? `A conexão com o grupo caiu. Tentando de novo em ${r.retryInSecs}s.`
-                : "A conexão com o grupo caiu. Tentando de novo…",
-              tip: r?.lastError ?? undefined,
-            }
-          : {
-              title: "Grupo",
-              state: "waiting",
-              detail:
-                "Procurando a galera. Se ninguém mais estiver com o app aberto, é normal ficar aqui: não é erro.",
-            };
+    const net = netSteps(group).map((s): Step => (s.clock ? { ...s, action: CLOCK } : s));
 
     const stunStep: Step = !stun
       ? { title: "Voz (STUN)", state: "pending", detail: "Testando…" }
@@ -164,7 +68,7 @@
               : undefined,
           };
 
-    return [internet, clockStep, relayStep, dhtStep, groupStep, stunStep, micStep];
+    return [...net, stunStep, micStep];
   });
 
   const failed = $derived(steps.filter((s) => s.state === "failed").length);

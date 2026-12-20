@@ -6,17 +6,23 @@
 //! - `members.json`: membros já vistos, pra mostrar quem está offline.
 //! - `group.json`: nome do grupo e canais, como a galera deixou.
 //!
-//! Cada gravação escreve num arquivo temporário e depois renomeia, pra não
-//! deixar um JSON pela metade se o PC desligar no meio.
+//! Arquivo ilegível não é jogado fora: fica guardado com outro nome ao lado e
+//! o app segue com o padrão. Os cuidados de leitura e gravação estão em
+//! `files`.
+//!
+//! Pra gravar, é preciso pegar a vez ([`Store::turn`]). Quem grava tira o
+//! retrato do estado depois de pegar a vez: assim o último a chegar no disco é
+//! sempre o mais novo, sem segurar o estado do app enquanto o disco demora.
 
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
 };
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::{channels::GroupState, error::Result};
+use crate::{channels::GroupState, error::Result, files};
 
 /// O próprio perfil salvo.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -39,65 +45,90 @@ pub struct KnownMember {
 /// Membros conhecidos, pelo id.
 pub type KnownMembers = BTreeMap<String, KnownMember>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Store {
     dir: PathBuf,
+    writing: Mutex<()>,
+}
+
+/// A vez de gravar. Só uma pessoa por vez.
+pub struct Turn<'a> {
+    store: &'a Store,
+    _mine: MutexGuard<'a, ()>,
 }
 
 impl Store {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            writing: Mutex::default(),
+        }
     }
 
-    pub fn load_profile(&self) -> SavedProfile {
-        self.read("profile.json").unwrap_or_default()
+    /// Espera a vez de gravar. Nunca chame com o estado do app travado: quem
+    /// está gravando pode precisar dele.
+    pub fn turn(&self) -> Turn<'_> {
+        Turn {
+            store: self,
+            _mine: self.writing.lock().unwrap(),
+        }
     }
 
+    pub fn load_profile(&self) -> Result<SavedProfile> {
+        self.read("profile.json")
+    }
+
+    /// Nunca dá erro: são só nomes e fotos de quem está offline, e voltam
+    /// quando cada um aparece.
+    pub fn load_members(&self) -> KnownMembers {
+        self.read("members.json").unwrap_or_else(|err| {
+            tracing::warn!("seguindo sem os membros conhecidos: {err}");
+            KnownMembers::new()
+        })
+    }
+
+    /// Sai já limpo: versões antigas salvavam nomes sem conferir.
+    pub fn load_group(&self) -> Result<GroupState> {
+        Ok(self.read::<GroupState>("group.json")?.clean())
+    }
+
+    /// Lê um arquivo, ou o padrão se ele não existe ou está estragado.
+    fn read<T: DeserializeOwned + Default>(&self, file: &str) -> Result<T> {
+        let path = self.dir.join(file);
+        let Some(bytes) = files::read(&path)? else {
+            return Ok(T::default());
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                let backup = files::set_aside(&path)?;
+                tracing::error!(
+                    guardado = %backup.display(),
+                    "{file} ilegível, seguindo com o padrão: {err}"
+                );
+                Ok(T::default())
+            }
+        }
+    }
+}
+
+impl Turn<'_> {
     pub fn save_profile(&self, profile: &SavedProfile) -> Result<()> {
         self.write("profile.json", profile)
-    }
-
-    pub fn load_members(&self) -> KnownMembers {
-        self.read("members.json").unwrap_or_default()
     }
 
     pub fn save_members(&self, members: &KnownMembers) -> Result<()> {
         self.write("members.json", members)
     }
 
-    pub fn load_group(&self) -> GroupState {
-        self.read("group.json").unwrap_or_default()
-    }
-
     pub fn save_group(&self, group: &GroupState) -> Result<()> {
         self.write("group.json", group)
     }
 
-    fn read<T: DeserializeOwned>(&self, file: &str) -> Option<T> {
-        let text = std::fs::read_to_string(self.dir.join(file)).ok()?;
-        match serde_json::from_str(&text) {
-            Ok(value) => Some(value),
-            Err(err) => {
-                tracing::warn!("{file} ilegível, ignorando: {err}");
-                None
-            }
-        }
-    }
-
     fn write<T: Serialize>(&self, file: &str, value: &T) -> Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        let path = self.dir.join(file);
-        let tmp = tmp_path(&path);
-        std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
-        std::fs::rename(tmp, path)?;
-        Ok(())
+        let bytes = serde_json::to_vec_pretty(value)?;
+        files::write(&self.store.dir.join(file), &bytes)
     }
-}
-
-fn tmp_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
-    path.with_file_name(name)
 }
 
 #[cfg(test)]
@@ -108,14 +139,14 @@ mod tests {
     fn perfil_e_membros_sobrevivem_a_um_reinicio() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
-        assert_eq!(store.load_profile(), SavedProfile::default());
+        assert_eq!(store.load_profile().unwrap(), SavedProfile::default());
 
         let profile = SavedProfile {
             name: Some("Níkolas".into()),
             avatar: None,
             group_code: Some("codigo-de-teste-123".into()),
         };
-        store.save_profile(&profile).unwrap();
+        store.turn().save_profile(&profile).unwrap();
 
         let mut members = KnownMembers::new();
         members.insert(
@@ -126,10 +157,65 @@ mod tests {
                 last_seen_ms: 1,
             },
         );
-        store.save_members(&members).unwrap();
+        store.turn().save_members(&members).unwrap();
 
         let again = Store::new(dir.path());
-        assert_eq!(again.load_profile(), profile);
+        assert_eq!(again.load_profile().unwrap(), profile);
         assert_eq!(again.load_members(), members);
+    }
+
+    #[test]
+    fn gravacoes_ao_mesmo_tempo_nao_se_atrapalham() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let store = &store;
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        let profile = SavedProfile {
+                            name: Some(format!("Pessoa {n}").repeat(200)),
+                            ..SavedProfile::default()
+                        };
+                        store.turn().save_profile(&profile).unwrap();
+                    }
+                });
+            }
+        });
+        assert!(store.load_profile().unwrap().name.is_some());
+        assert!(files::backups(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn json_ilegivel_fica_guardado() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        // Pela metade, e com bytes que nem texto são.
+        let bad: [&[u8]; 2] = [br#"{"name":"Bia","group_code":"codi"#, &[0xff, 0xfe, 0]];
+        for (n, content) in bad.iter().enumerate() {
+            std::fs::write(dir.path().join("profile.json"), content).unwrap();
+            assert_eq!(store.load_profile().unwrap(), SavedProfile::default());
+            let backups = files::backups(dir.path());
+            assert_eq!(backups.len(), n + 1);
+            assert!(backups
+                .iter()
+                .any(|b| std::fs::read(b).unwrap() == *content));
+        }
+        // Gravar por cima do padrão não mexe nas cópias.
+        store.turn().save_profile(&SavedProfile::default()).unwrap();
+        assert_eq!(files::backups(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn so_o_que_faz_falta_da_erro_quando_nao_abre() {
+        let dir = tempfile::tempdir().unwrap();
+        // Uma pasta no lugar do arquivo: existe, mas a leitura falha sempre.
+        for file in ["profile.json", "group.json", "members.json"] {
+            std::fs::create_dir(dir.path().join(file)).unwrap();
+        }
+        let store = Store::new(dir.path());
+        assert!(store.load_profile().is_err());
+        assert!(store.load_group().is_err());
+        assert!(store.load_members().is_empty());
     }
 }

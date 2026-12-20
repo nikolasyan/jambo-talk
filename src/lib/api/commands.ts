@@ -59,6 +59,11 @@ export const commands = {
   mediaStateSet: (mic: boolean, cam: boolean, screen: boolean) =>
     invoke<void>("media_state_set", { mic, cam, screen }),
 
+  /** Toca um aviso ou o teste na saída de som com esse nome (`null` é a padrão).
+   * Termina quando o som acaba e devolve se ele saiu mesmo. */
+  soundPlay: (which: "entrou" | "saiu" | "teste", speaker: string | null) =>
+    invoke<boolean>("sound_play", { which, speaker }),
+
   /** Abre a pasta dos logs no Explorador de Arquivos. */
   logsOpen: () => invoke<void>("logs_open"),
 

@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
 // Configuração recomendada pelo Tauri: porta fixa e sem limpar o terminal,
@@ -18,5 +18,8 @@ export default defineConfig({
     target: "chrome120",
     outDir: "dist",
     emptyOutDir: true,
+  },
+  test: {
+    include: ["src/**/*.test.ts"],
   },
 });

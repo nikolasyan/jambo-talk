@@ -3,27 +3,34 @@
 //! Cada instalação gera, na primeira vez, uma chave secreta do iroh e guarda
 //! em `identity.key`. A parte pública dessa chave é o id do membro: é com ela
 //! que os outros reconhecem quem mandou cada mensagem.
+//!
+//! Trocar de chave é virar outra pessoa pro grupo. Por isso só nasce uma nova
+//! quando o arquivo não existe ou está estragado, e o estragado fica guardado.
+//! Se ele existe e não abre, é erro: tentar depois resolve, criar outra não.
 
 use std::path::Path;
 
 use iroh::SecretKey;
 
-use crate::error::Result;
+use crate::{error::Result, files};
 
 const FILE: &str = "identity.key";
 
 /// Lê a chave salva ou cria uma nova.
 pub fn load_or_create(data_dir: &Path) -> Result<SecretKey> {
     let path = data_dir.join(FILE);
-    if let Ok(bytes) = std::fs::read(&path) {
+    if let Some(bytes) = files::read(&path)? {
         if let Ok(bytes) = <[u8; 32]>::try_from(bytes.as_slice()) {
             return Ok(SecretKey::from_bytes(&bytes));
         }
-        tracing::warn!("identity.key inválido, gerando uma chave nova");
+        let backup = files::set_aside(&path)?;
+        tracing::error!(
+            guardado = %backup.display(),
+            "identity.key estragado, gerando uma chave nova"
+        );
     }
-    std::fs::create_dir_all(data_dir)?;
     let key = SecretKey::generate();
-    std::fs::write(&path, key.to_bytes())?;
+    files::write(&path, &key.to_bytes())?;
     Ok(key)
 }
 
@@ -37,5 +44,29 @@ mod tests {
         let a = load_or_create(dir.path()).unwrap();
         let b = load_or_create(dir.path()).unwrap();
         assert_eq!(a.public(), b.public());
+        assert!(files::backups(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn chave_estragada_fica_guardada() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE), b"pela metade").unwrap();
+        let a = load_or_create(dir.path()).unwrap();
+        let backups = files::backups(dir.path());
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), b"pela metade");
+        // E a nova vale daqui pra frente.
+        assert_eq!(load_or_create(dir.path()).unwrap().public(), a.public());
+    }
+
+    #[test]
+    fn chave_que_nao_abre_e_erro_e_nao_outra_identidade() {
+        let dir = tempfile::tempdir().unwrap();
+        // Uma pasta no lugar do arquivo: existe, mas a leitura falha sempre.
+        std::fs::create_dir(dir.path().join(FILE)).unwrap();
+        let err = load_or_create(dir.path()).unwrap_err().to_string();
+        assert!(err.contains(FILE), "{err}");
+        assert!(dir.path().join(FILE).is_dir());
+        assert!(files::backups(dir.path()).is_empty());
     }
 }

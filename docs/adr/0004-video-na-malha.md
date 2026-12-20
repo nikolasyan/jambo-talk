@@ -9,8 +9,11 @@ pessoas, cada PC manda o próprio vídeo pra 5 outros.
 
 ## Decisão
 
-- Câmera e tela entram nas mesmas conexões da voz, com `addTrack` e saem com
-  `removeTrack`. A negociação perfeita refaz a oferta sozinha.
+- Câmera e tela entram nas mesmas conexões da voz, com `addTrack`. Desligar só
+  muda a direção da linha combinada, e ligar de novo usa a mesma linha. A
+  negociação perfeita refaz a oferta sozinha. Até a v0.1.1 cada vez criava uma
+  linha nova: depois de umas 8 a oferta passava dos 64 KB do gossip e o vídeo
+  parava de chegar.
 - Câmera e tela chegam do outro lado como vídeo. Pra saber qual é qual, cada
   PC avisa antes, pela sinalização, o id de cada stream (`media`).
 - Cada pessoa escolhe a qualidade da câmera e da tela (fluida, alta, média

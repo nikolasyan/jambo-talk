@@ -4,14 +4,21 @@
 //! mandou. O gossip repassa mensagens de PC em PC, então quem entregou não é
 //! necessariamente quem escreveu: a assinatura é o que garante o autor.
 //!
-//! O formato é binário (postcard), pequeno e rápido.
+//! O formato é binário (postcard), pequeno e rápido. Ele não guarda nome nem
+//! quantidade de campos: mexer nos campos ou na ordem de um tipo daqui (ou do
+//! [`GroupState`]) impede as versões antigas do app de entender as novas.
+//!
+//! Tudo o que chega passa por [`open`], que também confere os limites. Daí pra
+//! frente o resto do núcleo pode confiar no tamanho das coisas.
 
 use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    channels::GroupState,
+    channels::{self, GroupState},
+    config::{self, MAX_SIGNAL_BYTES},
     error::{CoreError, Result},
+    names,
 };
 
 /// O que cada PC anuncia a cada poucos segundos.
@@ -73,7 +80,7 @@ pub fn seal(key: &SecretKey, message: &Message) -> Result<Vec<u8>> {
     postcard::to_stdvec(&envelope).map_err(|_| CoreError::Decode)
 }
 
-/// Decodifica uma mensagem e confere a assinatura. Devolve o autor.
+/// Decodifica uma mensagem, confere a assinatura e os limites. Devolve o autor.
 pub fn open(bytes: &[u8]) -> Result<(PublicKey, Message)> {
     let envelope: Envelope = postcard::from_bytes(bytes).map_err(|_| CoreError::Decode)?;
     let from = PublicKey::from_bytes(&envelope.from).map_err(|_| CoreError::Decode)?;
@@ -85,7 +92,40 @@ pub fn open(bytes: &[u8]) -> Result<(PublicKey, Message)> {
     from.verify(&envelope.data, &Signature::from_bytes(&signature))
         .map_err(|_| CoreError::BadSignature)?;
     let message = postcard::from_bytes(&envelope.data).map_err(|_| CoreError::Decode)?;
-    Ok((from, message))
+    Ok((from, check(message)?))
+}
+
+/// Confere os limites do que chegou. O que só serve inteiro é recusado; nomes
+/// e canais são arrumados, porque a 0.1.1 não conferia tudo e repassa o que
+/// recebeu.
+fn check(message: Message) -> Result<Message> {
+    Ok(match message {
+        Message::Presence(p) => {
+            if p.channel.as_ref().is_some_and(|c| !channels::valid_id(c)) {
+                return Err(CoreError::OutOfLimits("canal da presença"));
+            }
+            Message::Presence(p)
+        }
+        Message::Profile(p) => {
+            if p.avatar
+                .as_ref()
+                .is_some_and(|a| !config::is_valid_avatar(a))
+            {
+                return Err(CoreError::OutOfLimits("foto"));
+            }
+            Message::Profile(Profile {
+                name: names::fit(&p.name),
+                ..p
+            })
+        }
+        Message::Signal(s) => {
+            if s.payload.len() > MAX_SIGNAL_BYTES {
+                return Err(CoreError::OutOfLimits("sinalização"));
+            }
+            Message::Signal(s)
+        }
+        Message::Group(state) => Message::Group(state.clean()),
+    })
 }
 
 #[cfg(test)]
@@ -138,5 +178,79 @@ mod tests {
         let meio = bytes.len() / 2;
         bytes[meio] ^= 0xff;
         assert!(open(&bytes).is_err());
+    }
+
+    /// Os bytes da 0.1.1. Se este teste quebrar, os amigos que ainda não
+    /// atualizaram param de entender este PC: não ajuste os números.
+    #[test]
+    fn o_formato_e_o_da_0_1_1() {
+        let encode = |m: &Message| postcard::to_stdvec(m).unwrap();
+        let mut left = presence();
+        assert_eq!(encode(&left), b"\x00\x01\x01\x05geral\x01\x00\x00");
+        if let Message::Presence(p) = &mut left {
+            p.channel = None;
+        }
+        assert_eq!(encode(&left), b"\x00\x01\x00\x01\x00\x00");
+        let profile = Message::Profile(Profile {
+            seq: 2,
+            name: "Bia".into(),
+            avatar: None,
+        });
+        assert_eq!(encode(&profile), b"\x01\x02\x03Bia\x00");
+        let mut to = vec![2, 3];
+        to.extend([9; 32]);
+        to.extend(b"\x02oi");
+        let signal = Message::Signal(Signal {
+            seq: 3,
+            to: [9; 32],
+            payload: "oi".into(),
+        });
+        assert_eq!(encode(&signal), to);
+        let mut group = GroupState::default();
+        group
+            .rename_group("G", crate::channels::Stamp::new(4, "a"))
+            .unwrap();
+        assert_eq!(
+            encode(&Message::Group(group)),
+            b"\x03\x01G\x04\x01a\x01\x05geral\x05Geral\x00\x00\x00\x00\x00\x00"
+        );
+    }
+
+    #[test]
+    fn mensagem_fora_dos_limites_e_recusada_ou_cortada() {
+        let key = SecretKey::generate();
+        let reopen = |m: &Message| open(&seal(&key, m).unwrap()).map(|(_, m)| m);
+        for channel in ["", "a b", "<b>", &"a".repeat(65)] {
+            let message = Message::Presence(Presence {
+                seq: 1,
+                channel: Some(channel.into()),
+                mic: true,
+                cam: false,
+                screen: false,
+            });
+            assert!(reopen(&message).is_err(), "{channel}");
+        }
+        let signal = |size| {
+            Message::Signal(Signal {
+                seq: 1,
+                to: [3; 32],
+                payload: "x".repeat(size),
+            })
+        };
+        assert!(reopen(&signal(MAX_SIGNAL_BYTES)).is_ok());
+        assert!(reopen(&signal(MAX_SIGNAL_BYTES + 1)).is_err());
+
+        let profile = |name: String, avatar: Option<String>| {
+            Message::Profile(Profile {
+                seq: 1,
+                name,
+                avatar,
+            })
+        };
+        assert!(reopen(&profile("Bia".into(), Some("javascript:1".into()))).is_err());
+        assert_eq!(
+            reopen(&profile("B".repeat(9_000), None)).unwrap(),
+            profile("B".repeat(names::MAX_NAME_CHARS), None)
+        );
     }
 }

@@ -28,16 +28,22 @@ export type Saved = {
   voiceMode: VoiceMode;
   /** Tecla do apertar pra falar, no formato do Tauri (`F8`, `Shift+KeyV`). */
   pttKey: string;
+  /** Toca um aviso quando alguém entra ou sai do canal em que você está. */
+  channelSounds: boolean;
   /** Clicar no nome do canal já entra nele. */
   joinOnClick: boolean;
   /** Fundo animado que segue o mouse. */
   animatedBackground: boolean;
+  /** Cesta de jambos pra arremessar nos quadros, e os arremessos dos outros. */
+  jambos: boolean;
   /** Carregamento com a Terra e o jambo em órbita (desligado: rodinha simples). */
   fancyLoader: boolean;
   /** Volume do seu microfone, de 0 a 2. */
   micVolume: number;
   /** Volume de cada pessoa, pelo id, de 0 a 4. Quem não está aqui fica em 1. */
   volumes: Record<string, number>;
+  /** Volume do som da tela de cada pessoa, pelo id, de 0 a 2. */
+  liveVolumes: Record<string, number>;
 };
 
 export type VoiceMode = "aberto" | "apertar";
@@ -54,11 +60,14 @@ const DEFAULTS: Saved = {
   videoOnClick: false,
   voiceMode: "aberto",
   pttKey: "F8",
+  channelSounds: true,
   joinOnClick: true,
   animatedBackground: true,
+  jambos: true,
   fancyLoader: true,
   micVolume: 1,
   volumes: {},
+  liveVolumes: {},
 };
 
 function load(): Saved {
@@ -81,11 +90,14 @@ class SettingsStore {
   videoOnClick = $state(false);
   voiceMode = $state<VoiceMode>("aberto");
   pttKey = $state("F8");
+  channelSounds = $state(true);
   joinOnClick = $state(true);
   animatedBackground = $state(true);
+  jambos = $state(true);
   fancyLoader = $state(true);
   micVolume = $state(1);
   volumes = $state.raw<Record<string, number>>({});
+  liveVolumes = $state.raw<Record<string, number>>({});
   devices = $state.raw<Devices>({ mics: [], cams: [], speakers: [] });
   open = $state(false);
 
@@ -102,11 +114,14 @@ class SettingsStore {
     this.videoOnClick = saved.videoOnClick;
     this.voiceMode = saved.voiceMode;
     this.pttKey = saved.pttKey;
+    this.channelSounds = saved.channelSounds;
     this.joinOnClick = saved.joinOnClick;
     this.animatedBackground = saved.animatedBackground;
+    this.jambos = saved.jambos;
     this.fancyLoader = saved.fancyLoader;
     this.micVolume = saved.micVolume;
     this.volumes = saved.volumes;
+    this.liveVolumes = saved.liveVolumes;
     navigator.mediaDevices?.addEventListener("devicechange", () => void this.refresh());
   }
 
@@ -129,6 +144,17 @@ class SettingsStore {
     this.save();
   }
 
+  /** Volume do som da tela de uma pessoa, de 0 a 2. */
+  liveVolumeOf(id: string): number {
+    return this.liveVolumes[id] ?? 1;
+  }
+
+  setLiveVolumeOf(id: string, volume: number): void {
+    const { [id]: _, ...rest } = this.liveVolumes;
+    this.liveVolumes = volume === 1 ? rest : { ...rest, [id]: volume };
+    this.save();
+  }
+
   /** Nível do corte em uso, ou `null` se estiver desligado. */
   get gate(): number | null {
     return this.cutQuiet ? this.gateThreshold : null;
@@ -148,11 +174,14 @@ class SettingsStore {
       videoOnClick: this.videoOnClick,
       voiceMode: this.voiceMode,
       pttKey: this.pttKey,
+      channelSounds: this.channelSounds,
       joinOnClick: this.joinOnClick,
       animatedBackground: this.animatedBackground,
+      jambos: this.jambos,
       fancyLoader: this.fancyLoader,
       micVolume: this.micVolume,
       volumes: this.volumes,
+      liveVolumes: this.liveVolumes,
     };
   }
 

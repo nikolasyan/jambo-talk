@@ -93,9 +93,13 @@ sem o código, ninguém entra no grupo.
    - o secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, com a senha dessa chave;
    - se quiser, a variável `JAMBO_GROUP_NAME`, com o nome inicial do grupo.
 2. Suba a versão em `package.json`, `src-tauri/tauri.conf.json` e `Cargo.toml`.
-3. Crie e envie uma tag: `git tag v0.1.0 && git push origin v0.1.0`.
-4. O GitHub Actions compila, assina e publica o instalador e o `latest.json`
-   em **Releases**.
+3. Crie e envie uma tag com essa mesma versão, com `v` na frente:
+   `git tag v0.1.0 && git push origin v0.1.0`.
+4. O GitHub Actions confere se a tag bate com os três arquivos e roda as mesmas
+   checagens do CI. Só se tudo passar ele compila, assina e deixa o instalador e
+   o `latest.json` num **rascunho** em **Releases**.
+5. Baixe o instalador do rascunho, teste e clique em **Publish release**. Até
+   aí ninguém recebe nada.
 
 Quem já tem o app recebe a versão nova sozinho: o app confere os Releases ao
 abrir e a cada 6 horas, baixa em segundo plano, confere a assinatura e mostra
@@ -126,6 +130,8 @@ docs/                arquitetura e decisões (ADRs)
 | `pnpm tauri dev` | Abre o app em modo de desenvolvimento |
 | `pnpm tauri build` | Gera o instalador |
 | `pnpm check` | Confere os tipos do front |
+| `pnpm test` | Testes do front |
+| `pnpm test:ponta` | Duas pontas conversando num navegador mudo |
 | `pnpm types` | Roda os testes do núcleo e regera os tipos do front |
 | `cargo test -p jambo-core` | Testes do núcleo |
 | `cargo clippy -p jambo-core --all-targets` | Lint do núcleo |
