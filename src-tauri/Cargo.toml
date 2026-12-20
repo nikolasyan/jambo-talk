@@ -30,12 +30,16 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [target.'cfg(windows)'.dependencies]
 # Gancho dos botões laterais do mouse pro apertar pra falar (src/mouse.rs).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
-# Nome e ícone do Jambo Talk no mixer de volume do Windows (src/mixer.rs).
+# Nome e ícone do Jambo Talk no mixer de volume do Windows (src/mixer.rs) e os
+# avisos do canal (src/sound.rs).
 windows = { version = "0.62", features = [
+  "Win32_Devices_FunctionDiscovery",
   "Win32_Foundation",
   "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
 ] }

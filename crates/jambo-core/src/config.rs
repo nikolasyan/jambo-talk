@@ -40,6 +40,20 @@ pub const RETRY_MAX_SECS: u64 = 60;
 /// Tamanho máximo de uma mensagem no gossip. Precisa caber a foto.
 pub const MAX_GOSSIP_MESSAGE_BYTES: usize = 64 * 1024;
 
+/// Tamanho máximo de uma mensagem do WebRTC. Com a assinatura ainda cabe em
+/// [`MAX_GOSSIP_MESSAGE_BYTES`].
+pub const MAX_SIGNAL_BYTES: usize = 60 * 1024;
+
+/// Máximo de pessoas lembradas, contando quem está offline. Cada uma pode ter
+/// uma foto de [`MAX_AVATAR_BYTES`].
+pub const MAX_MEMBERS: usize = 64;
+
+/// Quanto esperar a despedida sair pela rede ao fechar o app.
+pub const GOODBYE_MS: u64 = 300;
+
+/// Quanto esperar a rede fechar depois da despedida.
+pub const CLOSE_MS: u64 = 1_000;
+
 /// Servidores STUN públicos que o WebRTC usa pra descobrir o endereço
 /// público de cada PC.
 pub const STUN_SERVERS: &[&str] = &[

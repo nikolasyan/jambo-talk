@@ -18,6 +18,15 @@ Grupo de até 6 pessoas, sem servidor de mídia.
   corte de cerca de meio segundo.
 - Candidatos que chegam antes da descrição ficam guardados até ela chegar,
   porque o gossip não garante ordem.
+- A presença decide quem entra na chamada, mas não derruba voz que está de pé. Os
+  anúncios vão pelo gossip, que pode falhar com a conexão direta funcionando. Quem
+  aparece offline fica no canal até a voz passar 5 s fora do ar; quem anuncia que
+  saiu ou trocou de canal sai na hora.
+- Só a lista do canal abre conexão. Sinal de quem ainda não está nela espera até
+  15 s, porque ele pode chegar antes da presença.
+- Oferta que vem de outra conexão da mesma pessoa (ela saiu e voltou) abre uma nova
+  aqui também, na hora. As mensagens levam `to`, a conexão de que falam, e o que fala
+  de uma conexão morta é ignorado: o gossip não garante ordem. A v0.1.1 ignora o campo.
 - STUN públicos (Google e Cloudflare) pra descobrir o endereço público. Sem
   TURN na v1.
 

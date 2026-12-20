@@ -126,6 +126,15 @@ pub async fn media_state_set(
     Ok(())
 }
 
+/// Toca "entrou", "saiu" ou "teste" e volta quando acaba. `speaker` é o nome da
+/// saída de som escolhida; sem ela, vai na padrão. Devolve se o som saiu mesmo.
+#[tauri::command]
+pub async fn sound_play(which: String, speaker: Option<String>) -> Reply<bool> {
+    tauri::async_runtime::spawn_blocking(move || crate::sound::play(&which, speaker.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Grava no log do app um aviso ou erro que veio do front.
 #[tauri::command]
 pub fn log_write(level: String, message: String) {

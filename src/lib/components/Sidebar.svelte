@@ -4,6 +4,7 @@
    * Qualquer um cria, renomeia e apaga canais e renomeia o grupo; a mudança
    * chega pra todo mundo.
    */
+  import { micButton } from "../micButton";
   import { call } from "../stores/call.svelte";
   import { group } from "../stores/group.svelte";
   import { profile } from "../stores/profile.svelte";
@@ -44,13 +45,8 @@
       offline: "var(--pink)",
     }[group.net],
   );
-  const myStatus = $derived(
-    call.deafened
-      ? "Áudio desligado"
-      : call.muted
-        ? "Microfone desligado"
-        : "Online",
-  );
+  const mic = $derived(micButton());
+  const myStatus = $derived(call.deafened ? "Áudio desligado" : (mic.status ?? "Online"));
 
   function pick(id: string) {
     onselect(id);
@@ -147,12 +143,13 @@
     </button>
     <button
       class="toggle"
-      class:off={call.muted}
-      aria-label={call.muted ? "Ligar microfone" : "Desligar microfone"}
-      aria-pressed={call.muted}
+      class:off={mic.off}
+      aria-label={mic.label}
+      title={mic.label}
+      aria-pressed={mic.off}
       onclick={() => call.toggleMute()}
     >
-      <Icon name={call.muted ? "mic-off" : "mic"} />
+      <Icon name={mic.off ? "mic-off" : "mic"} />
     </button>
     <button
       class="toggle"

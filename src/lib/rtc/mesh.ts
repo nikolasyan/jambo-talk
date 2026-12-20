@@ -30,13 +30,17 @@
  *
  * As mensagens (ofertas, respostas, candidatos e o aviso `media`) não saem
  * daqui direto: elas vão pelo Rust, que as entrega pelo gossip do iroh.
+ *
+ * Só o `reconcile` abre conexão: mensagem de quem não está no canal espera na
+ * caixa (`signals.ts`) até a presença confirmar a pessoa.
  */
 
 import type { LinkSample } from "./linkStatus";
 import { askStereo, audioMids, originOf } from "./sdp";
+import { SignalInbox, type MediaKind, type SignalMessage, type Wants } from "./signals";
 import type { Hit } from "../stores/jambos.svelte";
 
-export type MediaKind = "audio" | "cam" | "screen";
+export type { MediaKind, Wants };
 
 /** Cada trilha que sai daqui. A tela pode ter duas: a imagem e o som. */
 type Slot = MediaKind | "screenSound";
@@ -59,9 +63,6 @@ const YIELD_MS = 100;
 /** Quantas vezes repetir o `want` depois de mudar, porque ele pode se perder. */
 const WANT_REPEATS = 3;
 
-/** Quais vídeos de uma pessoa alguém quer receber. */
-export type Wants = { cam: boolean; screen: boolean };
-
 /** De quanto em quanto tempo o vigia confere as conexões. */
 const WATCH_MS = 3000;
 
@@ -71,18 +72,15 @@ const FRESH_MS = 3000;
 /** Tempo sem conectar até o vigia agir (e entre uma ação e outra). */
 const STUCK_MS = 10_000;
 
-type SignalMessage = {
-  description?: RTCSessionDescriptionInit;
-  candidate?: RTCIceCandidateInit;
-  /** Qual stream é o quê, pelo id do stream. */
-  media?: Record<string, MediaKind>;
-  /** Recomeçar a conexão do zero: "pedir" (o outro decide) ou "fazer". */
-  reset?: "pedir" | "fazer";
-  /** Quais vídeos seus eu quero receber. Sem aviso, vale tudo. */
-  want?: Partial<Wants>;
-  /** Acertei um jambo no quadro de alguém do canal. */
-  jambo?: Hit;
-};
+/**
+ * Quanto a voz pode ficar fora do ar e ainda contar como de pé. O WebRTC já
+ * leva uns segundos pra notar a queda, e muitas voltam sozinhas logo depois.
+ */
+export const VOICE_DOWN_MS = 5_000;
+
+/** Vídeo sem nada novo por esse tempo parou. Até tela parada manda um quadro
+ * por segundo. */
+const VIDEO_QUIET_MS = 4_000;
 
 export type MeshHooks = {
   /** Manda uma mensagem pro outro lado, pelo Rust. */
@@ -128,8 +126,12 @@ type Peer = {
   /** Desde quando está conectada, ou tentando. Sobrevive ao recomeço. */
   changedAt: number;
   connected: boolean;
+  /** Última vez que esteve conectada. Sobrevive ao recomeço. */
+  lastUp: number;
   /** Última medida do som que chega, pra calcular a perda. */
   heard: { received: number; lost: number; at: number } | null;
+  /** O que já chegou de cada vídeo, e quando foi a última novidade. */
+  seen: Partial<Record<"cam" | "screen", { bytes: number; at: number }>>;
   /** O que essa pessoa quer receber de mim. */
   theirs: Wants;
   /** O que eu já pedi dela, e quantas vezes ainda repetir. */
@@ -150,6 +152,8 @@ export class Mesh {
   private peers = new Map<string, Peer>();
   /** De que conexão de cada pessoa a gente já desistiu, pra ignorar o que sobrou dela. */
   private gone = new Map<string, string>();
+  /** Mensagens de quem a presença ainda não confirmou no canal. */
+  private inbox = new SignalInbox();
   private local: Partial<Record<Slot, Local>> = {};
   /**
    * Com que stream a câmera e a tela se apresentam. É sempre o mesmo, e só o id
@@ -179,11 +183,19 @@ export class Mesh {
   reconcile(ids: string[]): void {
     const wanted = new Set(ids);
     for (const id of wanted) {
-      if (!this.peers.has(id)) this.open(id);
+      if (this.peers.has(id)) continue;
+      this.open(id);
+      for (const message of this.inbox.take(id, performance.now())) void this.receive(id, message);
     }
     for (const id of [...this.peers.keys()]) {
       if (!wanted.has(id)) this.close(id);
     }
+  }
+
+  /** A voz com essa pessoa está de pé, ou caiu faz só uns segundos. */
+  voiceUp(id: string): boolean {
+    const peer = this.peers.get(id);
+    return !!peer && (peer.connected || performance.now() - peer.lastUp < VOICE_DOWN_MS);
   }
 
   /** Liga, troca ou desliga (`null`) a câmera ou a tela pra todo mundo. A
@@ -235,22 +247,32 @@ export class Mesh {
     } catch {
       return;
     }
+    if (!message) return;
+    if (this.peers.has(from)) await this.receive(from, message);
+    else this.inbox.put(from, message, performance.now());
+  }
+
+  /** Uma mensagem de quem está no canal. */
+  private async receive(from: string, message: SignalMessage): Promise<void> {
+    const peer = this.peers.get(from);
+    if (!peer) return;
     if (message.jambo) {
-      // Só de quem está no canal comigo, e sem passar pela fila da conexão.
-      if (this.peers.has(from)) this.hooks.onJambo?.(from, message.jambo);
+      // Sem passar pela fila da conexão.
+      this.hooks.onJambo?.(from, message.jambo);
       return;
     }
+    // Fala de uma conexão minha que já não existe.
+    if (message.to && message.to !== originOf(peer.pc.localDescription?.sdp ?? "")) return;
     if (message.reset) {
       // Só o lado não educado decide. O educado obedece.
       const polite = this.myId > from;
-      if (message.reset === "pedir" && !polite) {
-        const peer = this.peers.get(from);
-        if (peer && performance.now() - peer.openedAt > FRESH_MS) this.reset(from);
+      if (message.reset === "pedir" && !polite && performance.now() - peer.openedAt > FRESH_MS) {
+        this.reset(from);
       }
       if (message.reset === "fazer" && polite) {
-        const peer = this.peers.get(from);
-        // Se a oferta chegou antes deste aviso, já recomeçou.
-        if (peer?.early && performance.now() - peer.openedAt < FRESH_MS) peer.early = false;
+        // Uma versão antiga não diz de qual conexão fala. Se a oferta chegou
+        // antes deste aviso, já recomeçou.
+        if (!message.to && peer.early && performance.now() - peer.openedAt < FRESH_MS) peer.early = false;
         else this.reopen(from);
       }
       return;
@@ -258,7 +280,6 @@ export class Mesh {
     // Uma de cada vez: aplicar uma resposta leva um instante, e uma oferta que
     // chegasse no meio pareceria colisão e seria ignorada. O vídeo dessa
     // pessoa nunca apareceria.
-    const peer = this.peers.get(from) ?? this.open(from);
     peer.queue = peer.queue.then(() => this.process(from, peer, message));
     await peer.queue;
   }
@@ -270,11 +291,15 @@ export class Mesh {
     // Sobra de antes do recomeço: aplicar na conexão nova estragaria ela.
     if (origin && origin === this.gone.get(from)) return;
     const known = originOf(pc.remoteDescription?.sdp ?? "");
-    if (peer.polite && origin && known && origin !== known) {
-      // O outro lado recomeçou, e a oferta passou na frente do aviso.
+    if (origin && known && origin !== known) {
+      // O outro lado está em outra conexão: recomeçou e a oferta passou na frente
+      // do aviso, ou saiu e voltou sem eu ver. A minha fala com ninguém: abro
+      // outra e atendo a oferta nela.
+      console.info(`[rtc] ${from.slice(-4)} está em outra conexão, abrindo outra`);
       this.reopen(from);
       const fresh = this.peers.get(from);
-      if (!fresh) return;
+      // Uma resposta era pra minha conexão velha. A nova manda a oferta dela.
+      if (!fresh || message.description?.type !== "offer") return;
       fresh.early = true;
       fresh.queue = this.process(from, fresh, message);
       return fresh.queue;
@@ -298,7 +323,7 @@ export class Mesh {
         peer.ignoreOffer = collision && (!peer.polite || standing);
         if (collision && standing) {
           console.info(`[rtc] ${from.slice(-4)} as duas ofertas se cruzaram, recomeçando`);
-          if (peer.polite) this.send(from, { reset: "pedir" });
+          if (peer.polite) this.ask(from, peer);
           else this.reset(from);
           return;
         }
@@ -331,6 +356,7 @@ export class Mesh {
   close(id: string): void {
     const peer = this.peers.get(id);
     if (!peer) return;
+    this.inbox.closing(id, peer.pc.remoteDescription?.sdp ?? "");
     peer.pc.close();
     this.peers.delete(id);
     this.hooks.onClosed(id);
@@ -365,7 +391,7 @@ export class Mesh {
         `[rtc] ${id.slice(-4)} não conectou (${pc.connectionState}, ${pc.signalingState}), tentativa ${peer.attempts}`,
       );
       if (peer.attempts % 3 === 0) {
-        if (peer.polite) this.send(id, { reset: "pedir" });
+        if (peer.polite) this.ask(id, peer);
         else this.reset(id);
       } else if (pc.signalingState === "have-local-offer" && pc.localDescription) {
         // A oferta ou a resposta se perdeu: manda de novo, já com os
@@ -394,9 +420,18 @@ export class Mesh {
 
   /** Recomeça do zero com alguém, avisando o outro lado pra fazer o mesmo. */
   private reset(id: string): void {
-    if (!this.peers.has(id)) return;
-    this.send(id, { reset: "fazer" });
+    const peer = this.peers.get(id);
+    if (!peer) return;
+    // Sem nunca ter ouvido o outro lado não há o que abandonar lá: a oferta da
+    // conexão nova basta.
+    const to = originOf(peer.pc.remoteDescription?.sdp ?? "");
+    if (to) this.send(id, { reset: "fazer", to });
     this.reopen(id);
+  }
+
+  /** Pede pro outro lado mandar recomeçar. */
+  private ask(id: string, peer: Peer): void {
+    this.send(id, { reset: "pedir", to: originOf(peer.pc.remoteDescription?.sdp ?? "") ?? undefined });
   }
 
   private reopen(id: string): void {
@@ -408,6 +443,7 @@ export class Mesh {
     this.close(id);
     const peer = this.open(id);
     peer.attempts = old.attempts;
+    peer.lastUp = old.connected ? performance.now() : old.lastUp;
     if (!old.connected) peer.changedAt = old.changedAt;
   }
 
@@ -416,7 +452,7 @@ export class Mesh {
     const peer = this.peers.get(id);
     if (!peer) return;
     if (peer.polite) {
-      this.send(id, { reset: "pedir" });
+      this.ask(id, peer);
       // Se o outro lado não atender (versão antiga), o vigia age logo.
       peer.since = performance.now() - STUCK_MS + WATCH_MS;
     } else {
@@ -471,6 +507,28 @@ export class Mesh {
     };
   }
 
+  /** Quais vídeos dessa pessoa estão chegando de verdade, sem depender do que
+   * ela anuncia. Pra perguntar de tempos em tempos. */
+  async videoArriving(id: string): Promise<Wants> {
+    const arriving: Wants = { cam: false, screen: false };
+    const peer = this.peers.get(id);
+    const stats = await peer?.pc.getStats().catch(() => null);
+    if (!peer || !stats) return arriving;
+    const now = performance.now();
+    for (const stream of peer.streams.values()) {
+      const kind = this.kindOf(peer, stream);
+      if (kind !== "cam" && kind !== "screen") continue;
+      const tracks = new Set(stream.getVideoTracks().map((t) => t.id));
+      let bytes = 0;
+      stats.forEach((s) => {
+        if (s.type === "inbound-rtp" && tracks.has(s.trackIdentifier)) bytes += s.bytesReceived ?? 0;
+      });
+      if (bytes !== peer.seen[kind]?.bytes) peer.seen[kind] = { bytes, at: now };
+      arriving[kind] = now - peer.seen[kind]!.at < VIDEO_QUIET_MS;
+    }
+    return arriving;
+  }
+
   /** Trilhas de voz dessa pessoa, sem contar o som da tela dela. */
   private voiceTracks(peer: Peer): Set<string> {
     const tracks = new Set<string>();
@@ -523,7 +581,9 @@ export class Mesh {
       attempts: 0,
       changedAt: performance.now(),
       connected: false,
+      lastUp: -Infinity,
       heard: null,
+      seen: {},
       theirs: { cam: true, screen: true },
       asked: { cam: true, screen: true },
       askAgain: 0,
@@ -570,6 +630,7 @@ export class Mesh {
       if (connected !== peer.connected) {
         peer.connected = connected;
         peer.changedAt = performance.now();
+        if (!connected) peer.lastUp = peer.changedAt;
         peer.heard = null;
       }
       this.hooks.onState(id, pc.connectionState);
@@ -668,7 +729,11 @@ export class Mesh {
    * poderia se perder e o vídeo chegaria sem ninguém saber o que é. */
   private describe(to: string, pc: RTCPeerConnection): void {
     if (!pc.localDescription) return;
-    this.send(to, { media: this.media(), description: pc.localDescription.toJSON() });
+    this.send(to, {
+      media: this.media(),
+      description: pc.localDescription.toJSON(),
+      to: originOf(pc.remoteDescription?.sdp ?? "") ?? undefined,
+    });
   }
 
   private async flushCandidates(peer: Peer): Promise<void> {

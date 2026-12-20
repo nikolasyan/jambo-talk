@@ -111,6 +111,23 @@ export function getMicrophone(
   });
 }
 
+/**
+ * Espera um aparelho abrir, mas não pra sempre: um driver travado, ou a
+ * pergunta de permissão esquecida na tela, deixa o `getUserMedia` sem resposta.
+ * O pedido continua correndo: quem chama cuida do que chegar atrasado.
+ */
+export async function within<T>(opening: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, fail) => {
+    timer = setTimeout(() => fail(new DOMException("sem resposta", "TimeoutError")), ms);
+  });
+  try {
+    return await Promise.race([opening, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Pede a câmera escolhida (ou a padrão) na qualidade pedida. */
 export function getCamera(deviceId: string | null, preset: VideoPreset): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia({

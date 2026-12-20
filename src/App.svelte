@@ -5,7 +5,7 @@
    * chamada toca aqui, fora das telas, pra não cortar quando você troca de
    * canal na barra.
    */
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import { onSignal } from "./lib/api";
   import Ajustes from "./lib/components/Ajustes.svelte";
@@ -46,7 +46,8 @@
   // Toda vez que a lista de membros ou os canais mudam, abre ou fecha conexões.
   $effect(() => {
     void group.channels;
-    call.reconcile(group.members);
+    const members = group.announced;
+    untrack(() => call.reconcile(members));
   });
 </script>
 
@@ -82,9 +83,10 @@
 {/each}
 
 {#each Object.entries(call.remoteScreenSound) as [id, stream] (id)}
+  <!-- "Parar de ver" cala já, sem esperar o outro lado parar de mandar. -->
   <RemoteAudio
     {stream}
-    muted={call.deafened}
+    muted={call.deafened || !call.watching(id, "screen")}
     volume={settings.liveVolumeOf(id)}
     sinkId={settings.speakerId}
   />

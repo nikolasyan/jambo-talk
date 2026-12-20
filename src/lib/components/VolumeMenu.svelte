@@ -4,6 +4,7 @@
    * você. Abre com o botão direito em cima da pessoa, na barra de canais ou no
    * quadro da chamada, ou em cima da tela compartilhada.
    */
+  import { rememberVolume } from "../liveMute";
   import { MAX_LIVE_VOLUME, MAX_VOLUME } from "../rtc/playback";
   import { settings } from "../stores/settings.svelte";
   import type { VolumeKind } from "../stores/volumeMenu.svelte";
@@ -21,6 +22,11 @@
   // Não deixa o menu sair da janela.
   const left = $derived(Math.min(x, window.innerWidth - 276));
   const top = $derived(Math.min(y, window.innerHeight - 150));
+
+  /** O botão no quadro religa o som da tela nesse volume. */
+  function remember() {
+    if (kind === "tela") rememberVolume(id, percent / 100);
+  }
 
   function set(value: number) {
     if (kind === "tela") settings.setLiveVolumeOf(id, value / 100);
@@ -44,13 +50,20 @@
       max={max * 100}
       step="5"
       value={percent}
+      onfocus={remember}
+      onpointerdown={remember}
       oninput={(e) => set(Number(e.currentTarget.value))}
       aria-label={title}
     />
     <span class="value" class:loud={percent > 100}>{percent}%</span>
   </label>
   <div class="actions">
-    <button onclick={() => set(0)}>Silenciar</button>
+    <button
+      onclick={() => {
+        remember();
+        set(0);
+      }}>Silenciar</button
+    >
     <button onclick={() => set(100)} disabled={percent === 100}>Voltar pra 100%</button>
   </div>
   <p class="note">Só muda pra você.</p>

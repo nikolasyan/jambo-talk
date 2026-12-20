@@ -4,6 +4,10 @@ use std::{sync::Mutex, time::Duration};
 
 use jambo_core::Node;
 
+/// Fechar a janela só esconde o app, então "abra de novo" não bastaria.
+const REOPEN: &str = "Clique com o botão direito no ícone do Jambo Talk perto do relógio, \
+                      escolha Sair e abra o app de novo.";
+
 /// O nó liga em segundo plano quando o app abre. Até lá, os comandos esperam.
 #[derive(Default)]
 pub struct AppState {
@@ -23,8 +27,9 @@ impl AppState {
         *self.inner.lock().unwrap() = Slot::Ready(node);
     }
 
-    pub fn fail(&self, message: String) {
-        *self.inner.lock().unwrap() = Slot::Failed(message);
+    /// O nó não ligou. `reason` é o motivo, sem ponto final.
+    pub fn fail(&self, reason: String) {
+        *self.inner.lock().unwrap() = Slot::Failed(format!("{reason}. {REOPEN}"));
     }
 
     pub fn node(&self) -> Option<Node> {
@@ -44,6 +49,8 @@ impl AppState {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Err("A rede ainda não ligou. Confira a internet e abra o app de novo.".into())
+        Err(format!(
+            "A rede ainda não ligou. Confira a internet. {REOPEN}"
+        ))
     }
 }

@@ -42,11 +42,13 @@ Nenhum servidor nosso entra no caminho.
 | `config` | Código e nome inicial do grupo, tempos e servidores STUN |
 | `channels` | Nome do grupo e canais, com "última escrita vence" por campo |
 | `identity` | Cria a chave do iroh na primeira vez e guarda em `identity.key` |
-| `store` | `profile.json`, `members.json` e `group.json`, com gravação atômica |
+| `store` | `profile.json`, `members.json` e `group.json` |
+| `files` | Leitura e gravação que insistem, gravam de forma atômica e guardam o arquivo estragado |
+| `names` | Limite e limpeza dos nomes que vêm da pessoa ou da rede |
 | `wire` | Formato das mensagens (postcard) e assinatura de cada uma |
 | `presence` | Lógica pura de quem está online, testada sem rede |
 | `clock` | Confere a hora do PC por SNTP e percebe quando ela é acertada |
-| `node` | Liga tudo à rede, reconecta, testa relay, DHT e relógio e emite `CoreEvent` |
+| `node` | Liga tudo à rede e emite `CoreEvent`. Em `node/`: `inner` (estado), `loops` (conexão e anúncios) e `checks` (testes do diagnóstico) |
 | `views` | Tipos que atravessam a ponte; o ts-rs gera o TypeScript |
 
 ## Contrato entre front e back
@@ -71,11 +73,16 @@ Comandos vão do front pro back; eventos vêm do back pro front.
 | `channel_leave` | Comando | Nada |
 | `media_state_set` | Comando | Microfone, câmera, tela |
 | `signal_send` | Comando | Para quem e a mensagem do WebRTC |
+| `sound_play` | Comando | `entrou`, `saiu` ou `teste`, e o nome da saída de som; devolve se o som saiu |
 | `presence_updated` | Evento | Lista de membros, você primeiro |
 | `signal_received` | Evento | De quem e a mensagem do WebRTC |
 | `net_status` | Evento | `starting`, `searching`, `connected` ou `offline` |
 | `net_report` | Evento | Relay, DHT, relógio, vizinhos, próxima tentativa, último erro |
 | `group_updated` | Evento | Nome do grupo e canais vivos |
+
+As mensagens entre os PCs usam postcard, que não tem nome de campo: mudar um campo de
+uma mensagem que já existe quebra a conversa com quem ainda não atualizou. Coisa nova
+vai numa mensagem nova.
 
 ## Segurança e IP
 
@@ -87,7 +94,8 @@ Comandos vão do front pro back; eventos vêm do back pro front.
   descartada.
 - O iroh cifra tudo de ponta a ponta e o WebRTC cifra a voz. Os servidores de
   reserva do iroh e o STUN veem o IP, mas não o conteúdo.
-- Se o código vazar: troque o secret e lance uma versão nova.
+- Se o código vazar: crie um grupo novo em Ajustes › Grupo e passe o código novo
+  pra galera (ADR 0010).
 
 ## Riscos conhecidos
 

@@ -7,9 +7,11 @@
 //! - [`clock`]: confere a hora do PC, que a busca do grupo precisa certa.
 //! - [`channels`]: nome do grupo e canais, criados pela galera.
 //! - [`identity`]: a chave do iroh, que é a identidade de cada PC.
+//! - [`names`]: limite e limpeza dos nomes, digitados aqui ou vindos da rede.
 //! - [`store`]: perfil e membros já vistos, salvos em JSON no disco.
 //! - [`wire`]: o formato das mensagens trocadas entre os PCs, assinadas.
 //! - [`presence`]: quem está online, em qual canal, com mic e câmera.
+//! - `files`: ler e gravar sem perder o que já existia.
 //! - `neighbors`: quem está conectado direto e o que fazer com cada evento.
 //! - [`node`]: liga tudo à rede: endpoint do iroh, gossip e descoberta pela DHT.
 //!
@@ -20,7 +22,9 @@ pub mod channels;
 pub mod clock;
 pub mod config;
 pub mod error;
+mod files;
 pub mod identity;
+pub mod names;
 mod neighbors;
 pub mod node;
 pub mod presence;

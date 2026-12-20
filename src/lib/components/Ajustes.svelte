@@ -6,19 +6,13 @@
    */
   import { onMount } from "svelte";
 
-  import { commands } from "../api";
-  import { MIN_GROUP_CODE, newGroupCode } from "../groupCode";
-  import { shortcutFrom, shortcutFromMouse, shortcutLabel } from "../keys";
   import { CAM_PRESETS, QUALITIES, SCREEN_PRESETS } from "../rtc/media";
-  import { playTestSound } from "../rtc/speaker";
   import { call, type SettingsErrors } from "../stores/call.svelte";
-  import { group } from "../stores/group.svelte";
-  import { profile } from "../stores/profile.svelte";
-  import { GATE_MAX, GATE_MIN, settings, type Saved } from "../stores/settings.svelte";
-  import { ui } from "../stores/ui.svelte";
-  import { updates } from "../stores/updates.svelte";
-  import Icon from "./Icon.svelte";
-  import MicTest from "./MicTest.svelte";
+  import { settings, type Saved } from "../stores/settings.svelte";
+  import AjustesAudio from "./AjustesAudio.svelte";
+  import AjustesGrupo from "./AjustesGrupo.svelte";
+  import AjustesSobre from "./AjustesSobre.svelte";
+  import Dialog from "./Dialog.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -72,110 +66,6 @@
     else onclose();
   }
 
-  // ——— Grupo ———
-
-  // Código do grupo: escondido por padrão, porque quem tem ele entra no grupo.
-  let showCode = $state(false);
-  let codeCopied = $state(false);
-  let groupAction = $state<"entrar" | "criar" | null>(null);
-  let newCode = $state("");
-  let codeError = $state<string | null>(null);
-  let codeDone = $state<string | null>(null);
-
-  async function copyCode() {
-    await navigator.clipboard.writeText(profile.groupCode ?? "").catch(() => {});
-    codeCopied = true;
-  }
-
-  function openGroupAction(action: "entrar" | "criar" | null) {
-    groupAction = action;
-    newCode = "";
-    codeError = null;
-    codeDone = null;
-  }
-
-  async function useCode(code: string, done: string) {
-    codeError = null;
-    codeDone = null;
-    try {
-      const same = code.trim() === profile.groupCode;
-      if (!same) await call.leave();
-      await profile.setGroupCode(code);
-      openGroupAction(null);
-      codeCopied = false;
-      codeDone = same ? "Você já estava neste grupo. Recomecei a busca pela galera." : done;
-    } catch (e) {
-      codeError = String(e);
-    }
-  }
-
-  async function switchGroup(event: SubmitEvent) {
-    event.preventDefault();
-    if (newCode.trim().length < MIN_GROUP_CODE) return;
-    await useCode(
-      newCode,
-      "Pronto, procurando a galera desse grupo. Se ninguém aparecer, confira se o código é igual ao deles.",
-    );
-  }
-
-  async function createGroup() {
-    await useCode(newGroupCode(), "Grupo criado. Copie o código e mande pra galera.");
-    if (!codeError) showCode = true;
-  }
-
-  // ——— Tecla do apertar pra falar ———
-
-  /** Esperando a pessoa apertar a tecla nova. */
-  let recording = $state(false);
-
-  function setKey(key: string) {
-    recording = false;
-    draft.pttKey = key;
-    change();
-  }
-
-  /** Gravando: um botão lateral do mouse também vale. */
-  function onMouse(e: MouseEvent) {
-    if (!recording) return;
-    const key = shortcutFromMouse(e);
-    if (!key) return;
-    e.preventDefault();
-    setKey(key);
-  }
-
-  function onKey(e: KeyboardEvent) {
-    if (!recording) {
-      if (e.key === "Escape") tryClose();
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.key === "Escape") {
-      recording = false;
-      return;
-    }
-    const key = shortcutFrom(e);
-    if (key) setKey(key); // Só um Shift ou Ctrl: espera a tecla de verdade.
-  }
-
-  // ——— Teste da saída de som ———
-
-  let playing = $state(false);
-  let soundError = $state<string | null>(null);
-
-  async function testSound() {
-    playing = true;
-    soundError = null;
-    try {
-      await playTestSound(draft.speakerId);
-    } catch (e) {
-      console.warn("[ajustes] teste do som", e);
-      soundError = "Não consegui tocar nessa saída. Ela ainda está conectada?";
-    } finally {
-      playing = false;
-    }
-  }
-
   onMount(() => {
     void settings.refresh();
   });
@@ -185,8 +75,6 @@
   const real = (list: MediaDeviceInfo[]) =>
     list.filter((d) => d.deviceId !== "default" && d.deviceId !== "communications");
 </script>
-
-<svelte:window onkeydown={onKey} onmousedown={onMouse} />
 
 {#snippet device(title: string, key: "micId" | "speakerId" | "camId", list: MediaDeviceInfo[], what: string)}
   <label>
@@ -222,13 +110,8 @@
   </label>
 {/snippet}
 
-<div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && tryClose()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Ajustes" tabindex="-1">
-    <header>
-      <h2>Ajustes</h2>
-      <button class="close" aria-label="Fechar" onclick={tryClose}><Icon name="x" /></button>
-    </header>
-
+<Dialog title="Ajustes" width={700} height={620} onclose={tryClose}>
+  <div class="ajustes">
     <div class="columns">
       <nav aria-label="Assuntos">
         {#each TABS as t (t.id)}
@@ -239,174 +122,10 @@
       </nav>
 
       <div class="content">
-        {#if tab === "grupo"}
-          <div class="box">
-            <span class="caption">Código do grupo</span>
-            <div class="code-row">
-              <code>{showCode ? profile.groupCode : "•".repeat(16)}</code>
-              <button class="small" onclick={() => (showCode = !showCode)}>
-                {showCode ? "Esconder" : "Mostrar"}
-              </button>
-              <button class="small" onclick={copyCode}>{codeCopied ? "Copiado!" : "Copiar"}</button>
-            </div>
-            <span class="help">Mande só pra quem é da galera: quem tem o código entra no grupo.</span>
-            {#if codeDone}<span class="done" role="status">{codeDone}</span>{/if}
-          </div>
-
-          {#if groupAction === "entrar"}
-            <form class="box" onsubmit={switchGroup}>
-              <span class="caption">Entrar em outro grupo</span>
-              <div class="code-row">
-                <input
-                  bind:value={newCode}
-                  placeholder="Cole aqui o código do grupo"
-                  aria-label="Código do outro grupo"
-                  autocomplete="off"
-                  spellcheck="false"
-                />
-                <button class="small" type="submit" disabled={newCode.trim().length < MIN_GROUP_CODE}>Entrar</button>
-                <button class="small" type="button" onclick={() => openGroupAction(null)}>Cancelar</button>
-              </div>
-              <span class="help">
-                Você sai do grupo {group.name}: canais e membros dele somem deste PC. Pra voltar, é só usar o código dele de novo.
-              </span>
-              {#if codeError}<span class="error" role="alert">{codeError}</span>{/if}
-            </form>
-          {:else if groupAction === "criar"}
-            <div class="box">
-              <span class="caption">Criar um grupo novo?</span>
-              <span class="help">
-                Você sai do grupo {group.name}, e canais e membros dele somem deste PC. Se quiser voltar depois, copie o código atual antes.
-              </span>
-              <div class="code-row">
-                <button class="small main" onclick={createGroup}>Criar grupo</button>
-                <button class="small" onclick={() => openGroupAction(null)}>Cancelar</button>
-              </div>
-              {#if codeError}<span class="error" role="alert">{codeError}</span>{/if}
-            </div>
-          {:else}
-            <div class="actions">
-              <button class="ghost" onclick={() => openGroupAction("criar")}>
-                <Icon name="plus" size={18} />
-                Criar grupo novo
-              </button>
-              <button class="ghost" onclick={() => openGroupAction("entrar")}>
-                <Icon name="users" size={18} />
-                Entrar em outro grupo
-              </button>
-              <button
-                class="ghost"
-                onclick={() => {
-                  ui.showStart();
-                  tryClose();
-                }}
-              >
-                <Icon name="chevron-left" size={18} />
-                Voltar pra tela inicial
-              </button>
-            </div>
-          {/if}
-        {:else if tab === "audio"}
-          {@render device("Microfone", "micId", settings.devices.mics, "Microfone")}
-          <MicTest
-            micId={draft.micId}
-            suppress={draft.noiseSuppression}
-            gate={draft.cutQuiet ? draft.gateThreshold : null}
-          />
-
-          <label>
-            <span>Volume do seu microfone · {Math.round(draft.micVolume * 100)}%</span>
-            <input
-              class="range"
-              type="range"
-              min="0"
-              max="200"
-              step="5"
-              value={Math.round(draft.micVolume * 100)}
-              oninput={(e) => {
-                draft.micVolume = Number(e.currentTarget.value) / 100;
-                change();
-              }}
-            />
-          </label>
-
-          {@render toggle(
-            "noiseSuppression",
-            "Supressor de ruído",
-            "Tira ventilador, teclado e barulho de fundo da sua voz (RNNoise).",
-          )}
-          {@render toggle(
-            "cutQuiet",
-            "Cortar sons baixos",
-            "Fecha o microfone quando o som é baixo demais pra ser fala, como mastigação. Desligado, ele capta tudo.",
-          )}
-          {#if draft.cutQuiet}
-            <label class="indent">
-              <span>Cortar o que ficar abaixo de</span>
-              <input
-                class="range"
-                type="range"
-                min={GATE_MIN}
-                max={GATE_MAX}
-                step="1"
-                bind:value={draft.gateThreshold}
-                oninput={change}
-              />
-              <span class="ends"><small>Corta pouco</small><small>Corta muito</small></span>
-              <span class="help">
-                Aperte "Testar microfone" e deixe o risco acima dos barulhos e abaixo da sua voz. Se o começo das frases sumir, corte menos.
-              </span>
-            </label>
-          {/if}
-
-          {@render device("Saída de som", "speakerId", settings.devices.speakers, "Saída")}
-          <div class="code-row">
-            <button class="small" onclick={testSound} disabled={playing}>
-              {playing ? "Tocando…" : "Testar som"}
-            </button>
-            {#if soundError}
-              <span class="error" role="alert">{soundError}</span>
-            {:else}
-              <span class="help">Toca na saída escolhida aqui em cima, antes mesmo de aplicar.</span>
-            {/if}
-          </div>
-          {@render toggle(
-            "channelSounds",
-            "Som de entrada e saída",
-            "Toca um aviso curto quando alguém entra ou sai do canal em que você está.",
-          )}
-
-          <fieldset>
-            <legend>Modo de voz</legend>
-            <label class="radio">
-              <input type="radio" name="modo" value="aberto" bind:group={draft.voiceMode} onchange={change} />
-              <span>
-                <strong>Microfone aberto</strong>
-                <small>Todo mundo ouve quando você fala.</small>
-              </span>
-            </label>
-            <label class="radio">
-              <input type="radio" name="modo" value="apertar" bind:group={draft.voiceMode} onchange={change} />
-              <span>
-                <strong>Apertar pra falar</strong>
-                <small>O microfone só abre enquanto você segura a tecla, mesmo dentro do jogo.</small>
-              </span>
-            </label>
-            {#if draft.voiceMode === "apertar"}
-              <div class="key">
-                <span>Tecla</span>
-                <button class="keycap" class:recording onclick={() => (recording = !recording)}>
-                  {recording ? "Aperte a tecla ou o botão do mouse… (Esc cancela)" : shortcutLabel(draft.pttKey)}
-                </button>
-              </div>
-              {#if errors.pttKey}<span class="error" role="alert">{errors.pttKey}</span>{/if}
-              <p class="hint">
-                Vale tecla ou botão lateral do mouse. O botão do mouse continua funcionando no jogo; já uma
-                tecla fica só pro Jambo Talk enquanto você está num canal, então escolha uma que você não
-                usa, como F8 ou uma do teclado numérico.
-              </p>
-            {/if}
-          </fieldset>
+        <!-- Sempre montada: ir em outro assunto não perde o código digitado. -->
+        <div class="tab" hidden={tab !== "grupo"}><AjustesGrupo onclose={tryClose} /></div>
+        {#if tab === "audio"}
+          <AjustesAudio bind:draft {errors} {device} {toggle} onchange={change} />
         {:else if tab === "video"}
           {@render device("Câmera", "camId", settings.devices.cams, "Câmera")}
           <label>
@@ -456,55 +175,8 @@
             "Animação de carregamento",
             "A Terra girando com um jambo em órbita enquanto conecta. Desligada, vira uma rodinha simples.",
           )}
-        {:else}
-          <div class="box">
-            <strong>Versão {updates.current ?? "…"}</strong>
-            <span class="help" role="status">
-              {#if updates.ready}
-                A versão {updates.version} já foi baixada.
-              {:else if updates.result === "procurando"}
-                Procurando…
-              {:else if updates.version}
-                Baixando a versão {updates.version}… {Math.round(updates.progress * 100)}%
-              {:else if updates.result === "atualizado"}
-                Você já está na versão mais nova.
-              {:else if updates.result === "falhou"}
-                Não consegui conferir agora. Confira a internet e tente de novo.
-              {:else}
-                O app procura sozinho ao abrir e a cada 6 horas.
-              {/if}
-            </span>
-            {#if updates.ready}
-              <button class="ghost" onclick={() => updates.installNow()} disabled={updates.installing}>
-                {updates.installing ? "Instalando…" : "Reiniciar agora"}
-              </button>
-            {:else}
-              <button
-                class="ghost"
-                onclick={() => updates.checkNow(true)}
-                disabled={updates.result === "procurando" || !!updates.version}
-              >
-                <Icon name="refresh" size={18} />
-                Procurar atualizações
-              </button>
-            {/if}
-          </div>
-          <div class="actions">
-            <button
-              class="ghost"
-              onclick={() => {
-                ui.showDiagnostics();
-                tryClose();
-              }}
-            >
-              <Icon name="refresh" size={18} />
-              Testar conexão
-            </button>
-            <button class="ghost" onclick={() => commands.logsOpen().catch((e) => console.warn(e))}>
-              <Icon name="download" size={18} />
-              Abrir pasta dos logs
-            </button>
-          </div>
+        {:else if tab === "sobre"}
+          <AjustesSobre onclose={tryClose} />
         {/if}
 
         {#if (tab === "audio" || tab === "video") && !settings.devices.mics.some((d) => d.label)}
@@ -542,33 +214,84 @@
       {/if}
     </footer>
   </div>
-</div>
+</Dialog>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(6, 3, 5, 0.7);
+  /* O que as abas têm em comum, pra não repetir em cada arquivo. O :where não
+     pesa na conta: a regra de dentro da aba sempre ganha destas. */
+  :global {
+    :where(.ajustes) label {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-soft);
+    }
+    :where(.ajustes) .hint {
+      margin: 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    :where(.ajustes) .box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--raised);
+    }
+    :where(.ajustes) .code-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    :where(.ajustes) .small {
+      flex-shrink: 0;
+      height: 32px;
+      padding: 0 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--side);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    :where(.ajustes) .ghost {
+      align-self: flex-start;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 99px;
+      border: 1px solid var(--line);
+      background: transparent;
+      font-weight: 700;
+    }
+    :where(.ajustes) .small:disabled,
+    :where(.ajustes) .ghost:disabled {
+      opacity: 0.5;
+    }
+    :where(.ajustes) .help {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    :where(.ajustes) .error {
+      color: var(--pink-soft);
+      font-size: 12px;
+    }
+    :where(.ajustes) .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
   }
-  .dialog {
-    width: min(700px, calc(100% - 32px));
-    height: min(620px, calc(100vh - 48px));
+
+  .ajustes {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
-    border-radius: 14px;
-    background: var(--side);
-    border: 1px solid var(--line);
-  }
-  header {
-    display: flex;
-    align-items: center;
-    padding: 20px 24px 16px;
-    border-bottom: 1px solid var(--line-soft);
   }
   .columns {
     flex: 1;
@@ -600,6 +323,9 @@
     background: var(--selected);
     color: var(--ink);
   }
+  .tab:not([hidden]) {
+    display: contents;
+  }
   .content {
     flex: 1;
     min-width: 0;
@@ -608,27 +334,6 @@
     flex-direction: column;
     gap: 16px;
     padding: 20px 24px;
-  }
-  h2 {
-    flex: 1;
-    margin: 0;
-    font: 700 20px/1.2 var(--font-title);
-  }
-  .close {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    display: flex;
-    padding: 6px;
-    border-radius: 8px;
-  }
-  label {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ink-soft);
   }
   select {
     width: 100%;
@@ -645,149 +350,6 @@
     color: var(--ink);
     font: inherit;
     text-overflow: ellipsis;
-  }
-  .hint {
-    margin: 0;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .box {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 12px;
-    border-radius: 10px;
-    background: var(--raised);
-  }
-  .caption {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ink-soft);
-  }
-  .code-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .code-row code,
-  .code-row input {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-    font-size: 13px;
-  }
-  .code-row input {
-    height: 36px;
-    padding: 0 10px;
-    border-radius: 8px;
-    border: 1px solid #3b2630;
-    background: var(--bg);
-    color: var(--ink);
-  }
-  .small {
-    flex-shrink: 0;
-    height: 32px;
-    padding: 0 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--side);
-    font-size: 12px;
-    font-weight: 700;
-  }
-  .small.main {
-    border-color: var(--jambo);
-    background: var(--jambo);
-    color: #fff;
-  }
-  .small:disabled,
-  .ghost:disabled {
-    opacity: 0.5;
-  }
-  .help {
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .done {
-    color: var(--leaf);
-    font-size: 12px;
-  }
-  .error {
-    color: var(--pink-soft);
-    font-size: 12px;
-  }
-  .range {
-    accent-color: var(--jambo);
-  }
-  .indent {
-    padding-left: 42px;
-  }
-  .ends {
-    display: flex;
-    justify-content: space-between;
-    margin-top: -4px;
-    color: var(--muted);
-    font-weight: 400;
-  }
-  fieldset {
-    margin: 0;
-    padding: 12px;
-    border: 1px solid var(--line-soft);
-    border-radius: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  legend {
-    padding: 0 6px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ink-soft);
-  }
-  .radio {
-    flex-direction: row;
-    align-items: flex-start;
-    gap: 12px;
-    cursor: pointer;
-  }
-  .radio input {
-    flex-shrink: 0;
-    width: 18px;
-    height: 18px;
-    margin-top: 2px;
-    accent-color: var(--jambo);
-  }
-  .radio span {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .radio small {
-    font-weight: 400;
-    color: var(--muted);
-  }
-  .key {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .keycap {
-    min-width: 120px;
-    height: 36px;
-    padding: 0 14px;
-    border: 1px solid var(--line);
-    border-bottom-width: 3px;
-    border-radius: 8px;
-    background: var(--bg);
-    font-weight: 700;
-  }
-  .keycap.recording {
-    border-color: var(--jambo);
-    color: var(--pink-soft);
   }
   .switch {
     flex-direction: row;
@@ -813,11 +375,6 @@
   .switch small {
     font-weight: 400;
     color: var(--muted);
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
   }
   footer {
     display: flex;
@@ -851,17 +408,5 @@
   }
   .apply:disabled {
     opacity: 0.45;
-  }
-  .ghost {
-    align-self: flex-start;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    height: 40px;
-    padding: 0 16px;
-    border-radius: 99px;
-    border: 1px solid var(--line);
-    background: transparent;
-    font-weight: 700;
   }
 </style>

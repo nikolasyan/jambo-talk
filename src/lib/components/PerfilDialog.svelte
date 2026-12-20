@@ -5,6 +5,7 @@
   import { avatarFromFile } from "../image";
   import { profile } from "../stores/profile.svelte";
   import Avatar from "./Avatar.svelte";
+  import Dialog from "./Dialog.svelte";
   import Icon from "./Icon.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
@@ -41,86 +42,44 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && onclose()} />
+<Dialog title="Seu perfil" width={400} compact {onclose}>
+  <form onsubmit={submit}>
+    <label class="photo" title="Trocar a foto">
+      <input type="file" accept="image/*" onchange={pick} class="sr-only" />
+      <Avatar id={profile.id} name={name || "?"} {avatar} size={96} ground="var(--side)" />
+      <span class="badge"><Icon name="image-plus" size={16} /></span>
+      <span class="sr-only">Trocar a foto</span>
+    </label>
+    <div class="photo-actions">
+      <span>Clique na foto pra trocar</span>
+      {#if avatar}
+        <button type="button" class="link" onclick={() => (avatar = null)}>Tirar a foto</button>
+      {/if}
+    </div>
 
-<div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Seu perfil" tabindex="-1">
-    <form onsubmit={submit}>
-      <header>
-        <h2>Seu perfil</h2>
-        <button type="button" class="close" aria-label="Fechar" onclick={onclose}><Icon name="x" /></button>
-      </header>
+    <label class="field">
+      <span>Seu nome</span>
+      <input bind:value={name} maxlength="32" autocomplete="nickname" />
+    </label>
 
-      <label class="photo" title="Trocar a foto">
-        <input type="file" accept="image/*" onchange={pick} class="sr-only" />
-        <Avatar id={profile.id} name={name || "?"} {avatar} size={96} ground="var(--side)" />
-        <span class="badge"><Icon name="image-plus" size={16} /></span>
-        <span class="sr-only">Trocar a foto</span>
-      </label>
-      <div class="photo-actions">
-        <span>Clique na foto pra trocar</span>
-        {#if avatar}
-          <button type="button" class="link" onclick={() => (avatar = null)}>Tirar a foto</button>
-        {/if}
-      </div>
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-      <label class="field">
-        <span>Seu nome</span>
-        <input bind:value={name} maxlength="32" autocomplete="nickname" />
-      </label>
-
-      {#if error}<p class="error" role="alert">{error}</p>{/if}
-
-      <footer>
-        <button type="button" class="ghost" onclick={onclose}>Cancelar</button>
-        <button type="submit" class="primary" disabled={!name.trim() || saving}>
-          {saving ? "Salvando…" : "Salvar"}
-        </button>
-      </footer>
-    </form>
-  </div>
-</div>
+    <footer>
+      <button type="button" class="ghost" onclick={onclose}>Cancelar</button>
+      <button type="submit" class="primary" disabled={!name.trim() || saving}>
+        {saving ? "Salvando…" : "Salvar"}
+      </button>
+    </footer>
+  </form>
+</Dialog>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(6, 3, 5, 0.7);
-  }
-  .dialog {
-    width: min(400px, calc(100% - 32px));
-  }
   form {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 14px;
-    padding: 24px;
-    border-radius: 14px;
-    background: var(--side);
-    border: 1px solid var(--line);
-  }
-  header {
-    align-self: stretch;
-    display: flex;
-    align-items: center;
-  }
-  h2 {
-    flex: 1;
-    margin: 0;
-    font: 700 20px/1.2 var(--font-title);
-  }
-  .close {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    display: flex;
-    padding: 6px;
-    border-radius: 8px;
+    padding: 14px 24px 24px;
   }
   .photo {
     position: relative;

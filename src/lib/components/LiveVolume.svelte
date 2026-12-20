@@ -3,6 +3,7 @@
    * Volume do som da tela de alguém, no canto do quadro. O botão silencia e
    * volta ao volume de antes; a barra aparece ao passar o mouse. Só muda pra você.
    */
+  import { rememberVolume, volumeBefore } from "../liveMute";
   import { MAX_LIVE_VOLUME } from "../rtc/playback";
   import { settings } from "../stores/settings.svelte";
   import Icon from "./Icon.svelte";
@@ -11,14 +12,13 @@
 
   const volume = $derived(settings.liveVolumeOf(id));
   const percent = $derived(Math.round(volume * 100));
-  let before = 1;
 
   function toggle() {
     if (volume > 0) {
-      before = volume;
+      rememberVolume(id, volume);
       settings.setLiveVolumeOf(id, 0);
     } else {
-      settings.setLiveVolumeOf(id, before);
+      settings.setLiveVolumeOf(id, volumeBefore(id));
     }
   }
 </script>
@@ -39,6 +39,8 @@
         max={MAX_LIVE_VOLUME * 100}
         step="5"
         value={percent}
+        onfocus={() => rememberVolume(id, volume)}
+        onpointerdown={() => rememberVolume(id, volume)}
         oninput={(e) => settings.setLiveVolumeOf(id, Number(e.currentTarget.value) / 100)}
         aria-label={`Volume da tela de ${name}`}
       />

@@ -55,6 +55,9 @@ export function micErrorText(e: unknown): string {
   if (name === "NotReadableError") {
     return "O microfone está ocupado ou travado. Feche outros apps que usam ele (Discord, Meet) e tente de novo.";
   }
+  if (name === "TimeoutError") {
+    return "O microfone não respondeu. Veja se o Windows está pedindo permissão ou desconecte e conecte ele de novo.";
+  }
   return `Não consegui abrir o microfone (${name || String(e)}).`;
 }
 
