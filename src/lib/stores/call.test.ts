@@ -29,6 +29,13 @@ const fake = vi.hoisted(() => {
     captures: 0,
     /** A tecla do apertar pra falar. */
     press: null as null | ((down: boolean) => void),
+    /** O que a malha conta de mim pros outros, e por onde chega o dos outros. */
+    pulse: { talking: false, viewing: [] as string[] },
+    hooks: null as null | { onPulse: (id: string, p: { talking: boolean; viewing: string[] }) => void },
+    /** Os sons de interação, e a tela que o seletor devolve. */
+    touches: [] as string[],
+    silence: null as string | null,
+    lines: [] as { o: string }[],
     /** Que vídeos a malha diz que chegam. */
     video: { cam: false, screen: false },
     keys: new Set<string>(),
@@ -49,6 +56,7 @@ vi.mock("../api", () => ({
     channelLeave: async () => void fake.log.push("rust sai"),
     mediaStateSet: async (mic: boolean) => void fake.log.push(`mic ${mic}`),
     signalSend: async () => {},
+    metricsWrite: async (line: { o: string }) => void fake.lines.push(line),
   },
   shortcut: {
     hold: async (key: string, onChange: (down: boolean) => void) => {
@@ -63,6 +71,7 @@ vi.mock("../api", () => ({
 vi.mock("../rtc/speaker", () => ({
   CHIME_WAIT_MS: 5000,
   checkSpeaker: async () => {},
+  playTouch: async (_: unknown, which: string) => void fake.touches.push(which),
   playChannelSound: async (_: unknown, which: string) => {
     fake.log.push(`toca ${which}`);
     await fake.step("chime");
@@ -74,7 +83,10 @@ vi.mock("./jambos.svelte", () => ({ jambos: { clear() {}, receive() {}, onHit: n
 vi.mock("../rtc/mesh", () => ({
   Mesh: class {
     ids: string[] = [];
-    constructor(_: string, __: unknown, ___: unknown, private hooks: { onClosed: (id: string) => void }) {}
+    constructor(_: string, __: unknown, ___: unknown, private hooks: { onClosed: (id: string) => void }) {
+      fake.hooks = hooks as unknown as typeof fake.hooks;
+      fake.pulse = { talking: false, viewing: [] };
+    }
     reconcile(ids: string[]) {
       for (const id of this.ids) if (!ids.includes(id)) this.hooks.onClosed(id);
       if (ids.join() !== this.ids.join()) fake.log.push(`malha [${ids}]`);
@@ -85,6 +97,8 @@ vi.mock("../rtc/mesh", () => ({
     setVideo() {}
     setVideoBitrate() {}
     syncWants() {}
+    setPulse = (change: object) => void Object.assign(fake.pulse, change);
+    numbers = async () => ({});
     closeAll() {
       fake.log.push("malha fecha");
     }
@@ -103,12 +117,13 @@ vi.mock("../rtc/media", async (original) => {
     };
     return { getTracks: () => [track], getVideoTracks: () => [track], getAudioTracks: () => [] };
   };
-  return { ...(await original<object>()), getCamera: capture, getScreen: capture };
+  return { ...(await original<object>()), getCamera: async () => { if (fake.fail.camera) throw fake.fail.camera; return capture(); }, getScreen: async () => ({ stream: await capture(), silence: fake.silence }) };
 });
 vi.mock("../rtc/audio", () => ({
   MicPipeline: class {
     stream = {};
     asked: string | null = null;
+    using: string | null = null;
     onLost: ((label: string) => void) | null = null;
     /** Como uma trilha nasce: ligada. Quem quiser mudo tem que calar. */
     enabled = true;
@@ -133,7 +148,7 @@ vi.mock("../rtc/audio", () => ({
       if (mine !== this.turn) return false;
       if (!this.raw) fake.open += 1;
       this.raw = id ?? "padrão";
-      this.asked = id;
+      this.asked = this.using = id;
       fake.log.push("mic aberto");
       return true;
     }
@@ -164,6 +179,7 @@ vi.mock("../rtc/audio", () => ({
 
 import { call } from "./call.svelte";
 import { group } from "./group.svelte";
+import { profile } from "./profile.svelte";
 import { settings } from "./settings.svelte";
 
 const person = (id: string, channel: string | null, online = true): MemberView => ({
@@ -193,9 +209,11 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] });
   for (const level of ["info", "warn"] as const) vi.spyOn(console, level).mockImplementation(() => {});
   group.channels = [{ id: "geral", name: "Geral" }, { id: "jogos", name: "Jogos" }] as typeof group.channels;
-  Object.assign(settings, { channelSounds: true, voiceMode: "aberto", micId: null });
+  Object.assign(settings, { channelSounds: true, touchSounds: true, voiceMode: "aberto", micId: null, videoOnClick: false });
+  profile.id = "eu";
   presence();
-  fake.log.length = 0;
+  fake.log.length = fake.touches.length = fake.lines.length = 0;
+  fake.silence = null;
 });
 afterEach(async () => {
   fake.ms = { join: 1, mic: 10, chime: 700, ptt: 1 };
@@ -667,5 +685,278 @@ describe("entradas e saídas que se cruzam", () => {
     presence();
     await run(2000);
     expect(call.channel).toBeNull();
+  });
+});
+
+describe("borda no apertar pra falar", () => {
+  it("a minha acende com a tecla, mesmo em silêncio, e conta pros outros", async () => {
+    settings.voiceMode = "apertar";
+    await enter();
+    fake.press!(true);
+    expect([call.speaking[profile.id], fake.pulse.talking]).toEqual([true, true]);
+    fake.press!(false);
+    expect([!!call.speaking[profile.id], fake.pulse.talking]).toEqual([false, false]);
+    await call.toggleMute();
+    fake.press!(true);
+    expect([!!call.speaking[profile.id], fake.pulse.talking]).toEqual([false, false]);
+  });
+
+  it("com microfone aberto, silêncio não acende nada", async () => {
+    await enter();
+    expect([heard(), !!call.speaking[profile.id], fake.pulse.talking]).toEqual([true, false, false]);
+  });
+
+  it("a do outro acende e apaga pelo aviso dele", async () => {
+    await enter();
+    presence(person("ana", "geral"));
+    fake.hooks!.onPulse("ana", { talking: true, viewing: [] });
+    expect(call.speaking.ana).toBe(true);
+    fake.hooks!.onPulse("ana", { talking: false, viewing: [] });
+    expect(!!call.speaking.ana).toBe(false);
+    fake.hooks!.onPulse("ana", { talking: true, viewing: [] });
+    presence(); // Saiu com a tecla apertada.
+    expect(!!call.speaking.ana).toBe(false);
+  });
+});
+
+describe("quem está assistindo", () => {
+  const live = (id: string) => ({ ...person(id, "geral"), screen: true });
+  const watching = (id: string) => call.viewersOf(id).map((m) => m.id);
+
+  it("conta a tela que eu recebo, e para 30 s depois de esconder a janela", async () => {
+    await enter();
+    presence(live("ana"), person("bia", "geral"));
+    expect([fake.pulse.viewing, watching("ana")]).toEqual([["ana"], ["eu"]]);
+    call.setWindowShown(false);
+    await run(20_000);
+    call.setWindowShown(true); // Só uma olhada em outra janela.
+    await run(60_000);
+    expect(fake.pulse.viewing).toEqual(["ana"]);
+    call.setWindowShown(false);
+    await run(31_000);
+    expect([fake.pulse.viewing, watching("ana")]).toEqual([[], []]);
+    call.setWindowShown(true);
+    expect(fake.pulse.viewing).toEqual(["ana"]);
+    presence(person("ana", "geral"), person("bia", "geral"));
+    expect(fake.pulse.viewing).toEqual([]);
+  });
+
+  it("com ver só ao clicar, só depois do clique", async () => {
+    settings.videoOnClick = true;
+    await enter();
+    presence(live("ana"));
+    expect(fake.pulse.viewing).toEqual([]);
+    call.setWatching("ana", "screen", true);
+    expect(fake.pulse.viewing).toEqual(["ana"]);
+    call.setWatching("ana", "screen", false);
+    expect(fake.pulse.viewing).toEqual([]);
+    expect(fake.touches).toEqual(["assistir", "desligou"]);
+  });
+
+  it("na minha tela: som quando entra e sai, menos pra quem já estava ou saiu do canal", async () => {
+    await enter();
+    presence(person("ana", "geral"), person("bia", "geral"));
+    void call.toggleScreen();
+    await run(100);
+    fake.touches.length = 0;
+    fake.hooks!.onPulse("ana", { talking: false, viewing: ["eu"] });
+    await run(4000);
+    expect([watching("eu"), fake.touches]).toEqual([["ana"], []]);
+    fake.hooks!.onPulse("bia", { talking: false, viewing: ["eu"] });
+    await run(1000);
+    expect([watching("eu"), fake.touches]).toEqual([["ana", "bia"], ["plateia_entrou"]]);
+    fake.hooks!.onPulse("bia", { talking: false, viewing: [] });
+    await run(1000);
+    expect(fake.touches).toEqual(["plateia_entrou", "plateia_saiu"]);
+    presence(person("bia", "geral"));
+    await run(1000);
+    expect([watching("eu"), fake.touches.length]).toEqual([[], 2]);
+    // Voltou sem abrir a tela: não conta o que via antes de sair.
+    presence(person("ana", "geral"), person("bia", "geral"));
+    await run(1000);
+    expect(watching("eu")).toEqual([]);
+  });
+});
+
+describe("avisos da chamada", () => {
+  it("o aviso da câmera some quando ela abre", async () => {
+    await enter();
+    fake.fail.camera = new DOMException("", "NotReadableError");
+    void call.toggleCam();
+    await run(100);
+    expect([call.camOn, call.error]).toEqual([false, expect.stringMatching(/câmera/)]);
+    fake.fail.camera = undefined;
+    void call.toggleCam();
+    await run(100);
+    expect([call.camOn, call.error]).toEqual([true, null]);
+  });
+
+  it("clicar num canal que sumiu não apaga o aviso do microfone", async () => {
+    fake.fail.mic = new DOMException("", "NotFoundError");
+    await enter();
+    const { channels } = group;
+    group.channels = [{ id: "geral", name: "Geral" }];
+    await call.join("apagado");
+    expect([call.channel, call.error]).toEqual(["geral", "Esse canal não existe mais."]);
+    group.channels = channels;
+    fake.fail.mic = undefined;
+    void call.toggleMute();
+    await run(1000);
+    expect([call.micMissing, call.error]).toEqual([false, null]);
+  });
+});
+
+describe("Ajustes", () => {
+  it("aplicar grava todos os campos", async () => {
+    const before = settings.snapshot();
+    const devices = ["micId", "camId", "speakerId"];
+    const next = Object.fromEntries(
+      Object.entries(before).map(([key, value]) => [
+        key,
+        devices.includes(key) ? value
+        : typeof value === "boolean" ? !value
+        : typeof value === "number" ? value - 0.5
+        : key.endsWith("Quality") ? "leve"
+        : key === "voiceMode" ? "apertar"
+        : key === "pttKey" ? "F9"
+        : value,
+      ]),
+    ) as typeof before;
+    const applied = call.applySettings(next);
+    await run(100);
+    expect(await applied).toEqual({});
+    expect(settings.snapshot()).toEqual(next);
+    expect(JSON.parse(localStorage.getItem("jambo.settings")!)).toEqual(next);
+    void call.applySettings(before);
+    await run(100);
+    expect(settings.snapshot()).toEqual(before);
+  });
+});
+
+describe("tela sem som", () => {
+  it.each([["protegido", /eco/], ["sem-suporte", /WebView2/], ["windows-10", /Windows 11/], ["janela-do-app", /voz da galera/]])("%s: diz o motivo até fechar ou parar", async (why, text) => {
+    await enter();
+    fake.silence = why;
+    void call.toggleScreen();
+    await run(60_000);
+    expect(call.screenNote).toMatch(text);
+    call.dismissScreenNote();
+    expect(call.screenNote).toBeNull();
+    await call.toggleScreen();
+    void call.toggleScreen();
+    await run(100);
+    expect(call.screenNote).toMatch(text);
+    await call.toggleScreen();
+    expect(call.screenNote).toBeNull();
+  });
+
+  it("opção não marcada: só uma dica, que some", async () => {
+    await enter();
+    fake.silence = "nao-marcado";
+    void call.toggleScreen();
+    await run(1000);
+    expect(call.screenNote).toMatch(/opção de áudio/);
+    await run(15_000);
+    expect(call.screenNote).toBeNull();
+  });
+});
+
+describe("aparelhos que mudam no meio da chamada", () => {
+  const plug = (...ids: string[]) => {
+    settings.devices = { mics: ids.map((deviceId) => ({ deviceId }) as MediaDeviceInfo), cams: [], speakers: [] };
+    settings.onDevices();
+  };
+  afterEach(() => void (settings.devices = { mics: [], cams: [], speakers: [] }));
+
+  it("no padrão do Windows, vai atrás do padrão novo sem mexer no mudo", async () => {
+    await enter();
+    call.defaultMicMoved();
+    await run(100);
+    expect(fake.log.filter((l) => l === "mic abrindo")).toHaveLength(1);
+    expect([call.micOn, call.muted, heard(), fake.open]).toEqual([true, false, true, 1]);
+    await call.toggleMute();
+    call.defaultMicMoved();
+    await run(100);
+    expect([call.muted, heard()]).toEqual([true, false]);
+  });
+
+  it("com outro escolhido, o padrão pode mudar à vontade", async () => {
+    settings.micId = "headset";
+    await enter();
+    call.defaultMicMoved();
+    plug("headset", "mesa");
+    await run(100);
+    expect([fake.log.filter((l) => l === "mic abrindo"), call.micInUse]).toEqual([[], "headset"]);
+  });
+
+  it("o escolhido sumiu e voltou: volta pra ele, ainda no mudo até clicar", async () => {
+    settings.micId = "headset";
+    await enter();
+    fake.mic!.lose();
+    plug("mesa");
+    await run(100);
+    expect(call.micInUse).toBe("padrão");
+    plug("mesa", "headset");
+    await run(100);
+    expect([call.micInUse, call.muted, heard()]).toEqual(["headset", true, false]);
+    await call.toggleMute();
+    expect(heard()).toBe(true);
+  });
+
+  it("o padrão novo não abre: segue falando pelo de antes", async () => {
+    await enter();
+    fake.fail.mic = new DOMException("", "NotReadableError");
+    call.defaultMicMoved();
+    await run(100);
+    expect([call.micOn, call.micOpening, heard()]).toEqual([true, false, true]);
+  });
+
+  it("fora da chamada não abre nada", async () => {
+    call.defaultMicMoved();
+    plug("headset");
+    await run(100);
+    expect(fake.open).toBe(0);
+  });
+
+  it("saída desconectada: usa a padrão, avisa e volta sozinha", async () => {
+    settings.speakerId = "caixa";
+    await enter();
+    const outs = (...ids: string[]) => {
+      settings.devices = { mics: [], cams: [], speakers: ids.map((deviceId) => ({ deviceId }) as MediaDeviceInfo) };
+      settings.onDevices();
+    };
+    outs(""); // Sem permissão, a lista não tem ids: não dá pra dizer que sumiu.
+    expect([settings.speakerInUse, call.error]).toEqual(["caixa", null]);
+    outs("fone");
+    expect(settings.speakerInUse).toBeNull();
+    expect(call.error).toMatch(/padrão do Windows/);
+    outs("fone", "caixa");
+    expect([settings.speakerInUse, call.error]).toEqual(["caixa", null]);
+    settings.speakerId = null;
+  });
+});
+
+describe("sons de interação e registro", () => {
+  it("ligar e desligar tocam; desligados em Ajustes ou com o áudio desligado, não", async () => {
+    await enter();
+    fake.touches.length = 0;
+    await call.toggleMute();
+    await call.toggleMute();
+    await call.toggleDeafen();
+    call.touch("assistir");
+    await call.toggleDeafen();
+    expect(fake.touches).toEqual(["desligou", "ligou", "desligou", "ligou"]);
+    settings.touchSounds = false;
+    await call.toggleMute();
+    await call.toggleMute();
+    expect(fake.touches).toHaveLength(4);
+  });
+
+  it("uma linha ao entrar, uma a cada 10 s e uma ao sair", async () => {
+    void call.join("geral");
+    await run(25_000);
+    void call.leave();
+    await run(30_000);
+    expect(fake.lines.map((l) => l.o)).toEqual(["entrou", "medida", "medida", "saiu"]);
   });
 });

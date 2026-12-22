@@ -19,6 +19,7 @@
   async function pick(event: Event) {
     const file = (event.currentTarget as HTMLInputElement).files?.[0];
     if (!file) return;
+    error = null;
     try {
       avatar = await avatarFromFile(file);
     } catch {

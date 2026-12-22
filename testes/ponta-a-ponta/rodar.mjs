@@ -6,7 +6,8 @@ import { build } from "vite";
 import { abrir, sono } from "./navegador.mjs";
 
 const TEMPORARIA = path.resolve("node_modules/.cache/ponta-a-ponta");
-const DIST = path.join(TEMPORARIA, "dist");
+/** Uma por execução, pra dar pra rodar cenários ao mesmo tempo em terminais separados. */
+const DIST = path.join(TEMPORARIA, `dist-${process.pid}`);
 /** Quem tem o id menor manda recomeçar; o outro obedece. Os dois lados contam. */
 const PAPEIS = [["aaaa", "zzzz"], ["zzzz", "aaaa"]];
 
@@ -222,6 +223,118 @@ const CENARIOS = {
     await sono(2500);
     confere((await a.ve("teclas.join()")) === "F8" && (await a.ve("t.erro()")) === "", "e na volta registra de novo");
   },
+
+  async borda(app) {
+    const [a, b] = await dupla(app, PAPEIS[0], { voz: "apertar", microfone: "silencio" });
+    confere(!(await a.ve("t.borda('aaaa')")) && !(await b.ve("t.borda('aaaa')")), "tecla solta: tudo apagado");
+    await a.ve("tecla(true)");
+    const minha = await a.ate("t.borda('aaaa')", 1000);
+    const dele = await b.ate("t.borda('aaaa')", 1000);
+    confere(minha !== null && dele !== null, "tecla apertada, sem som nenhum: acende nos dois", `${minha} e ${dele} ms`);
+    await sono(9000);
+    confere((await a.ve("t.borda('aaaa')")) && (await b.ve("t.borda('aaaa')")), "e segue acesa enquanto segura");
+    await b.foto("borda");
+    await a.ve("tecla(false)");
+    confere((await a.ate("!t.borda('aaaa')", 1000)) !== null && (await b.ate("!t.borda('aaaa')", 1000)) !== null, "soltou: apaga nos dois");
+  },
+
+  async plateia(app) {
+    const [a, b] = await dupla(app);
+    const c = await app.pessoa("mmmm");
+    await c.ve("t.entrar()");
+    await c.ate("conexoes.length === 2 && conexoes.every((x) => x.connectionState === 'connected')", 15_000);
+    await a.ve("t.tela()");
+    const ve = (p) => p.ate("t.plateia('aaaa').includes('zzzz') || t.plateia('aaaa').includes('você')", 8000);
+    confere((await ve(a)) !== null && (await ve(b)) !== null, "quem recebe a tela aparece", await a.ve("t.plateia('aaaa')"));
+    confere((await b.ate("t.plateia('aaaa').includes('mmmm')", 8000)) !== null, "e um espectador vê o outro", await b.ve("t.plateia('aaaa')"));
+    await sono(4000);
+    confere(!(await a.ve("toques.join()")).includes("plateia"), "quem já estava no canal não faz som", await a.ve("toques.join()"));
+    await b.foto("plateia");
+    await a.foto("plateia");
+    confere((await b.ve("t.saidas().length")) === 6, "a voz de dois e o som da tela tocam em separado", await b.ve("t.saidas().length"));
+    const normal = await b.ve("t.somDaTela()");
+    const mexeu = await b.ve("t.volumeDaTela('aaaa', 400)");
+    await sono(300);
+    const alto = await b.ve("t.somDaTela()");
+    confere(mexeu && alto > normal * 3.2 && normal > 0.02, "a barra de volume da tela está à vista e vai a 400%", `${normal.toFixed(3)} → ${alto.toFixed(3)}`);
+    await b.foto("volume");
+    await b.ve("document.querySelector('[data-tile=\"aaaa:screen\"] .tile').click()");
+    await sono(500);
+    const coberto = await b.ve(`(() => {
+      const barra = document.querySelector("[data-tile='aaaa:screen'] input[type=range]");
+      const r = barra.getBoundingClientRect();
+      return [0.05, 0.5, 0.95].some((x) => document.elementFromPoint(r.x + r.width * x, r.y + r.height / 2) !== barra);
+    })()`);
+    confere(coberto === false, "no modo expandido, nada cobre a barra de volume");
+    await b.foto("expandido");
+    await b.ve("document.querySelector('[data-tile=\"aaaa:screen\"] .tile').click()");
+    await c.ve("t.sair()");
+    confere((await a.ate("!t.plateia('aaaa').includes('mmmm')", 8000)) !== null, "saiu do canal: some da plateia");
+    await a.ve("t.tela()");
+    await sono(1500);
+    for (const [tela, texto] of [["eco", /eco/], ["sem", /opção de áudio/]]) {
+      await a.ve(`tela = "${tela}"; t.tela()`);
+      await a.ate("!!document.querySelector('.note')", 5000);
+      const nota = await a.ve("document.querySelector('.note')?.textContent.trim() ?? ''");
+      confere(texto.test(nota), `tela "${tela}": avisa o motivo`, nota);
+      await a.foto(`aviso-${tela}`);
+      confere((await b.ate("!!document.querySelector('.no-sound')?.checkVisibility({ visibilityProperty: true })", 8000)) !== null, "e quem assiste vê que ela está sem som");
+      await b.foto(`sem-som-${tela}`);
+      await a.ve("t.tela()");
+      await sono(1000);
+    }
+  },
+
+  async numeros(app) {
+    const [a, b] = await dupla(app);
+    await a.ve("t.tela()");
+    await b.ate("t.plateia('aaaa').includes('você')", 8000);
+    const clica = (texto) =>
+      b.ve(`[...document.querySelectorAll("button")].find((x) => x.textContent.trim() === "${texto}" || x.title === "${texto}" || x.ariaLabel === "${texto}")?.click()`);
+    const painel = "document.querySelector('dialog[open]')?.innerText ?? ''";
+    await clica("Conexões");
+    await b.ate(`/Conexão boa/.test(${painel})`, 5000);
+    confere(!/dB/.test(await b.ve(painel)), "Conexões abre sem os números");
+    await clica("Ver números");
+    const pronto = await b.ate(`/Som da tela\\s+volume de/.test(${painel}) && /Tela que chega\\s+\\d+ ×/.test(${painel})`, 10_000);
+    confere(pronto !== null, "e mostra a tela e o som que chegam", (await b.ve(painel)).replace(/\s+/g, " "));
+    const db = async () => Number((await b.ve(painel)).match(/Som da tela\s+volume de (-?\d+)/)?.[1]);
+    const antes = await db();
+    await b.foto("numeros");
+    await b.ve("t.volumeDaTela('aaaa', 400)");
+    await sono(4500);
+    const depois = await db();
+    confere(Math.abs(antes - depois) <= 1, "o volume é o que chega, sem contar a barra daqui", `${antes} → ${depois} dB`);
+    const cabe = await b.ve("(() => { const d = document.querySelector('dialog[open] .panel'); return d.scrollWidth <= d.clientWidth && d.getBoundingClientRect().bottom <= innerHeight; })()");
+    confere(cabe, "cabe na menor janela");
+    await clica("Esconder números");
+    confere((await b.ate(`!/dB/.test(${painel})`, 2000)) !== null, "e esconde de novo");
+  },
+
+  async registro(app) {
+    const [a, b] = await dupla(app);
+    await a.ve("t.tela()");
+    const tem = (lado) => `registro.some((l) => l.pessoas.some((p) => p.${lado}.length))`;
+    // Uma linha a cada 10 s, e o vídeo só entra na segunda em que aparece.
+    const [recebe, manda] = await Promise.all([b.ate(tem("in"), 32_000), a.ate(tem("out"), 32_000)]);
+    const linha = await b.ve("JSON.stringify(registro.at(-1))");
+    confere(recebe !== null && manda !== null, "os números do vídeo entram dos dois lados", linha);
+    confere(!/\d+\.\d+\.\d+\.\d+|aaaa-|"name"/.test(linha), "sem IP nem nome");
+  },
+
+  async aparelhos(app) {
+    const [a, b] = await dupla(app);
+    const saida = await a.ve("t.escolher('Saída de som', 2)");
+    confere(!!saida && (await a.ve("t.saidas()")).every((s) => s === saida), "outra saída: a voz e o elemento do cancelamento de eco vão juntos", JSON.stringify(await a.ve("t.saidas()")));
+    await a.foto("ajustes");
+    const antes = await a.ve("t.trilhas()");
+    const mic = await a.ve("t.escolher('Microfone', 2)");
+    confere(!!mic && (await a.ve("t.trilhas()")) === mic && mic !== antes, "outro microfone no meio da chamada");
+    confere((await b.ve("t.volume()")) > 0.05 && (await a.ve("conexoes.length")) === 1, "o outro ouve o novo, na mesma conexão");
+    confere((await a.ve("t.micsAbertos()")) === 1, "e o antigo fechou");
+    await a.ve("t.escolher('Saída de som', 0)");
+    confere((await a.ve("t.saidas()")).every((s) => s === ""), "de volta à saída padrão");
+  },
 };
 
 const pedidos = process.argv.slice(2);
@@ -244,5 +357,6 @@ for (const nome of nomes) {
     await app.encerrar();
   }
 }
+fs.rmSync(DIST, { recursive: true, force: true });
 console.log(falhas ? `${falhas} falha(s)` : "Tudo certo.");
 process.exit(falhas ? 1 : 0);

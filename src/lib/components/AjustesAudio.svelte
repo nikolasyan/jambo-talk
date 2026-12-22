@@ -16,7 +16,7 @@
     errors: SettingsErrors;
     /** Campos iguais aos das outras abas, desenhados pelos Ajustes. */
     device: Snippet<[title: string, key: "micId" | "speakerId", list: MediaDeviceInfo[], what: string]>;
-    toggle: Snippet<[key: "noiseSuppression" | "cutQuiet" | "channelSounds", title: string, text: string]>;
+    toggle: Snippet<[key: "noiseSuppression" | "cutQuiet" | "channelSounds" | "touchSounds", title: string, text: string]>;
     onchange: () => void;
   };
   let { draft = $bindable(), errors, device, toggle, onchange }: Props = $props();
@@ -142,6 +142,11 @@
   "channelSounds",
   "Som de entrada e saída",
   "Toca um aviso curto quando alguém entra ou sai do canal em que você está.",
+)}
+{@render toggle(
+  "touchSounds",
+  "Sons de interação",
+  "Sons curtos ao ligar e desligar coisas, ao abrir uma tela e quando alguém começa ou para de ver a sua.",
 )}
 
 <fieldset>

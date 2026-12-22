@@ -1,11 +1,10 @@
 <script lang="ts">
   /**
-   * Volume de uma pessoa (0 a 400%) ou do som da tela dela (0 a 200%), só pra
-   * você. Abre com o botão direito em cima da pessoa, na barra de canais ou no
+   * Volume de uma pessoa ou do som da tela dela, de 0 a 400%, só pra você. Abre com o botão direito em cima da pessoa, na barra de canais ou no
    * quadro da chamada, ou em cima da tela compartilhada.
    */
   import { rememberVolume } from "../liveMute";
-  import { MAX_LIVE_VOLUME, MAX_VOLUME } from "../rtc/playback";
+  import { MAX_VOLUME } from "../rtc/playback";
   import { settings } from "../stores/settings.svelte";
   import type { VolumeKind } from "../stores/volumeMenu.svelte";
   import Icon from "./Icon.svelte";
@@ -14,7 +13,6 @@
   let { id, name, kind, x, y, onclose }: Props = $props();
 
   const title = $derived(kind === "tela" ? `Som da tela de ${name}` : `Volume de ${name}`);
-  const max = $derived(kind === "tela" ? MAX_LIVE_VOLUME : MAX_VOLUME);
 
   let root: HTMLDivElement | undefined = $state();
   const percent = $derived(Math.round((kind === "tela" ? settings.liveVolumeOf(id) : settings.volumeOf(id)) * 100));
@@ -47,7 +45,7 @@
     <input
       type="range"
       min="0"
-      max={max * 100}
+      max={MAX_VOLUME * 100}
       step="5"
       value={percent}
       onfocus={remember}

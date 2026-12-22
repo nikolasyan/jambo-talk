@@ -4,14 +4,22 @@
 //! recebendo a galera, como o Discord. Pra fechar de verdade, é o "Sair" do
 //! menu da bandeja. Um clique no ícone abre a janela de novo.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, Window, WindowEvent,
+    AppHandle, Emitter, Manager, Window, WindowEvent,
 };
 
 const OPEN: &str = "abrir";
 const QUIT: &str = "sair";
+
+/// Evento com `true` quando a janela aparece e `false` quando some (bandeja ou
+/// minimizada). O mesmo nome de `src/lib/api/events.ts`.
+const WINDOW_SHOWN: &str = "window_shown";
+
+static SHOWN: AtomicBool = AtomicBool::new(true);
 
 /// Cria o ícone e o menu da bandeja.
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
@@ -47,11 +55,28 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 
 /// Fechar a janela esconde em vez de sair.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
-    if let WindowEvent::CloseRequested { api, .. } = event {
-        api.prevent_close();
-        if let Err(err) = window.hide() {
-            tracing::warn!("não consegui esconder a janela: {err}");
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            match window.hide() {
+                Ok(()) => tell_shown(window.app_handle(), false),
+                Err(err) => tracing::warn!("não consegui esconder a janela: {err}"),
+            }
         }
+        // Minimizar e restaurar chegam como mudança de tamanho.
+        WindowEvent::Resized(_) => {
+            let shown =
+                window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+            tell_shown(window.app_handle(), shown);
+        }
+        _ => {}
+    }
+}
+
+/// Conta pro front se a janela está à vista, só quando muda.
+fn tell_shown(app: &AppHandle, shown: bool) {
+    if SHOWN.swap(shown, Ordering::Relaxed) != shown {
+        let _ = app.emit(WINDOW_SHOWN, shown);
     }
 }
 
@@ -61,5 +86,6 @@ pub fn show_main(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        tell_shown(app, true);
     }
 }

@@ -36,8 +36,14 @@
   }
 
   async function copy() {
-    await navigator.clipboard.writeText(code.trim()).catch(() => {});
-    copied = true;
+    error = null;
+    try {
+      await navigator.clipboard.writeText(code.trim());
+      copied = true;
+    } catch (e) {
+      console.warn("[entrar] copiar", e);
+      error = "Não consegui copiar. Selecione o código e aperte Ctrl+C.";
+    }
   }
   let saving = $state(false);
   let error = $state<string | null>(null);
@@ -45,6 +51,7 @@
   async function pick(event: Event) {
     const file = (event.currentTarget as HTMLInputElement).files?.[0];
     if (!file) return;
+    error = null;
     try {
       avatar = await avatarFromFile(file);
     } catch {

@@ -39,18 +39,11 @@ mod imp {
     use windows::{
         core::{Interface, PCWSTR},
         Win32::{
-            Foundation::CloseHandle,
             Media::Audio::{
-                eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
-                MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+                eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
+                IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
             },
-            System::{
-                Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
-                Diagnostics::ToolHelp::{
-                    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-                    TH32CS_SNAPPROCESS,
-                },
-            },
+            System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
         },
     };
 
@@ -82,79 +75,54 @@ mod imp {
     }
 
     /// Batiza as sessões de som do app em todas as saídas ativas. Devolve
-    /// quantas eram do app.
+    /// quantas eram do app. Uma saída que falha (sumiu bem agora, por exemplo)
+    /// não impede as outras.
     fn brand(
         enumerator: &IMMDeviceEnumerator,
         name: &[u16],
         icon: &[u16],
     ) -> windows::core::Result<usize> {
-        let family = our_processes();
+        let family = crate::processes::family();
         let mut count = 0;
         unsafe {
             let devices = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
             for d in 0..devices.GetCount()? {
-                let device = devices.Item(d)?;
-                let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-                let sessions = manager.GetSessionEnumerator()?;
-                for s in 0..sessions.GetCount()? {
-                    let control = sessions.GetSession(s)?;
-                    let Ok(control2) = control.cast::<IAudioSessionControl2>() else {
-                        continue;
-                    };
-                    let Ok(pid) = control2.GetProcessId() else {
-                        continue;
-                    };
-                    if !family.contains(&pid) {
-                        continue;
-                    }
-                    count += 1;
-                    let _ = control.SetDisplayName(PCWSTR(name.as_ptr()), std::ptr::null());
-                    if icon.len() > 1 {
-                        let _ = control.SetIconPath(PCWSTR(icon.as_ptr()), std::ptr::null());
-                    }
+                match brand_device(&devices.Item(d)?, &family, name, icon) {
+                    Ok(found) => count += found,
+                    Err(err) => tracing::debug!("mixer do Windows, saída {d}: {err}"),
                 }
             }
         }
         Ok(count)
     }
 
-    /// Este processo e todos os que ele abriu, direta ou indiretamente (os
-    /// do WebView2, inclusive o que toca o som).
-    fn our_processes() -> HashSet<u32> {
-        let me = std::process::id();
-        let mut parents = Vec::new();
-        unsafe {
-            let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-                return HashSet::from([me]);
+    unsafe fn brand_device(
+        device: &IMMDevice,
+        family: &HashSet<u32>,
+        name: &[u16],
+        icon: &[u16],
+    ) -> windows::core::Result<usize> {
+        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+        let sessions = manager.GetSessionEnumerator()?;
+        let mut count = 0;
+        for s in 0..sessions.GetCount()? {
+            let control = sessions.GetSession(s)?;
+            let Ok(control2) = control.cast::<IAudioSessionControl2>() else {
+                continue;
             };
-            let mut entry = PROCESSENTRY32W {
-                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-                ..Default::default()
+            let Ok(pid) = control2.GetProcessId() else {
+                continue;
             };
-            if Process32FirstW(snapshot, &mut entry).is_ok() {
-                loop {
-                    parents.push((entry.th32ProcessID, entry.th32ParentProcessID));
-                    if Process32NextW(snapshot, &mut entry).is_err() {
-                        break;
-                    }
-                }
+            if !family.contains(&pid) {
+                continue;
             }
-            let _ = CloseHandle(snapshot);
-        }
-        let mut family = HashSet::from([me]);
-        // Desce a árvore até não achar mais ninguém novo.
-        loop {
-            let before = family.len();
-            for (pid, parent) in &parents {
-                if family.contains(parent) {
-                    family.insert(*pid);
-                }
-            }
-            if family.len() == before {
-                break;
+            count += 1;
+            let _ = control.SetDisplayName(PCWSTR(name.as_ptr()), std::ptr::null());
+            if icon.len() > 1 {
+                let _ = control.SetIconPath(PCWSTR(icon.as_ptr()), std::ptr::null());
             }
         }
-        family
+        Ok(count)
     }
 
     fn wide(text: &str) -> Vec<u16> {

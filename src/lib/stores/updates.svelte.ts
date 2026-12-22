@@ -25,6 +25,10 @@ class UpdatesStore {
 
   private update: Update | null = null;
   private started = false;
+  /** A procura correndo agora: o botão no meio dela espera a mesma. */
+  private searching: Promise<void> | null = null;
+  /** Alguém clicou no botão e espera a resposta. */
+  private asked = false;
 
   start(): void {
     if (this.started) return;
@@ -42,31 +46,44 @@ class UpdatesStore {
    * falhar; pelo botão, o resultado aparece em `result`.
    */
   async checkNow(manual = false): Promise<void> {
-    if (this.update) {
-      if (manual) this.result = this.ready ? "pronta" : "baixando";
-      return;
+    if (manual) {
+      this.asked = true;
+      this.result = this.ready ? "pronta" : this.update ? "baixando" : "procurando";
     }
-    if (manual) this.result = "procurando";
+    if (this.ready) return;
+    this.searching ??= this.search().finally(() => {
+      this.searching = null;
+      this.asked = false;
+    });
+    await this.searching;
+  }
+
+  private async search(): Promise<void> {
     try {
       const update = await updater.check();
       if (!update) {
-        if (manual) this.result = "atualizado";
+        this.answer("atualizado");
         return;
       }
       this.update = update;
       this.version = update.version;
-      if (manual) this.result = "baixando";
+      this.answer("baixando");
       await updater.download(update, (p) => (this.progress = p));
       this.ready = true;
-      if (manual) this.result = "pronta";
+      this.answer("pronta");
     } catch (e) {
       // Sem versão publicada ainda, sem internet ou rodando em modo de
       // desenvolvimento: sozinho, não é motivo pra incomodar ninguém.
       console.info("[update]", e);
       this.update = null;
       this.version = null;
-      if (manual) this.result = "falhou";
+      this.answer("falhou");
     }
+  }
+
+  /** O resultado só aparece pra quem clicou no botão. */
+  private answer(result: CheckResult): void {
+    if (this.asked) this.result = result;
   }
 
   async installNow(): Promise<void> {

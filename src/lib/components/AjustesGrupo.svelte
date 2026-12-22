@@ -12,14 +12,21 @@
   // Código do grupo: escondido por padrão, porque quem tem ele entra no grupo.
   let showCode = $state(false);
   let codeCopied = $state(false);
+  let copyFailed = $state(false);
   let groupAction = $state<"entrar" | "criar" | null>(null);
   let newCode = $state("");
   let codeError = $state<string | null>(null);
   let codeDone = $state<string | null>(null);
 
   async function copyCode() {
-    await navigator.clipboard.writeText(profile.groupCode ?? "").catch(() => {});
-    codeCopied = true;
+    try {
+      await navigator.clipboard.writeText(profile.groupCode ?? "");
+      codeCopied = true;
+      copyFailed = false;
+    } catch (e) {
+      console.warn("[ajustes] copiar", e);
+      copyFailed = showCode = true;
+    }
   }
 
   function openGroupAction(action: "entrar" | "criar" | null) {
@@ -69,6 +76,9 @@
     <button class="small" onclick={copyCode}>{codeCopied ? "Copiado!" : "Copiar"}</button>
   </div>
   <span class="help">Mande só pra quem é da galera: quem tem o código entra no grupo.</span>
+  {#if copyFailed}
+    <span class="error" role="alert">Não consegui copiar. Selecione o código e aperte Ctrl+C.</span>
+  {/if}
   {#if codeDone}<span class="done" role="status">{codeDone}</span>{/if}
 </div>
 

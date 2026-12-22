@@ -59,6 +59,10 @@ export class MicPipeline {
   /** Que escolha de Ajustes o microfone aberto atende. */
   asked: string | null = null;
 
+  /** O aparelho pedido de verdade: `null` é o padrão do Windows, inclusive quando
+   * o escolhido não estava conectado. */
+  using: string | null = null;
+
   private raw: MediaStream | null = null;
   /** Muda a cada pedido de microfone: um que abre atrasado não vale mais. */
   private asking = 0;
@@ -141,6 +145,7 @@ export class MicPipeline {
     const turn = ++this.asking;
     // Com o RNNoise ligado, o supressor do navegador sai, pra não tratar duas vezes.
     let raw: MediaStream;
+    let using = deviceId;
     try {
       raw = await getMicrophone(deviceId, !this.suppress);
     } catch (e) {
@@ -149,6 +154,7 @@ export class MicPipeline {
       const name = e instanceof DOMException ? e.name : "";
       if (!fallback || !deviceId || (name !== "OverconstrainedError" && name !== "NotFoundError")) throw e;
       console.warn("[audio] microfone escolhido não encontrado, usando o padrão", name);
+      using = null;
       raw = await getMicrophone(null, !this.suppress);
     }
     if (turn !== this.asking) {
@@ -159,6 +165,7 @@ export class MicPipeline {
     stopStream(this.raw);
     this.raw = raw;
     this.asked = deviceId;
+    this.using = using;
     this.source?.disconnect();
     this.source = this.ctx.createMediaStreamSource(raw);
     // Só dispara quando o aparelho some: `stop()` não avisa.

@@ -396,9 +396,9 @@ impl Node {
     }
 
     /// Avisa o grupo que saiu do canal, grava o que ficou pendente e fecha as
-    /// conexões. Chamado quando o
-    /// app fecha. Demora no máximo [`config::GOODBYE_MS`] mais [`CLOSE_MS`], com a
-    /// rede como estiver. Chamar de novo não faz nada.
+    /// conexões. Chamado quando o app fecha. Demora no máximo
+    /// [`config::GOODBYE_MS`] mais [`CLOSE_MS`], com a rede como estiver. Chamar
+    /// de novo não faz nada.
     pub async fn shutdown(&self) {
         // Pega o caminho de saída antes de marcar como fechado: daí em diante
         // os laços começam a largar o grupo. Sem ninguém conectado não há a

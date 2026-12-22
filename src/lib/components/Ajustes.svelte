@@ -70,6 +70,15 @@
     void settings.refresh();
   });
 
+  /** O aparelho valendo agora, que pode não ser o escolhido: ele pode ter sido
+   * desconectado. Vazio enquanto a escolha da tela ainda não foi aplicada. */
+  function inUse(key: "micId" | "speakerId" | "camId"): string {
+    if (draft[key] !== settings[key]) return "";
+    if (key === "micId") return call.micOn ? call.micInUse : "";
+    if (key === "speakerId" && settings.speakerMissing) return "a saída padrão do Windows, até a escolhida voltar";
+    return "";
+  }
+
   const label = (d: MediaDeviceInfo, i: number, what: string) => d.label || `${what} ${i + 1}`;
   /** "default" e "communications" são atalhos do Windows: já temos o padrão. */
   const real = (list: MediaDeviceInfo[]) =>
@@ -90,13 +99,17 @@
       {#each real(list) as d, i (d.deviceId)}
         <option value={d.deviceId}>{label(d, i, what)}</option>
       {/each}
+      {#if draft[key] && list.every((d) => d.deviceId && d.deviceId !== draft[key])}
+        <option value={draft[key]}>{what}: o aparelho escolhido não está conectado</option>
+      {/if}
     </select>
+    {#if inUse(key)}<span class="help">Usando agora: {inUse(key)}</span>{/if}
     {#if errors[key]}<span class="error" role="alert">{errors[key]}</span>{/if}
   </label>
 {/snippet}
 
 {#snippet toggle(
-  key: "noiseSuppression" | "cutQuiet" | "channelSounds" | "videoOnClick" | "joinOnClick" | "animatedBackground" | "jambos" | "fancyLoader",
+  key: "noiseSuppression" | "cutQuiet" | "channelSounds" | "touchSounds" | "videoOnClick" | "joinOnClick" | "animatedBackground" | "jambos" | "fancyLoader",
   title: string,
   text: string,
 )}
@@ -146,7 +159,7 @@
             </select>
             {#if errors.screenQuality}<span class="error" role="alert">{errors.screenQuality}</span>{/if}
             <span class="help">
-              Pra mandar o som junto, ligue a opção de compartilhar o áudio na janela em que você escolhe a tela.
+              O som vai junto. Pra mandar só a imagem, desligue a opção de áudio na janela em que você escolhe a tela.
             </span>
           </label>
           {@render toggle(

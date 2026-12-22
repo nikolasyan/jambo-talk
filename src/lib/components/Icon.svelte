@@ -16,6 +16,7 @@
     | "maximize"
     | "minimize"
     | "grid"
+    | "eye"
     | "eye-off"
     | "chevron-left"
     | "chevron-up"
@@ -61,6 +62,7 @@
     maximize: "M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7",
     minimize: "M4 14h6v6 M20 10h-6V4 M14 10l7-7 M3 21l7-7",
     grid: "M4 3h6v7H4Z M14 3h6v7h-6Z M4 14h6v7H4Z M14 14h6v7h-6Z",
+    eye: "M2 12a12 12 0 0 1 20 0 12 12 0 0 1-20 0Z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
     "eye-off":
       "M10.7 5.1A10 10 0 0 1 22 12a13 13 0 0 1-1.7 2.7 M6.6 6.6A13 13 0 0 0 2 12a10 10 0 0 0 15.4 5.4 M9.9 9.9a3 3 0 1 0 4.2 4.2 M2 2l20 20",
     "chevron-left": "m15 18-6-6 6-6",

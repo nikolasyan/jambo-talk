@@ -85,6 +85,9 @@ export async function abrir(dist, temporaria) {
         espera.set(++n, r);
         ws.send(JSON.stringify({ id: n, method, params }));
       });
+    // A menor janela que o app aceita: é onde as coisas se atropelam.
+    const [width, height] = (process.env.JANELA ?? "960x560").split("x").map(Number);
+    await pedir("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     const p = {
       id,
       /** Roda um trecho na página e devolve o valor. */
@@ -104,6 +107,13 @@ export async function abrir(dist, temporaria) {
         }
         return null;
       },
+      /** Foto da página, só com `FOTOS=pasta`: pra conferir as telas no olho. */
+      async foto(nome) {
+        if (!process.env.FOTOS) return;
+        fs.mkdirSync(process.env.FOTOS, { recursive: true });
+        const d = await pedir("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(process.env.FOTOS, `${nome}-${id}.png`), Buffer.from(d.result.data, "base64"));
+      },
       fechar: () => fetch(`http://127.0.0.1:${porta}/json/close/${aba.id}`),
       /** Como fechar o app pelo Gerenciador de Tarefas. */
       matar: () => void pedir("Page.crash"),
@@ -118,7 +128,12 @@ export async function abrir(dist, temporaria) {
     process.off("exit", matar);
     servidor.close();
     await sono(1200);
-    fs.rmSync(perfil, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    try {
+      fs.rmSync(perfil, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 });
+    } catch (e) {
+      // Com o PC ocupado o navegador demora a soltar os arquivos: não é falha do app.
+      console.warn(`  (sobrou a pasta temporária ${perfil}: ${e.code})`);
+    }
   }
   return { pessoa, encerrar };
 }

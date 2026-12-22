@@ -1,4 +1,5 @@
 /** Acesso ao microfone, à câmera, à tela e à lista de aparelhos. */
+import { commands } from "../api";
 
 /** Qualidade escolhida pra câmera ou tela. */
 export type Quality = "fluida" | "alta" | "media" | "leve";
@@ -182,15 +183,65 @@ function canLeaveOwnSoundOut(): boolean {
 }
 
 /**
+ * No Windows 10 a tela vai sempre sem som. O Chromium só separa os programas a
+ * partir do Windows 11 (que ele conta como plataforma 13); no 10, pedir o som de
+ * uma janela traz o do PC inteiro, com a voz da galera. Sem resposta, vale como 11.
+ */
+async function isWindows10(): Promise<boolean> {
+  type Hints = { getHighEntropyValues(names: string[]): Promise<{ platformVersion?: string }> };
+  const hints = (navigator as Navigator & { userAgentData?: Hints }).userAgentData;
+  const found = await hints?.getHighEntropyValues(["platformVersion"]).catch(() => null);
+  const version = Number.parseInt(found?.platformVersion ?? "", 10);
+  return version > 0 && version < 13;
+}
+
+/** Por que a tela está indo sem som. */
+export type Silence =
+  /** O WebView2 não sabe separar o som do app, então nem oferece o som do PC. */
+  | "sem-suporte"
+  /** Windows 10: não adianta marcar a opção nem escolher uma janela. */
+  | "windows-10"
+  /** A pessoa não ligou a opção de áudio no seletor. */
+  | "nao-marcado"
+  /** O som do app veio junto: mandar daria eco. */
+  | "protegido"
+  /** A janela escolhida é a do app, ou a do programa que abriu ele. */
+  | "janela-do-app";
+
+export type ScreenCapture = { stream: MediaStream; silence: Silence | null };
+
+/** O número da janela no Windows. O Chromium põe ele no nome da trilha. */
+function windowNumber(track: MediaStreamTrack | undefined): number | null {
+  const found = /^window:(\d+)/.exec(track?.label ?? "");
+  return found ? Number(found[1]) : null;
+}
+
+/** O som capturado traria a voz da galera de volta? Devolve o motivo. */
+async function echoRisk(video: MediaStreamTrack | undefined, sound: MediaStreamTrack): Promise<Silence | null> {
+  // Vale também pra janela: sem essa confirmação, o WebView2 não garante que o som é
+  // só dela, e poderia vir o do PC inteiro.
+  const settings = sound.getSettings() as MediaTrackSettings & { restrictOwnAudio?: boolean };
+  if (settings.restrictOwnAudio !== true) return "protegido";
+  const window = windowNumber(video);
+  if (window === null) return null;
+  const ours = await commands.windowHasAppSound(window).catch((e) => {
+    console.warn("[tela] não sei de quem é a janela", e);
+    return false;
+  });
+  return ours ? "janela-do-app" : null;
+}
+
+/**
  * Abre o seletor do Windows pra escolher a tela inteira ou uma janela, já na
  * qualidade escolhida e com a dica de conteúdo certa (`screenHint`).
  *
  * O som vai junto se a pessoa marcar a opção no seletor: de uma janela, só o
  * som daquele programa; da tela inteira, o som do PC menos o do Jambo Talk.
  * Sem essa última parte a galera ouviria a própria voz de volta, então, se
- * ela não funcionar, a tela vai sem som (ADR 0012).
+ * ela não funcionar, a tela vai sem som (ADR 0012). Vale o mesmo pra uma janela
+ * cujo som traria o do app. `silence` diz por que ficou sem som.
  */
-export async function getScreen(preset: VideoPreset): Promise<MediaStream> {
+export async function getScreen(preset: VideoPreset): Promise<ScreenCapture> {
   const options: ScreenOptions = {
     video: {
       width: { max: preset.width },
@@ -210,18 +261,23 @@ export async function getScreen(preset: VideoPreset): Promise<MediaStream> {
   const stream = await navigator.mediaDevices.getDisplayMedia(options);
   const video = stream.getVideoTracks()[0];
   if (video) video.contentHint = screenHint(preset);
-  const wholeScreen = video?.getSettings().displaySurface === "monitor";
-  for (const sound of stream.getAudioTracks()) {
-    const settings = sound.getSettings() as MediaTrackSettings & { restrictOwnAudio?: boolean };
-    if (wholeScreen && settings.restrictOwnAudio !== true) {
-      console.warn("[tela] o som do app não saiu da captura: compartilhando sem som");
+  const surface = video?.getSettings().displaySurface ?? "?";
+  const sound = stream.getAudioTracks()[0];
+  let silence: Silence | null;
+  if (sound) {
+    silence = await echoRisk(video, sound);
+    if (silence) {
       sound.stop();
       stream.removeTrack(sound);
-      continue;
+    } else {
+      sound.contentHint = "music";
     }
-    sound.contentHint = "music";
+  } else {
+    silence = surface === "monitor" && !canLeaveOwnSoundOut() ? "sem-suporte" : "nao-marcado";
   }
-  return stream;
+  if (silence && silence !== "janela-do-app" && (await isWindows10())) silence = "windows-10";
+  console.info(`[tela] compartilhando (${surface}), ${silence ? `sem som: ${silence}` : "com som"}`);
+  return { stream, silence };
 }
 
 /**

@@ -107,9 +107,9 @@ impl PresenceBook {
     }
 
     /// Aplica nome e foto. Não põe ninguém online: quem diz isso é a presença,
-    /// que vai logo antes do perfil e traz o canal junto. Devolve `true` se algo visível mudou ou se é o
-    /// primeiro perfil desde que a pessoa chegou, pra anotar quando ela foi
-    /// vista.
+    /// que vai logo antes do perfil e traz o canal junto. Devolve `true` se algo
+    /// visível mudou ou se é o primeiro perfil desde que a pessoa chegou, pra
+    /// anotar quando ela foi vista.
     pub fn apply_profile(&mut self, id: &str, profile: Profile, now_ms: u64) -> bool {
         let Some(entry) = self.entry(id) else {
             return false;

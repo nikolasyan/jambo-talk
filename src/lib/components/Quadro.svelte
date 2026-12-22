@@ -38,6 +38,12 @@
     onopen: () => void;
   };
   let { tile, big = false, strip = false, onopen }: Props = $props();
+
+  /** Fotos de quem assiste que cabem no quadro; o resto vira número. */
+  const MAX_FACES = 5;
+
+  const viewers = $derived(tile.kind === "screen" ? call.viewersOf(tile.member.id) : []);
+  const viewerNames = $derived(viewers.map((m) => (m.isMe ? "você" : m.name)).join(", "));
 </script>
 
 <!-- O data-tile é por onde os jambos acham o quadro (stores/jambos.svelte.ts). -->
@@ -78,7 +84,22 @@
         <span class="hint"><Icon name="camera" size={14} />Clique pra ver</span>
       {/if}
     {/if}
-    {#if tile.kind === "screen"}<span class="live">AO VIVO</span>{/if}
+    {#if tile.kind === "screen"}
+      <span class="top">
+        <span class="live">AO VIVO</span>
+        {#if viewers.length}
+          <span class="viewers" title={`Assistindo: ${viewerNames}`} aria-label={`Assistindo: ${viewerNames}`}>
+            <Icon name="eye" size={14} />
+            {viewers.length}
+            {#if big}
+              {#each viewers.slice(0, MAX_FACES) as m (m.id)}
+                <Avatar id={m.id} name={m.name} avatar={m.avatar} size={20} ground="var(--bg)" />
+              {/each}
+            {/if}
+          </span>
+        {/if}
+      </span>
+    {/if}
     {#if !tile.member.isMe}
       {@const state = call.peerState[tile.member.id]}
       {@const attempts = call.peerAttempts[tile.member.id] ?? 0}
@@ -98,16 +119,21 @@
       {#if tile.kind === "screen" && tile.member.isMe}· {call.screenHasSound ? "com som" : "sem som"}{/if}
     </span>
   </button>
-  {#if tile.stream && !tile.member.isMe}
-    <div class="tools">
-      {#if tile.kind === "screen" && call.remoteScreenSound[tile.member.id]}
+  {#if tile.stream && !tile.member.isMe && settings.videoOnClick}
+    <button class="stop" onclick={() => call.setWatching(tile.member.id, tile.kind, false)}>
+      <Icon name="x" size={14} />
+      Parar de ver
+    </button>
+  {/if}
+  {#if tile.stream && !tile.member.isMe && tile.kind === "screen"}
+    <div class="sound">
+      {#if call.remoteScreenSound[tile.member.id]}
         <LiveVolume id={tile.member.id} name={tile.member.name} compact={strip} />
-      {/if}
-      {#if settings.videoOnClick}
-        <button class="stop" onclick={() => call.setWatching(tile.member.id, tile.kind, false)}>
-          <Icon name="x" size={14} />
-          Parar de ver
-        </button>
+      {:else}
+        <span class="no-sound" title={`${tile.member.name} está compartilhando a tela sem som`}>
+          <Icon name="volume-off" size={14} />
+          {#if !strip}Sem som{/if}
+        </span>
       {/if}
     </div>
   {/if}
@@ -174,11 +200,28 @@
   .tag :global(svg) {
     color: var(--pink-soft);
   }
-  .live {
-    white-space: nowrap;
+  .top {
     position: absolute;
     top: 12px;
     left: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .viewers {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 99px;
+    background: var(--bg);
+    color: var(--ink-soft);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .live {
+    white-space: nowrap;
     padding: 3px 8px;
     border-radius: 6px;
     background: var(--jambo);
@@ -226,18 +269,34 @@
     color: var(--ink-soft);
     font-weight: 600;
   }
+  .sound {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+  }
+  /* O nome divide a linha com o volume. */
+  .slot:not(.big):has(.sound) .tag {
+    max-width: calc(100% - 228px);
+  }
+  .strip:has(.sound) .tag {
+    max-width: calc(100% - 60px);
+  }
   .hint,
-  .tools {
+  .stop {
     position: absolute;
     top: 12px;
     right: 12px;
   }
-  .tools {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+  /* Em destaque, o pé do quadro é das fotos e do botão da faixa (`CallView`). */
+  .big .sound {
+    top: 12px;
+    bottom: auto;
+  }
+  .big:has(.sound) .stop {
+    top: 52px;
   }
   .hint,
+  .no-sound,
   .stop {
     display: flex;
     align-items: center;
@@ -249,6 +308,15 @@
     color: var(--ink-soft);
     font-size: 12px;
     font-weight: 600;
+  }
+  /* O som chega um instante depois da imagem: espera antes de dizer que não tem. */
+  .no-sound {
+    animation: show 0s 2s backwards;
+  }
+  @keyframes show {
+    from {
+      visibility: hidden;
+    }
   }
   .stop {
     opacity: 0;

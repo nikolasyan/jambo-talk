@@ -1,12 +1,14 @@
 /**
- * A chamada: câmera, tela, malha WebRTC e quem está falando. O microfone tem
- * arquivo próprio (`mic.svelte.ts`).
+ * A chamada: câmera, tela, malha WebRTC e quem está falando. O microfone
+ * (`mic.svelte.ts`) e quem assiste a tela de quem (`audience.svelte.ts`) têm
+ * arquivo próprio.
  *
  * As telas só leem este estado e chamam as ações (`join`, `leave`,
  * `toggleMute`, `toggleDeafen`, `toggleCam`, `toggleScreen`...). Quem
  * conversa com o WebRTC e com o Rust é este arquivo.
  */
-import { commands, shortcut, type MemberView } from "../api";
+import { commands, shortcut, type MemberView, type TouchSound } from "../api";
+import { logCall } from "../callLog";
 import { shortcutLabel } from "../keys";
 import { micErrorText } from "../rtc/checks";
 import {
@@ -19,13 +21,16 @@ import {
   stopStream,
   within,
   type Quality,
+  type Silence,
   type VideoPreset,
 } from "../rtc/media";
 import type { LinkSample } from "../rtc/linkStatus";
+import type { LinkMeter, LinkNumbers } from "../rtc/metrics";
 import { Mesh, type MediaKind, type Wants } from "../rtc/mesh";
-import { checkSpeaker, playChannelSound } from "../rtc/speaker";
+import { checkSpeaker, playChannelSound, playTouch } from "../rtc/speaker";
 import { SpeakingMeter } from "../rtc/speaking";
 import { whoIsHere, type Here } from "../rtc/whoIsHere";
+import { Audience } from "./audience.svelte";
 import { group } from "./group.svelte";
 import { jambos } from "./jambos.svelte";
 import { CallMic } from "./mic.svelte";
@@ -40,6 +45,25 @@ const MIC_CHECK_MS = 8_000;
 
 /** Com alguém segurado só pela voz, confere a cada tanto se ela caiu. */
 const HELD_CHECK_MS = 1_000;
+
+/** Lembrar de ligar o som na tela é uma dica: some sozinha. */
+const HINT_MS = 12_000;
+
+const SPEAKER_GONE = "A saída de som escolhida não está conectada: o som está indo pela padrão do Windows.";
+
+/** Por que a sua tela vai sem som, e o que fazer. */
+const SILENCE_TEXT: Record<Silence, string> = {
+  "nao-marcado":
+    "Sua tela está indo sem som. Pra mandar o som, compartilhe de novo e ligue a opção de áudio na janela em que você escolhe a tela.",
+  protegido:
+    "Sua tela está indo sem som: este PC não separou o som dela da voz da galera, e daria eco. Compartilhe só a janela do jogo ou programa, que o som dela vai.",
+  "sem-suporte":
+    "Sua tela está indo sem som: o WebView2 deste PC não sabe mandar o som da tela inteira. Compartilhe só a janela do jogo ou programa, ou atualize o Windows.",
+  "windows-10":
+    "Sua tela está indo sem som: por enquanto, mandar o som junto só funciona no Windows 11.",
+  "janela-do-app":
+    "Essa janela está indo sem som: o som dela levaria a voz da galera junto. Escolha a janela do jogo ou programa.",
+};
 
 /** O que não deu pra aplicar em Ajustes, com o motivo. */
 export type SettingsErrors = Partial<Record<keyof Saved, string>>;
@@ -64,8 +88,23 @@ class CallStore {
   /** Sua câmera e sua tela, pra mostrar no seu quadro. */
   localCam = $state.raw<MediaStream | null>(null);
   localScreen = $state.raw<MediaStream | null>(null);
-  /** Quem está falando agora, pelo id. */
-  speaking = $state.raw<Record<string, boolean>>({});
+  /** Quem faz som agora, pelo id. */
+  private loud = $state.raw<Record<string, boolean>>({});
+  /** Quem está com a tecla do apertar pra falar apertada, pelo id. */
+  private holding = $state.raw<Record<string, boolean>>({});
+  /** Quem está com a borda acesa: faz som ou, no apertar pra falar, segura a tecla. */
+  speaking = $derived.by((): Record<string, boolean> => {
+    const on = { ...this.loud };
+    for (const [id, held] of Object.entries(this.holding)) if (held) on[id] = true;
+    return on;
+  });
+  /** Por que a sua tela está sem som, até a pessoa fechar o aviso. */
+  screenNote = $state<string | null>(null);
+  private screenNoteTimer: number | undefined;
+
+  /** Quem está no canal, você inclusive, como na última conferida. */
+  private inside: MemberView[] = [];
+  private stopLog: (() => void) | null = null;
   /** Estado da conexão com cada pessoa, pelo id. */
   peerState = $state.raw<Record<string, RTCPeerConnectionState>>({});
   /** Tentativas de conectar com cada pessoa, enquanto não conecta. */
@@ -86,8 +125,8 @@ class CallStore {
   private turn = 0;
   /** Entrar, sair e o estado da mídia vão pro Rust um de cada vez, na ordem. */
   private orders: Promise<unknown> = Promise.resolve();
-  /** O que está pendente com o microfone e com a tecla, mostrado em `error`. */
-  private notes: { mic?: string | null; ptt?: string | null } = {};
+  /** O que está pendente com cada coisa, mostrado em `error`. */
+  private notes: Partial<Record<"mic" | "ptt" | "speaker" | "cam", string | null>> = {};
 
   private readonly mic = new CallMic({
     changed: () => {
@@ -96,17 +135,30 @@ class CallStore {
     },
     note: (text) => this.note("mic", text),
   });
+  private readonly audience = new Audience({
+    receiving: () =>
+      this.mesh &&
+      this.inside.filter((m) => !m.isMe && m.screen && this.watching(m.id, "screen")).map((m) => m.id),
+    tell: (viewing) => this.mesh?.setPulse({ viewing }),
+    mine: () => this.viewersOf(profile.id),
+    here: (id) => this.here?.ids.has(id) ?? false,
+    touch: (which) => this.touch(which),
+  });
   private mesh: Mesh | null = null;
   /** Câmera ou seletor de tela abrindo agora: outro clique espera. */
   private opening = new Set<"cam" | "screen">();
   /** Mais de 3 câmeras no canal: a alta e a fluida viram média. */
   crowded = $state(false);
   private meter = new SpeakingMeter((id, on) => {
-    this.speaking = { ...this.speaking, [id]: on };
+    this.loud = { ...this.loud, [id]: on };
   });
 
   constructor() {
     group.onAnnounced = (members) => this.reconcile(members);
+    settings.onDevices = () => {
+      void this.mic.follow({ defaultMoved: false });
+      this.checkSpeakerNote();
+    };
   }
 
   /** Ninguém te ouve: por escolha sua, por falta de microfone ou porque o áudio
@@ -133,13 +185,13 @@ class CallStore {
 
   async join(channel: string): Promise<void> {
     if (this.channel === channel || this.joining) return;
-    this.notes = {};
-    this.error = null;
     // Confere antes de sair do canal de agora.
     if (group.channels.length && !group.hasChannel(channel)) {
       this.error = "Esse canal não existe mais.";
       return;
     }
+    this.notes = {};
+    this.error = null;
     const turn = ++this.turn;
     const gaveUp = () => turn !== this.turn;
     this.joining = true;
@@ -158,12 +210,18 @@ class CallStore {
           for (const kind of ["audio", "cam", "screen"] as const) this.setRemote(id, kind, null);
           const { [id]: _, ...rest } = this.peerState;
           this.peerState = rest;
+          this.setHolding(id, false);
+          this.audience.forget(id);
         },
         onState: (id, state) => {
           this.peerState = { ...this.peerState, [id]: state };
           if (state === "connected") this.setAttempts(id, 0);
         },
         onRetry: (id, attempt) => this.setAttempts(id, attempt),
+        onPulse: (id, { talking, viewing }) => {
+          this.setHolding(id, talking);
+          this.audience.heard(id, viewing);
+        },
         onJambo: (from, hit) => jambos.receive(from, hit),
         wants: (id) => ({ cam: this.watching(id, "cam"), screen: this.watching(id, "screen") }),
       });
@@ -175,7 +233,13 @@ class CallStore {
       this.channel = channel;
       this.joining = false;
       this.reconcile(group.announced);
-      void this.mic.bring(this.chime("entrou"));
+      // Com o microfone aberto, a lista de aparelhos já vem com os nomes.
+      void this.mic.bring(this.chime("entrou")).then(() => settings.refresh());
+      const mesh = this.mesh;
+      this.stopLog = logCall(
+        () => ({ mic: !this.muted && this.mic.on, cam: this.camOn, screen: this.screenOn, voice: settings.voiceMode }),
+        () => mesh.numbers(),
+      );
       const ptt = await this.syncPtt();
       if (!gaveUp()) this.note("ptt", ptt);
     } catch (e) {
@@ -205,17 +269,31 @@ class CallStore {
     return done;
   }
 
-  /** Guarda um aviso do microfone ou da tecla e mostra os que restarem. */
-  private note(about: "mic" | "ptt", text: string | null): void {
+  /** Guarda um aviso, ou tira (`null`), e mostra os que restarem. */
+  private note(about: keyof CallStore["notes"], text: string | null): void {
     if ((this.notes[about] ?? null) === text) return;
     this.notes = { ...this.notes, [about]: text };
-    this.error = [this.notes.mic, this.notes.ptt].filter(Boolean).join(" ") || null;
+    this.error = [this.notes.mic, this.notes.ptt, this.notes.speaker, this.notes.cam].filter(Boolean).join(" ") || null;
   }
 
   /** Aviso de entrada ou saída, se estiver ligado e com o áudio ligado. Devolve
    * quando ele acaba, ou `null` se não vai tocar. */
   private chime(which: "entrou" | "saiu"): Promise<void> | null {
     return settings.channelSounds && !this.deafened ? playChannelSound(settings.speakerId, which) : null;
+  }
+
+  /** Som curto de resposta a um clique, se estiver ligado e com o áudio ligado. */
+  touch(which: TouchSound): void {
+    if (settings.touchSounds && !this.deafened) void playTouch(settings.speakerId, which);
+  }
+
+  /** O microfone padrão do Windows mudou. */
+  defaultMicMoved(): void {
+    void this.mic.follow({ defaultMoved: true });
+  }
+
+  private checkSpeakerNote(): void {
+    this.note("speaker", this.channel && settings.speakerMissing ? SPEAKER_GONE : null);
   }
 
   private async disconnect(): Promise<void> {
@@ -227,13 +305,17 @@ class CallStore {
 
   /** Com o áudio desligado, liga ele. Sem microfone, tenta abrir de novo. */
   async toggleMute(): Promise<void> {
-    if (this.deafened) await this.toggleDeafen();
-    else await this.mic.click();
+    if (this.deafened) return this.toggleDeafen();
+    if (!this.mic.missing) this.touch(this.mic.muted ? "ligou" : "desligou");
+    await this.mic.click();
   }
 
   /** Desligar o áudio também desliga o microfone, como no Discord. */
   async toggleDeafen(): Promise<void> {
+    // Desligando, o som vem antes: depois nada mais toca.
+    if (!this.deafened) this.touch("desligou");
     this.deafened = !this.deafened;
+    this.touch("ligou");
     this.applyMic();
     await this.publishMedia();
   }
@@ -243,15 +325,18 @@ class CallStore {
     if (!mesh) return;
     if (this.camOn) {
       this.stopCam();
+      this.touch("desligou");
     } else {
+      this.note("cam", null);
       const stream = await this.capture("cam", mesh, () => getCamera(settings.camId, this.camPreset()), () => {
-        this.error = "Não consegui abrir a câmera. Ela está conectada e liberada pro app?";
+        this.note("cam", "Não consegui abrir a câmera. Ela está conectada e liberada pro app?");
       });
       if (!stream) return;
       this.localCam = stream;
       this.camOn = true;
       mesh.setVideoBitrate("cam", this.camPreset().maxBitrate);
       mesh.setVideo("cam", stream);
+      this.touch("ligou");
     }
     await this.publishMedia();
   }
@@ -261,9 +346,15 @@ class CallStore {
     if (!mesh) return;
     if (this.screenOn) {
       this.stopScreen();
+      this.touch("desligou");
     } else {
+      let silence: Silence | null = null;
       // Sem aviso se falhar: é a pessoa que cancelou o seletor.
-      const stream = await this.capture("screen", mesh, () => getScreen(SCREEN_PRESETS[settings.screenQuality]));
+      const stream = await this.capture("screen", mesh, async () => {
+        const capture = await getScreen(SCREEN_PRESETS[settings.screenQuality]);
+        silence = capture.silence;
+        return capture.stream;
+      });
       if (!stream) return;
       this.localScreen = stream;
       // Quando a pessoa clica em "Parar de compartilhar" do Windows.
@@ -276,8 +367,24 @@ class CallStore {
       this.screenOn = true;
       mesh.setVideoBitrate("screen", SCREEN_PRESETS[settings.screenQuality].maxBitrate);
       mesh.setVideo("screen", stream);
+      this.touch("ligou");
+      this.explainSilence(silence);
+      this.audience.share(true);
     }
     await this.publishMedia();
+  }
+
+  private explainSilence(silence: Silence | null): void {
+    window.clearTimeout(this.screenNoteTimer);
+    this.screenNote = silence && SILENCE_TEXT[silence];
+    if (silence === "nao-marcado") {
+      this.screenNoteTimer = window.setTimeout(() => (this.screenNote = null), HINT_MS);
+    }
+  }
+
+  /** Fecha o aviso de tela sem som. */
+  dismissScreenNote(): void {
+    this.explainSilence(null);
   }
 
   /**
@@ -346,8 +453,10 @@ class CallStore {
 
     settings.videoOnClick = next.videoOnClick;
     this.mesh?.syncWants();
+    this.audience.sync();
 
     settings.channelSounds = next.channelSounds;
+    settings.touchSounds = next.touchSounds;
     settings.joinOnClick = next.joinOnClick;
     settings.animatedBackground = next.animatedBackground;
     settings.jambos = next.jambos;
@@ -419,6 +528,7 @@ class CallStore {
   private async setSpeaker(deviceId: string | null): Promise<void> {
     await checkSpeaker(deviceId);
     settings.speakerId = deviceId;
+    this.checkSpeakerNote();
   }
 
   /**
@@ -448,10 +558,10 @@ class CallStore {
       if ([...before.ids].some((id) => !here.ids.has(id))) this.chime("saiu");
     }
 
-    const inside = [
+    const inside = (this.inside = [
       ...members.filter((m) => m.isMe && m.online && m.channel === channel),
       ...this.lastSeen.values(),
-    ];
+    ]);
     // Quem desligou o vídeo sai da lista: se ligar de novo, precisa de outro clique.
     const live = new Set(
       inside.flatMap((m) => [m.cam ? `${m.id}:cam` : "", m.screen ? `${m.id}:screen` : ""]),
@@ -460,6 +570,9 @@ class CallStore {
       this.watched = this.watched.filter((k) => live.has(k));
       this.mesh.syncWants();
     }
+
+    this.audience.sync();
+    this.audience.count();
 
     const crowded = inside.filter((m) => m.cam).length > MAX_HD_CAMS;
     if (crowded !== this.crowded) {
@@ -519,11 +632,40 @@ class CallStore {
     const rest = this.watched.filter((k) => k !== key);
     this.watched = on ? [...rest, key] : rest;
     this.mesh?.syncWants();
+    this.audience.sync();
+    this.touch(on ? "assistir" : "desligou");
+  }
+
+  /**
+   * Quem está vendo a tela de alguém agora, com você no meio. Assistir é receber a
+   * imagem com o Jambo à vista: com "ver só ao clicar" desligado, ela chega pra
+   * todo mundo do canal, mas quem está com o app na bandeja não está vendo. Quem usa
+   * a 0.1.2 ou mais antiga não conta que vê, então fica de fora.
+   */
+  viewersOf(id: string): MemberView[] {
+    const { channel } = this;
+    return channel ? this.audience.of(id, group.inChannel(channel)) : [];
+  }
+
+  /** A janela do Jambo apareceu ou sumiu (bandeja, minimizada). */
+  setWindowShown(shown: boolean): void {
+    this.audience.setWindowShown(shown);
+  }
+
+  private setHolding(id: string, on: boolean): void {
+    if (!!this.holding[id] === on) return;
+    const { [id]: _, ...rest } = this.holding;
+    this.holding = on ? { ...rest, [id]: true } : rest;
   }
 
   /** Como está a sua conexão com cada pessoa do canal, pelo id. */
   async measureLinks(): Promise<Record<string, LinkSample>> {
     return (await this.mesh?.measure()) ?? {};
+  }
+
+  /** Os números de cada conexão, pros detalhes de Conexões. */
+  async linkNumbers(meters: Map<string, LinkMeter>): Promise<Record<string, LinkNumbers>> {
+    return (await this.mesh?.numbers(meters)) ?? {};
   }
 
   /** Recomeça a conexão só com uma pessoa. */
@@ -553,12 +695,24 @@ class CallStore {
   private setRemote(id: string, kind: MediaKind, stream: MediaStream | null): void {
     const key = kind === "audio" ? "remoteAudio" : kind === "cam" ? "remoteCam" : "remoteScreen";
     const { [id]: _, ...rest } = this[key];
-    this[key] = stream ? { ...rest, [id]: stream } : rest;
+    const shown = stream && kind === "screen" ? this.pictureOf(stream, this.remoteScreen[id]) : stream;
+    this[key] = shown ? { ...rest, [id]: shown } : rest;
     if (kind === "audio") {
       if (stream) this.meter.watch(id, stream);
       else this.meter.unwatch(id);
     }
     if (kind === "screen") this.setScreenSound(id, stream?.getAudioTracks()[0] ?? null);
+  }
+
+  /**
+   * Só a imagem da tela. O som toca à parte, na saída escolhida: se ele também
+   * estivesse no vídeo, mudo mas na saída padrão, o cancelamento de eco poderia
+   * escutar o aparelho errado (`rtc/playback.ts`).
+   */
+  private pictureOf(stream: MediaStream, now: MediaStream | undefined): MediaStream | null {
+    const track = stream.getVideoTracks()[0];
+    if (!track) return null; // Chegou só o som, por enquanto.
+    return now?.getVideoTracks()[0] === track ? now : new MediaStream([track]);
   }
 
   private setScreenSound(id: string, track: MediaStreamTrack | null): void {
@@ -572,7 +726,7 @@ class CallStore {
     await this.inOrder(() => {
       const mic = !this.muted && (this.mic.on || !this.mic.inCall);
       return commands.mediaStateSet(mic, this.camOn, this.screenOn);
-    }).catch(() => {});
+    }).catch((e) => console.warn("[call] avisar o canal", e));
   }
 
   /** A sua tela está indo com som. */
@@ -592,6 +746,8 @@ class CallStore {
     stopStream(this.localScreen);
     this.localScreen = null;
     this.screenOn = false;
+    this.audience.share(false);
+    this.explainSilence(null);
   }
 
   private releasePtt: (() => Promise<void>) | null = null;
@@ -600,6 +756,9 @@ class CallStore {
   /** Liga o microfone só quando deve: sem mudo e, no apertar pra falar, com a tecla apertada. */
   private applyMic(): void {
     this.mic.transmit(this.transmitting);
+    const holding = settings.voiceMode === "apertar" && this.transmitting;
+    this.setHolding(profile.id, holding);
+    this.mesh?.setPulse({ talking: holding });
   }
 
   /**
@@ -638,6 +797,8 @@ class CallStore {
   }
 
   private teardown(): void {
+    this.stopLog?.();
+    this.stopLog = null;
     this.stopCam();
     this.stopScreen();
     this.mesh?.closeAll();
@@ -649,8 +810,12 @@ class CallStore {
     this.remoteScreenSound = {};
     this.here = null;
     this.lastSeen.clear();
+    this.inside = [];
     this.showHeld();
-    this.speaking = {};
+    this.loud = {};
+    this.holding = {};
+    this.audience.clear();
+    this.note("speaker", null);
     this.peerState = {};
     this.peerAttempts = {};
     this.watched = [];

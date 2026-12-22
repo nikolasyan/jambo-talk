@@ -28,6 +28,12 @@
   window.atrasoTecla = 0;
   window.teclas = [];
   window.avisos = [];
+  /** Sons de interação pedidos ao Rust, que aqui não toca nada. */
+  window.toques = [];
+  /** O registro de desempenho, uma linha por medida. */
+  window.registro = [];
+  /** A tela que o seletor devolve: "som", "sem" ou "eco" (o Windows não tira o som do app). */
+  window.tela = "som";
   window.conexoes = [];
   window.mics = [];
   /** O que aconteceu com o microfone e com os avisos, em ordem. */
@@ -88,6 +94,9 @@
       await espera(window.atrasoTecla);
       if (a.shortcuts.some((s) => window.teclas.includes(s))) throw "tecla já registrada";
       window.teclas.push(...a.shortcuts);
+      let n = 0;
+      window.tecla = (baixo) =>
+        retornos[a.handler.id]({ index: n++, message: { shortcut: a.shortcuts[0], id: 1, state: baixo ? "Pressed" : "Released" } });
     },
     "plugin:global-shortcut|unregister": (a) => void (window.teclas = window.teclas.filter((k) => !a.shortcuts.includes(k))),
     profile_get: perfil,
@@ -101,7 +110,11 @@
     channel_leave: () => mudar({ channel: null, cam: false, screen: false }),
     media_state_set: mudar,
     signal_send: (a) => mandar({ para: a.to, payload: a.payload }),
+    app_usage: () => ({ cpu: 3.2, memoriaMb: 265, processos: 8 }),
+    metrics_write: (a) => void window.registro.push(a.line),
+    window_has_app_sound: () => false,
     sound_play: async (a) => {
+      if (!/^(entrou|saiu)$/.test(a.which)) return void window.toques.push(a.which);
       await espera(600);
       window.avisos.push(a.which);
       marcar(`${a.which} ouvido`);
@@ -135,9 +148,36 @@
     if (window.microfone === "falta") throw new DOMException("nenhum", "NotFoundError");
     if (window.microfone === "trava") await new Promise((r) => (window.destravar = r));
     if (window.microfone === "lento") await espera(1500);
-    const stream = await pedir(c);
+    const stream = window.microfone === "silencio" ? new AudioContext().createMediaStreamDestination().stream : await pedir(c);
     window.mics.push(stream);
     marcar("abre");
+    return stream;
+  };
+  // O navegador sem janela não tem o que capturar: a tela é um desenho que se mexe.
+  const suporta = navigator.mediaDevices.getSupportedConstraints.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getSupportedConstraints = () => ({ ...suporta(), restrictOwnAudio: true });
+  navigator.mediaDevices.getDisplayMedia = async () => {
+    const quadro = Object.assign(document.createElement("canvas"), { width: 1280, height: 720 });
+    const pincel = quadro.getContext("2d");
+    let n = 0;
+    setInterval(() => {
+      pincel.fillStyle = `hsl(${(n += 3) % 360} 50% 30%)`;
+      pincel.fillRect(0, 0, 1280, 720);
+    }, 33);
+    const stream = quadro.captureStream(30);
+    stream.getVideoTracks()[0].getSettings = () => ({ displaySurface: "monitor" });
+    if (window.tela !== "sem") {
+      const ctx = new AudioContext();
+      const [som, saida] = [ctx.createOscillator(), ctx.createMediaStreamDestination()];
+      // Baixo, pra sobrar espaço até 400% sem o limitador entrar.
+      const baixo = new GainNode(ctx, { gain: 0.05 });
+      som.connect(baixo).connect(saida);
+      som.start();
+      const trilha = saida.stream.getAudioTracks()[0];
+      const protegido = window.tela === "som";
+      trilha.getSettings = () => ({ restrictOwnAudio: protegido });
+      stream.addTrack(trilha);
+    }
     return stream;
   };
   const parar = MediaStreamTrack.prototype.stop;
@@ -163,6 +203,31 @@
     sair: () => clicar(/\bsair\b/i),
     microfone: () => clicar(/^(ligar|desligar|sem) microfone/i),
     camera: () => clicar(/(ligar|desligar) câmera/i),
+    tela: () => clicar(/compartilhar a tela/i),
+    /** Quem assiste a tela de alguém, como aparece no quadro. */
+    plateia: (de) => document.querySelector(`[data-tile="${de}:screen"] .viewers`)?.title ?? "",
+    /** A borda de quem fala está acesa. */
+    borda: (de) => !!document.querySelector(`[data-tile^="${de}"] .speaking`),
+    /** Escolhe um aparelho em Ajustes e aplica. Devolve o id dele. */
+    async escolher(campo, qual) {
+      clicar(/^Ajustes\|/);
+      await espera(500);
+      const lista = [...document.querySelectorAll(".ajustes label")]
+        .find((l) => l.querySelector("span")?.textContent === campo)
+        .querySelector("select");
+      const valor = qual === 0 ? "" : lista.options[qual]?.value;
+      if (valor === undefined) return null;
+      lista.value = valor;
+      lista.dispatchEvent(new Event("change", { bubbles: true }));
+      await espera(100);
+      clicar(/\|Aplicar$/);
+      await espera(1500);
+      return valor;
+    },
+    /** Por onde cada elemento de som está saindo. */
+    saidas: () => [...document.querySelectorAll("audio")].map((a) => a.sinkId),
+    /** As trilhas de voz que saem daqui. */
+    trilhas: () => mics.at(-1).getTracks()[0].getSettings().deviceId,
     noCanal: () => [...new Set([...document.querySelectorAll("[data-tile]")].map((q) => q.dataset.tile.split(":")[0]))].sort().join(),
     ligada: () => conexoes.at(-1)?.connectionState === "connected",
     fechada: () => conexoes.every((c) => c.connectionState === "closed"),
@@ -187,9 +252,18 @@
       await espera(1000);
       return (await soma()) - antes;
     },
-    /** O som mais alto que chega do outro em 1,5 s, de 0 a 1. */
-    async volume() {
-      const trilha = conexoes.at(-1).getReceivers().find((r) => r.track.kind === "audio").track;
+    /** Mexe na barra de volume da tela de alguém. */
+    volumeDaTela(de, porcento) {
+      const barra = document.querySelector(`[data-tile="${de}:screen"] input[type=range]`);
+      if (!barra?.checkVisibility()) return false;
+      barra.value = porcento;
+      barra.dispatchEvent(new Event("input", { bubbles: true }));
+      return barra.value === String(porcento);
+    },
+    /** O som da tela como sai pra tocar, já com o volume: é o último da página. */
+    somDaTela: () => t.volume([...document.querySelectorAll("audio")].at(-1).srcObject.getAudioTracks()[0]),
+    /** O som mais alto em 1,5 s, de 0 a 1: do que chega do outro ou da trilha dada. */
+    async volume(trilha = conexoes.at(-1).getReceivers().find((r) => r.track.kind === "audio").track) {
       const ctx = new AudioContext();
       const medidor = ctx.createAnalyser();
       ctx.createMediaStreamSource(new MediaStream([trilha])).connect(medidor);

@@ -109,7 +109,11 @@
       if (!ui.expanded || divided || ui.focus === tile.key) return;
     }
     if (ui.expanded && ui.focus === tile.key) ui.collapse();
-    else ui.expand(tile.key);
+    else {
+      ui.expand(tile.key);
+      // Se estava parada, o `setWatching` já tocou.
+      if (tile.kind === "screen" && !tile.member.isMe && !tile.held) call.touch("assistir");
+    }
   }
 </script>
 
@@ -186,6 +190,14 @@
     </p>
   {/if}
   {#if call.error}<p class="error" role="alert">{call.error}</p>{/if}
+  {#if call.screenNote}
+    <p class="note" role="status">
+      {call.screenNote}
+      <button aria-label="Fechar aviso" title="Fechar aviso" onclick={() => call.dismissScreenNote()}>
+        <Icon name="x" size={14} />
+      </button>
+    </p>
+  {/if}
 
   {#if screens.length > 1 || canHideIdle}
     <div class="view">
@@ -393,5 +405,30 @@
   }
   .error {
     color: var(--pink-soft);
+  }
+  .note {
+    align-self: center;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: 640px;
+    margin: 0 16px 8px;
+    padding: 8px 8px 8px 14px;
+    border-radius: 10px;
+    background: var(--raised);
+    color: var(--ink-soft);
+    font-size: 13px;
+  }
+  .note button {
+    flex-shrink: 0;
+    display: flex;
+    padding: 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+  }
+  .note button:hover {
+    background: var(--selected);
   }
 </style>

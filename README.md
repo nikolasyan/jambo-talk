@@ -61,6 +61,9 @@ O app grava um log por dia (guarda os últimos 7) em
 pasta dos logs**, ou pelo link no diagnóstico, a pasta abre no Explorador: é só mandar o
 arquivo de hoje. Pra ver mais detalhes, rode com `RUST_LOG=debug`.
 
+**Exportar diagnóstico**, na mesma aba, junta os logs e os números das chamadas num `.zip` em
+Downloads, sem IPs nem o código do grupo. Nada é mandado sozinho (ADR 0014).
+
 ## Código do grupo
 
 O código do grupo é o segredo que faz os PCs se acharem. Ele **não** fica no

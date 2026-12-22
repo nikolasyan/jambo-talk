@@ -49,4 +49,13 @@ Nada disso chega na página: nem erro, nem o relógio do áudio para.
   abafar. Falta ouvir numa chamada real.
 - A voz dos amigos também some por cerca de 1 s quando o microfone abre. É anterior a
   esta versão, e não achamos como evitar sem perder o cancelamento de eco.
+- Desde a v0.1.3, os sons de interação (ligar, desligar, abrir uma tela, plateia) vêm pelo
+  mesmo caminho, com uma opção separada. Eles não seguram o microfone nem insistem: um que
+  não saiu fica pra trás.
+- **O som das telas compartilhadas passa pelo mesmo filtro, e isto está em aberto.** Ele
+  toca pela página: com o microfone de quem assiste aberto, música e efeitos podem sair bem
+  mais fracos que a voz. Bate com a queixa de 20/12 ("a tela do jogo estava muito baixa"),
+  mas não foi medido com som de jogo. A v0.1.3 deixa o volume da tela à vista e até 400%, o
+  que ajuda mas não desfaz o filtro. Tocar esse som pelo Rust desfaria; antes, conferir o eco
+  e duas pessoas compartilhando a tela inteira ao mesmo tempo.
 - O navegador sozinho (Edge) se comporta diferente do app: teste de som vale dentro dele.

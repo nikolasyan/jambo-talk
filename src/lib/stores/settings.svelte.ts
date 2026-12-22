@@ -30,6 +30,8 @@ export type Saved = {
   pttKey: string;
   /** Toca um aviso quando alguém entra ou sai do canal em que você está. */
   channelSounds: boolean;
+  /** Sons curtos ao clicar e quando alguém entra ou sai da sua transmissão. */
+  touchSounds: boolean;
   /** Clicar no nome do canal já entra nele. */
   joinOnClick: boolean;
   /** Fundo animado que segue o mouse. */
@@ -42,7 +44,7 @@ export type Saved = {
   micVolume: number;
   /** Volume de cada pessoa, pelo id, de 0 a 4. Quem não está aqui fica em 1. */
   volumes: Record<string, number>;
-  /** Volume do som da tela de cada pessoa, pelo id, de 0 a 2. */
+  /** Volume do som da tela de cada pessoa, pelo id, de 0 a 4. */
   liveVolumes: Record<string, number>;
 };
 
@@ -61,6 +63,7 @@ const DEFAULTS: Saved = {
   voiceMode: "aberto",
   pttKey: "F8",
   channelSounds: true,
+  touchSounds: true,
   joinOnClick: true,
   animatedBackground: true,
   jambos: true,
@@ -70,6 +73,14 @@ const DEFAULTS: Saved = {
   liveVolumes: {},
 };
 
+const KEYS = Object.keys(DEFAULTS) as (keyof Saved)[];
+
+/** Só os campos de `Saved`: o que uma versão antiga deixou a mais fica pra trás. */
+function copy(from: Saved, to: Saved): void {
+  const one = <K extends keyof Saved>(key: K) => (to[key] = from[key]);
+  KEYS.forEach(one);
+}
+
 function load(): Saved {
   try {
     return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
@@ -78,7 +89,7 @@ function load(): Saved {
   }
 }
 
-class SettingsStore {
+class SettingsStore implements Saved {
   micId = $state<string | null>(null);
   camId = $state<string | null>(null);
   speakerId = $state<string | null>(null);
@@ -91,6 +102,7 @@ class SettingsStore {
   voiceMode = $state<VoiceMode>("aberto");
   pttKey = $state("F8");
   channelSounds = $state(true);
+  touchSounds = $state(true);
   joinOnClick = $state(true);
   animatedBackground = $state(true);
   jambos = $state(true);
@@ -101,27 +113,11 @@ class SettingsStore {
   devices = $state.raw<Devices>({ mics: [], cams: [], speakers: [] });
   open = $state(false);
 
+  /** A lista de aparelhos mudou. Quem liga é a chamada. */
+  onDevices: () => void = () => {};
+
   constructor() {
-    const saved = load();
-    this.micId = saved.micId;
-    this.camId = saved.camId;
-    this.speakerId = saved.speakerId;
-    this.noiseSuppression = saved.noiseSuppression;
-    this.cutQuiet = saved.cutQuiet;
-    this.gateThreshold = saved.gateThreshold;
-    this.camQuality = saved.camQuality;
-    this.screenQuality = saved.screenQuality;
-    this.videoOnClick = saved.videoOnClick;
-    this.voiceMode = saved.voiceMode;
-    this.pttKey = saved.pttKey;
-    this.channelSounds = saved.channelSounds;
-    this.joinOnClick = saved.joinOnClick;
-    this.animatedBackground = saved.animatedBackground;
-    this.jambos = saved.jambos;
-    this.fancyLoader = saved.fancyLoader;
-    this.micVolume = saved.micVolume;
-    this.volumes = saved.volumes;
-    this.liveVolumes = saved.liveVolumes;
+    copy(load(), this);
     navigator.mediaDevices?.addEventListener("devicechange", () => void this.refresh());
   }
 
@@ -130,7 +126,30 @@ class SettingsStore {
       this.devices = await listDevices();
     } catch {
       // Sem permissão ainda: a lista vem vazia.
+      return;
     }
+    this.onDevices();
+  }
+
+  hasMic(id: string): boolean {
+    return this.devices.mics.some((d) => d.deviceId === id);
+  }
+
+  /** A saída escolhida em Ajustes não está conectada agora. Sem permissão, a lista
+   * vem sem ids, e aí não dá pra saber. */
+  get speakerMissing(): boolean {
+    const { speakers } = this.devices;
+    return (
+      this.speakerId !== null &&
+      speakers.some((d) => d.deviceId) &&
+      !speakers.some((d) => d.deviceId === this.speakerId)
+    );
+  }
+
+  /** Por onde o som sai agora: a escolhida ou, se ela sumiu, a padrão (`null`).
+   * Uma saída desconectada não dá erro, só fica muda. */
+  get speakerInUse(): string | null {
+    return this.speakerMissing ? null : this.speakerId;
   }
 
   /** Volume de uma pessoa, de 0 a 4. */
@@ -144,7 +163,7 @@ class SettingsStore {
     this.save();
   }
 
-  /** Volume do som da tela de uma pessoa, de 0 a 2. */
+  /** Volume do som da tela de uma pessoa, de 0 a 4. */
   liveVolumeOf(id: string): number {
     return this.liveVolumes[id] ?? 1;
   }
@@ -162,27 +181,9 @@ class SettingsStore {
 
   /** Cópia de tudo o que está valendo agora. */
   snapshot(): Saved {
-    return {
-      micId: this.micId,
-      camId: this.camId,
-      speakerId: this.speakerId,
-      noiseSuppression: this.noiseSuppression,
-      cutQuiet: this.cutQuiet,
-      gateThreshold: this.gateThreshold,
-      camQuality: this.camQuality,
-      screenQuality: this.screenQuality,
-      videoOnClick: this.videoOnClick,
-      voiceMode: this.voiceMode,
-      pttKey: this.pttKey,
-      channelSounds: this.channelSounds,
-      joinOnClick: this.joinOnClick,
-      animatedBackground: this.animatedBackground,
-      jambos: this.jambos,
-      fancyLoader: this.fancyLoader,
-      micVolume: this.micVolume,
-      volumes: this.volumes,
-      liveVolumes: this.liveVolumes,
-    };
+    const now = { ...DEFAULTS };
+    copy(this, now);
+    return now;
   }
 
   save(): void {

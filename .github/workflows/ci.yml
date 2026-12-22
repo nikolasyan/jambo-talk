@@ -68,3 +68,5 @@ jobs:
       # O Tauri embute a pasta dist no app: sem ela o src-tauri nem compila.
       - run: pnpm build
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Os testes do núcleo já rodam no outro job: aqui, só os do app do Windows.
+      - run: cargo test -p jambo-talk
