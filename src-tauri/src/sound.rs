@@ -1,4 +1,4 @@
-//! Avisos de entrada e saída do canal, e o teste da saída de som.
+//! Avisos de entrada e saída do canal, sons de interação e o teste da saída de som.
 //!
 //! Tocam daqui, e não da tela: com o microfone aberto, o Windows trata o som do
 //! WebView2 como conversa. Ele fica mudo por cerca de 1 s quando o microfone abre
@@ -26,6 +26,17 @@ const fn note(hz: f32, at: f32, secs: f32) -> Note {
 struct Sound {
     notes: &'static [Note],
     loudness: f32,
+    kind: Kind,
+}
+
+/// Um som novo corta o anterior do mesmo tipo. De tipos diferentes, tocam juntos:
+/// um clique não pode cortar o aviso de que alguém entrou.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Avisos do canal e o teste.
+    Notice,
+    /// Resposta a um clique, ou alguém chegando na sua transmissão.
+    Touch,
 }
 
 /// Quem entra: três notas agudas, rápidas e subindo.
@@ -36,6 +47,7 @@ const ENTER: Sound = Sound {
         note(1319.0, 0.16, 0.38),
     ],
     loudness: 0.2,
+    kind: Kind::Notice,
 };
 
 /// Quem sai: duas mais baixas, lentas e descendo, pra não confundir com a
@@ -43,6 +55,7 @@ const ENTER: Sound = Sound {
 const LEAVE: Sound = Sound {
     notes: &[note(784.0, 0.0, 0.3), note(523.0, 0.2, 0.55)],
     loudness: 0.3,
+    kind: Kind::Notice,
 };
 
 const TEST: Sound = Sound {
@@ -52,32 +65,61 @@ const TEST: Sound = Sound {
         note(784.0, 0.36, 0.4),
     ],
     loudness: 0.25,
+    kind: Kind::Notice,
 };
+
+const fn touch(notes: &'static [Note], loudness: f32) -> Sound {
+    Sound {
+        notes,
+        loudness,
+        kind: Kind::Touch,
+    }
+}
+
+// Curtos e bem mais baixos que os avisos: tocam muitas vezes. Subindo é ligar ou
+// chegar; descendo é desligar ou ir embora.
+const ON: Sound = touch(&[note(587.0, 0.0, 0.07), note(880.0, 0.05, 0.1)], 0.09);
+const OFF: Sound = touch(&[note(880.0, 0.0, 0.07), note(587.0, 0.05, 0.1)], 0.09);
+const WATCH: Sound = touch(&[note(698.0, 0.0, 0.12), note(1047.0, 0.08, 0.22)], 0.11);
+const VIEWER_IN: Sound = touch(&[note(1175.0, 0.0, 0.1), note(1568.0, 0.08, 0.2)], 0.1);
+const VIEWER_OUT: Sound = touch(&[note(1175.0, 0.0, 0.1), note(784.0, 0.08, 0.2)], 0.1);
 
 /// Silêncio antes da primeira nota, pra saída de som acordar.
 const LEAD_SECS: f32 = 0.06;
 
-/// Conta os sons: um novo corta o que ainda está tocando.
-static LATEST: AtomicU64 = AtomicU64::new(0);
+/// Conta os sons de cada tipo: um novo corta o que ainda está tocando.
+static LATEST: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
-/// Toca "entrou", "saiu" ou "teste" e volta quando acaba. `speaker` é o nome da
-/// saída de som, ou a padrão. Aviso cuja saída sumiu vai na padrão; no teste, isso
-/// é erro. Devolve se o medidor do Windows viu o som sair.
-pub fn play(which: &str, speaker: Option<&str>) -> Result<bool, String> {
-    let sound = match which {
+/// O som com esse nome. Os mesmos nomes de `src/lib/api/commands.ts`.
+fn named(which: &str) -> Option<Sound> {
+    Some(match which {
         "entrou" => ENTER,
         "saiu" => LEAVE,
         "teste" => TEST,
-        _ => return Err(format!("som desconhecido: {which}")),
-    };
-    let mine = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
-    let replaced = || LATEST.load(Ordering::Relaxed) != mine;
+        "ligou" => ON,
+        "desligou" => OFF,
+        "assistir" => WATCH,
+        "plateia_entrou" => VIEWER_IN,
+        "plateia_saiu" => VIEWER_OUT,
+        _ => return None,
+    })
+}
+
+/// Toca um som pelo nome e volta quando acaba. `speaker` é o nome da
+/// saída de som, ou a padrão. Aviso cuja saída sumiu vai na padrão; no teste, isso
+/// é erro. Devolve se o medidor do Windows viu o som sair.
+pub fn play(which: &str, speaker: Option<&str>) -> Result<bool, String> {
+    let sound = named(which).ok_or_else(|| format!("som desconhecido: {which}"))?;
+    let latest = &LATEST[sound.kind as usize];
+    let mine = latest.fetch_add(1, Ordering::Relaxed) + 1;
+    let replaced = || latest.load(Ordering::Relaxed) != mine;
     let samples = render(&sound);
 
     let play = |speaker| {
         let heard = output::play(&samples, speaker, &replaced)?;
-        // Saída muda bem nessa hora: vale tocar mais uma vez.
-        if heard || replaced() {
+        // Saída muda bem nessa hora: vale tocar mais uma vez. Um clique, não: a
+        // resposta atrasada confunde mais do que ajuda.
+        if heard || replaced() || sound.kind == Kind::Touch {
             return Ok(heard);
         }
         output::play(&samples, speaker, &replaced)
@@ -260,7 +302,17 @@ mod tests {
 
     #[test]
     fn os_sons_tocam_sem_estourar_e_terminam_em_silencio() {
-        for sound in [ENTER, LEAVE, TEST] {
+        const NAMES: [&str; 8] = [
+            "entrou",
+            "saiu",
+            "teste",
+            "ligou",
+            "desligou",
+            "assistir",
+            "plateia_entrou",
+            "plateia_saiu",
+        ];
+        for sound in NAMES.map(|name| named(name).unwrap()) {
             let samples = render(&sound);
             let peak = samples.iter().fold(0.0_f32, |max, s| max.max(s.abs()));
             assert!(peak > sound.loudness * 0.8 && peak < 1.0, "pico {peak}");

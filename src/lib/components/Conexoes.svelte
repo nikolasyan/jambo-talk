@@ -2,11 +2,15 @@
   /**
    * A sua conexão com cada pessoa do canal: uma linha por amigo, com o estado,
    * o atraso, a perda e o motivo provável quando não conecta. Só mostra as suas
-   * conexões, não as que os outros têm entre si.
+   * conexões, não as que os outros têm entre si. "Ver números" abre as medidas ao
+   * vivo, as mesmas do registro de desempenho.
    */
   import { onMount } from "svelte";
 
+  import { commands, type AppUsage } from "../api";
   import { describeLink, type LinkSample } from "../rtc/linkStatus";
+  import { LinkMeter, type LinkNumbers } from "../rtc/metrics";
+  import { describeNumbers } from "../rtc/numbersText";
   import { call } from "../stores/call.svelte";
   import { group } from "../stores/group.svelte";
   import Avatar from "./Avatar.svelte";
@@ -17,6 +21,13 @@
   const REFRESH_MS = 2000;
 
   let samples = $state.raw<Record<string, LinkSample>>({});
+  let details = $state(false);
+  let numbers = $state.raw<Record<string, LinkNumbers>>({});
+  let usage = $state.raw<AppUsage | null>(null);
+  /** Medidores só daqui: os do registro contam de 10 em 10 s. */
+  let meters = new Map<string, LinkMeter>();
+  let busy = false;
+
   /** Em quem acabou de clicar "Tentar de novo". */
   let retried = $state<string | null>(null);
 
@@ -30,7 +41,25 @@
   });
 
   async function refresh() {
-    samples = await call.measureLinks();
+    // Uma medida por vez, mesmo com o PC engasgado.
+    if (busy) return;
+    busy = true;
+    try {
+      samples = await call.measureLinks();
+      if (!details) return;
+      [numbers, usage] = await Promise.all([call.linkNumbers(meters), commands.appUsage().catch(() => null)]);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function toggleDetails() {
+    details = !details;
+    // O tempo fechado não pode entrar na primeira conta.
+    meters = new Map();
+    numbers = {};
+    usage = null;
+    void refresh();
   }
 
   function retry(id: string) {
@@ -62,6 +91,7 @@
       {#each people as m (m.id)}
         {@const sample = samples[m.id]}
         {@const status = sample ? describeLink(sample) : null}
+        {@const rows = details && numbers[m.id] ? describeNumbers(numbers[m.id]) : []}
         <li>
           <Avatar id={m.id} name={m.name} avatar={m.avatar} size={40} speaking={call.speaking[m.id]} />
           <div class="text">
@@ -69,6 +99,14 @@
             {#if status}
               <span class={`state ${status.tone}`}><span class="dot"></span>{status.title}</span>
               <small>{status.detail}</small>
+              {#if rows.length}
+                <dl>
+                  {#each rows as row, i (i)}
+                    <dt>{row.label}</dt>
+                    <dd>{row.text}</dd>
+                  {/each}
+                </dl>
+              {/if}
             {:else}
               <span class="state warn"><span class="dot"></span>Medindo…</span>
             {/if}
@@ -81,6 +119,17 @@
         </li>
       {/each}
     </ul>
+    <footer>
+      <span aria-live="off">
+        {#if usage}
+          Jambo Talk neste PC: {usage.cpu === null ? "medindo o processador" : `${String(usage.cpu).replace(".", ",")}% do processador`}
+          · {usage.memoriaMb} MB de memória
+        {/if}
+      </span>
+      <button class="retry" aria-expanded={details} onclick={toggleDetails}>
+        {details ? "Esconder números" : "Ver números"}
+      </button>
+    </footer>
   {/if}
 </Dialog>
 
@@ -103,6 +152,9 @@
     gap: 14px;
     padding: 12px 0;
   }
+  li:has(dl) {
+    align-items: flex-start;
+  }
   li + li {
     border-top: 1px solid var(--line-soft);
   }
@@ -121,6 +173,34 @@
   small {
     color: var(--muted);
     font-size: 12px;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 12px;
+    margin: 8px 0 0;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  dt {
+    color: var(--muted);
+  }
+  dd {
+    margin: 0;
+  }
+  footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 24px 18px;
+    border-top: 1px solid var(--line-soft);
+    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  footer .retry {
+    color: var(--ink);
   }
   .state {
     display: flex;

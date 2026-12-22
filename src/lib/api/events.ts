@@ -1,7 +1,8 @@
 /**
  * Eventos que o Rust manda pro front.
  *
- * Os nomes são os mesmos de `src-tauri/src/lib.rs` (`mod event`).
+ * Os nomes são os mesmos de `src-tauri/src/lib.rs` (`mod event`), `devices.rs`
+ * e `tray.rs`.
  * Cada função devolve outra que cancela a escuta.
  */
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -31,3 +32,11 @@ export const onNetReport = (handler: (report: NetReport) => void): Promise<Unlis
 /** O nome do grupo ou os canais mudaram (aqui ou em outro PC). */
 export const onGroup = (handler: (group: GroupView) => void): Promise<UnlistenFn> =>
   listen<GroupView>("group_updated", (e) => handler(e.payload));
+
+/** O microfone padrão do Windows mudou. */
+export const onDefaultMic = (handler: () => void): Promise<UnlistenFn> =>
+  listen("default_mic_changed", () => handler());
+
+/** A janela apareceu (`true`) ou foi pra bandeja ou minimizada (`false`). */
+export const onWindowShown = (handler: (shown: boolean) => void): Promise<UnlistenFn> =>
+  listen<boolean>("window_shown", (e) => handler(e.payload));

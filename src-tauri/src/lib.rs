@@ -5,9 +5,13 @@
 //! [`commands`]. Regra de negócio fica no `jambo-core`.
 
 mod commands;
+mod devices;
+mod diagnostics;
 mod logs;
+mod metrics;
 mod mixer;
 mod mouse;
+mod processes;
 mod sound;
 mod state;
 mod tray;
@@ -56,7 +60,12 @@ pub fn run() {
                 "Jambo Talk abrindo"
             );
             tray::install(app.handle())?;
+            app.manage(metrics::Metrics::new(&logs::dir(&data_dir)));
             mixer::spawn();
+            let front = app.handle().clone();
+            devices::watch(move || {
+                let _ = front.emit(devices::DEFAULT_MIC_CHANGED, ());
+            });
             app.resources_table().add(Goodbye(app.handle().clone()));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -85,6 +94,10 @@ pub fn run() {
             commands::sound_play,
             commands::log_write,
             commands::logs_open,
+            commands::metrics_write,
+            commands::app_usage,
+            commands::diagnostics_export,
+            commands::window_has_app_sound,
             commands::windows_settings_open,
             commands::ptt_mouse_start,
             commands::ptt_mouse_stop,

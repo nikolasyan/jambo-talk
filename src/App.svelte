@@ -7,7 +7,7 @@
    */
   import { onMount, untrack } from "svelte";
 
-  import { onSignal } from "./lib/api";
+  import { onDefaultMic, onSignal, onWindowShown } from "./lib/api";
   import Ajustes from "./lib/components/Ajustes.svelte";
   import Brand from "./lib/components/Brand.svelte";
   import JamboVoo from "./lib/components/JamboVoo.svelte";
@@ -33,6 +33,8 @@
   onMount(async () => {
     try {
       await onSignal((s) => call.handleSignal(s.from, s.payload));
+      await onDefaultMic(() => call.defaultMicMoved());
+      await onWindowShown((shown) => call.setWindowShown(shown));
       await group.init();
       await profile.load();
       updates.start();
@@ -78,7 +80,7 @@
     {stream}
     muted={call.deafened}
     volume={settings.volumeOf(id)}
-    sinkId={settings.speakerId}
+    sinkId={settings.speakerInUse}
   />
 {/each}
 
@@ -88,7 +90,7 @@
     {stream}
     muted={call.deafened || !call.watching(id, "screen")}
     volume={settings.liveVolumeOf(id)}
-    sinkId={settings.speakerId}
+    sinkId={settings.speakerInUse}
   />
 {/each}
 

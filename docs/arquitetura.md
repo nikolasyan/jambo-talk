@@ -43,22 +43,44 @@ Nenhum servidor nosso entra no caminho.
 | `channels` | Nome do grupo e canais, com "última escrita vence" por campo |
 | `identity` | Cria a chave do iroh na primeira vez e guarda em `identity.key` |
 | `store` | `profile.json`, `members.json` e `group.json` |
+| `neighbors` | Quem está conectado direto e o que fazer com cada evento da rede |
+| `error` | Os erros do núcleo, já com o texto que a tela mostra |
 | `files` | Leitura e gravação que insistem, gravam de forma atômica e guardam o arquivo estragado |
 | `names` | Limite e limpeza dos nomes que vêm da pessoa ou da rede |
 | `wire` | Formato das mensagens (postcard) e assinatura de cada uma |
 | `presence` | Lógica pura de quem está online, testada sem rede |
 | `clock` | Confere a hora do PC por SNTP e percebe quando ela é acertada |
 | `node` | Liga tudo à rede e emite `CoreEvent`. Em `node/`: `inner` (estado), `loops` (conexão e anúncios) e `checks` (testes do diagnóstico) |
+| `privacy` | Esconde IPs, o nome do usuário e o código do grupo no que sai do PC |
 | `views` | Tipos que atravessam a ponte; o ts-rs gera o TypeScript |
+
+## Chamada no front (`src/lib`)
+
+| Arquivo | Responsabilidade |
+| --- | --- |
+| `stores/call` | Junta tudo: entrar e sair, câmera, tela, tecla de falar e quem está no canal |
+| `stores/mic` | O microfone da chamada: quando abre, quando fecha e por que você está mudo |
+| `stores/audience` | Quem está assistindo a tela de quem |
+| `stores/settings` | Ajustes salvos no PC e a lista de aparelhos |
+| `rtc/mesh` | Uma conexão WebRTC por pessoa, com o vigia que insiste e recomeça |
+| `rtc/signals` | O formato das mensagens do WebRTC e a caixa de espera delas |
+| `rtc/audio` | O caminho do microfone: supressor de ruído, corte e volume |
+| `rtc/media` | Abre microfone, câmera e tela, e decide se o som da tela pode ir |
+| `rtc/playback` | Toca a voz e o som das telas, com o volume de cada um |
+| `rtc/metrics` | Transforma as estatísticas do WebRTC em números |
+
+`rtc/` não conhece os stores: recebe o que precisa por parâmetros e avisa por funções.
 
 ## Contrato entre front e back
 
-Comandos vão do front pro back; eventos vêm do back pro front.
+Comandos vão do front pro back; eventos vêm do back pro front. O teste
+`src/lib/api/contract.test.ts` confere se o front, o Rust e esta tabela têm os mesmos nomes.
 
 | Nome | Tipo | Dados |
 | --- | --- | --- |
 | `profile_get` | Comando | Devolve id, nome e foto |
 | `profile_save` | Comando | Nome e foto (data URL até 48 KB) |
+| `group_code_set` | Comando | Código do grupo; guarda neste PC e entra nele |
 | `group_get` | Comando | Devolve nome do grupo, canais e STUN |
 | `presence_get` | Comando | Devolve a lista de membros |
 | `net_status_get` | Comando | Devolve o estado da conexão |
@@ -73,12 +95,27 @@ Comandos vão do front pro back; eventos vêm do back pro front.
 | `channel_leave` | Comando | Nada |
 | `media_state_set` | Comando | Microfone, câmera, tela |
 | `signal_send` | Comando | Para quem e a mensagem do WebRTC |
-| `sound_play` | Comando | `entrou`, `saiu` ou `teste`, e o nome da saída de som; devolve se o som saiu |
+| `sound_play` | Comando | Qual aviso ou som de interação, e o nome da saída de som; devolve se o som saiu |
+| `window_has_app_sound` | Comando | Número de uma janela; diz se o som dela traria o do app |
+| `metrics_write` | Comando | Uma linha do registro de desempenho |
+| `app_usage` | Comando | Processador e memória do app agora, pro "Ver números" de Conexões |
+| `log_write` | Comando | Nível e texto; põe um aviso ou erro do front no log do app |
+| `logs_open` | Comando | Abre a pasta dos logs no Explorador |
+| `ptt_mouse_start` | Comando | Botão lateral (4 ou 5) que vira tecla de falar |
+| `ptt_mouse_stop` | Comando | Para de escutar o botão |
+| `diagnostics_export` | Comando | Resumo do front; grava o `.zip` em Downloads e devolve o nome |
 | `presence_updated` | Evento | Lista de membros, você primeiro |
 | `signal_received` | Evento | De quem e a mensagem do WebRTC |
+| `default_mic_changed` | Evento | O microfone padrão do Windows mudou |
+| `ptt_mouse` | Evento | O botão do mouse de falar foi apertado ou solto |
+| `window_shown` | Evento | A janela apareceu ou sumiu (bandeja, minimizada) |
 | `net_status` | Evento | `starting`, `searching`, `connected` ou `offline` |
 | `net_report` | Evento | Relay, DHT, relógio, vizinhos, próxima tentativa, último erro |
 | `group_updated` | Evento | Nome do grupo e canais vivos |
+
+Dentro da mensagem do WebRTC, em JSON, o `pulse` conta se a pessoa está com a tecla de falar
+apertada e que telas ela vê. Ele é numerado e repetido, porque o gossip perde e embaralha
+mensagens, e versões antigas o ignoram.
 
 As mensagens entre os PCs usam postcard, que não tem nome de campo: mudar um campo de
 uma mensagem que já existe quebra a conversa com quem ainda não atualizou. Coisa nova

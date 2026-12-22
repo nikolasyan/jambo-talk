@@ -5,8 +5,8 @@ outra, com WebRTC de verdade. Só o Rust é simulado (`simulacao.js`): presença
 sinais passam de uma aba pra outra, e o teste atrasa, embaralha ou corta a rede.
 
 ```sh
-pnpm test:ponta                  # todos, uns 4 minutos
-pnpm test:ponta volta microfone  # só alguns
+pnpm test:ponta                  # todos, uns 5 minutos
+pnpm test:ponta volta microfone  # só alguns; dá pra rodar grupos ao mesmo tempo
 ```
 
 | Cenário | O que prova |
@@ -20,10 +20,18 @@ pnpm test:ponta volta microfone  # só alguns
 | `semmicrofone` | entrar só ouvindo, ligar depois, desconectar no meio |
 | `trava` | microfone que nunca responde |
 | `tecla` | apertar pra falar ao entrar e sair rápido |
+| `borda` | a borda acende nos dois lados com a tecla, mesmo em silêncio |
+| `plateia` | quem assiste aparece pra todos, e tela sem som diz o motivo; o volume da tela vai a 400% |
+| `numeros` | os números ao vivo em Conexões, com o volume em que o som da tela chega |
+| `registro` | as linhas do registro de desempenho, sem IP nem nome |
+| `aparelhos` | trocar microfone e saída no meio, com o cancelamento de eco junto |
 
 - Sempre mudo, sem janela e com microfone falso: não toca nem grava nada.
 - O navegador é achado nos lugares de costume. Pra usar outro, ponha o caminho
   do executável na variável `NAVEGADOR`.
+- `FOTOS=pasta` guarda imagens das telas nos cenários novos, e `JANELA=1200x720` muda o
+  tamanho da janela (o normal é o mínimo do app, 960x560).
+- A tela compartilhada é um desenho: o seletor e a captura do Windows não são testados aqui.
 - Fica fora do CI: depende do navegador instalado e dos tempos da máquina.
 - Os avisos do canal tocam pelo Rust, que aqui é simulado: não prova que um deles foi
   ouvido no alto-falante (ADR 0013).

@@ -3,7 +3,7 @@
    * Toca a voz de uma pessoa, ou o som da tela dela, no volume escolhido e na
    * saída de som escolhida. Fica escondido.
    */
-  import { createPlayback, type Playback } from "../rtc/playback";
+  import { createPlayback, routeTo, type Playback } from "../rtc/playback";
 
   let {
     stream,
@@ -26,20 +26,17 @@
     playback?.setVolume(volume);
   });
 
+  // Antes de tocar: o mudo também vai pra saída escolhida, senão o cancelamento de
+  // eco escuta o aparelho errado (`playback.ts`).
+  $effect(() => {
+    if (raw) void routeTo(raw, sinkId);
+    if (out) void routeTo(out, sinkId);
+  });
+
   $effect(() => {
     // O original só fica tocando (mudo) pro Chromium entregar o áudio.
     if (raw && raw.srcObject !== stream) raw.srcObject = stream;
     if (out && playback && out.srcObject !== playback.stream) out.srcObject = playback.stream;
-  });
-
-  $effect(() => {
-    // `setSinkId` troca a saída (fone, caixa de som). "" é a padrão do Windows.
-    const target = sinkId ?? "";
-    if (out && "setSinkId" in out && (out as HTMLAudioElement & { sinkId: string }).sinkId !== target) {
-      (out as HTMLAudioElement & { setSinkId(id: string): Promise<void> })
-        .setSinkId(target)
-        .catch((e) => console.warn("[audio] saída", e));
-    }
   });
 </script>
 

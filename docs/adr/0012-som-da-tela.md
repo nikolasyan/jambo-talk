@@ -33,5 +33,29 @@ no silêncio digital (abaixo de -230 dB). Sem a proteção, o do app também che
 
 - Cada pessoa que assiste custa até 128 kbps a mais de envio, pouco perto da
   imagem.
-- Compartilhar a janela do próprio Jambo Talk com som manda a voz da galera de
-  volta.
+- ~~Compartilhar a janela do próprio Jambo Talk com som manda a voz da galera de
+  volta.~~ Resolvido na v0.1.3, abaixo.
+
+## Complemento da v0.1.3
+
+- **Janela que leva o som do app vai muda.** O som de uma janela inclui o dos programas
+  abertos por ela. A do próprio Jambo Talk, e a do programa que o abriu, levariam a voz da
+  galera. O Rust confere isso (`window_has_app_sound`).
+- **Tela sem som sempre avisa, com o motivo:** a opção não foi marcada, o WebView2 é antigo
+  ou o Windows não confirmou a separação. Antes só o "sem som" no quadro contava.
+- **A opção de áudio vem ligada no seletor.** O padrão do WebView2 é desligada, na tela inteira e
+  na janela, e é a causa mais provável das telas mudas no Windows 11. O argumento
+  `--system-audio-capture-default_checked` (com o `_`), no `additionalBrowserArgs` do
+  `tauri.conf.json`, muda isso; conferido no app com o WebView2 159. O Chromium o descreve como
+  coisa de teste: se sumir, a opção volta a vir desligada e o aviso continua lembrando. Os outros
+  argumentos da linha são os que o wry usaria sozinho; ao atualizar o wry, conferir se mudaram.
+- **No Windows 10 não há som, nem de janela.** O Chromium 159 só liga a captura por processo a
+  partir do Windows 11 (`IsWindowsProcessLoopbackCaptureSupported`, em `media_switches.cc`).
+  O app detecta e diz isso, em vez de mandar marcar uma opção que não existe.
+- **O elemento mudo segue a saída escolhida.** A voz passa pelo Web Audio, e o `<audio>` que
+  puxa o stream original fica mudo. O cancelamento de eco do Chromium usa a saída *desse*
+  elemento como referência, mesmo mudo. Ele ficava na saída padrão: com outra escolhida e
+  caixa de som, o microfone devolvia a voz de todo mundo. Isso vale
+  com certeza no Windows 10. No 11, o Chromium 159 usa como referência o som do sistema
+  (`kSystemLoopbackAsAecReference`), e o eco da v0.1.2 pode ter tido outra causa. Falta
+  confirmar com som, em dois PCs.

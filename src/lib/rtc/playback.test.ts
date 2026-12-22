@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FakeAudioContext, FakeNode, FakeStream, FakeTrack } from "./fakeAudio";
 
@@ -55,4 +55,37 @@ it("100% não muda o volume de quem fala, e os outros volumes são o que dizem",
     playback.setVolume(volume);
     expect(Math.abs(gainOf(ctx) - volume)).toBeLessThanOrEqual(0.01 * volume);
   }
+});
+
+describe("routeTo", () => {
+  const element = (fails = false) => {
+    const el = {
+      sinkId: "",
+      calls: [] as string[],
+      async setSinkId(id: string) {
+        el.calls.push(id);
+        await Promise.resolve();
+        if (fails) throw new Error("sumiu");
+        el.sinkId = id;
+      },
+    };
+    return el;
+  };
+  const route = async (el: object, id: string | null) => (await import("./playback")).routeTo(el as HTMLMediaElement, id);
+
+  it("ir e voltar rápido termina no último pedido", async () => {
+    const el = element();
+    await Promise.all([route(el, "caixa"), route(el, null)]);
+    expect([el.calls, el.sinkId]).toEqual([["caixa", ""], ""]);
+    await route(el, null);
+    expect(el.calls).toHaveLength(2);
+  });
+
+  it("falhou: fica onde estava, e o próximo pedido tenta de novo", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const el = element(true);
+    await route(el, "caixa");
+    await route(el, "caixa");
+    expect(el.calls).toEqual(["caixa", "caixa"]);
+  });
 });

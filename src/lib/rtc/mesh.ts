@@ -28,6 +28,10 @@
  * (`want`). Aí quem envia para de codificar e mandar o vídeo só pra essa
  * pessoa, sem renegociar: a trilha continua combinada, só fica vazia.
  *
+ * O `pulse` conta pra todos quem está com a tecla do apertar pra falar apertada
+ * e que telas cada um está vendo. É estado, e não evento: vai inteiro a cada
+ * mudança e se repete no vigia, então uma mensagem perdida se conserta sozinha.
+ *
  * As mensagens (ofertas, respostas, candidatos e o aviso `media`) não saem
  * daqui direto: elas vão pelo Rust, que as entrega pelo gossip do iroh.
  *
@@ -37,8 +41,9 @@
 
 import type { LinkSample } from "./linkStatus";
 import { askStereo, audioMids, originOf } from "./sdp";
-import { SignalInbox, type MediaKind, type SignalMessage, type Wants } from "./signals";
-import type { Hit } from "../stores/jambos.svelte";
+import { activePair, LinkMeter, type LinkNumbers, type Stat } from "./metrics";
+import { levelOf } from "./playback";
+import { SignalInbox, type Hit, type MediaKind, type Pulse, type SignalMessage, type Wants } from "./signals";
 
 export type { MediaKind, Wants };
 
@@ -62,6 +67,16 @@ const YIELD_MS = 100;
 
 /** Quantas vezes repetir o `want` depois de mudar, porque ele pode se perder. */
 const WANT_REPEATS = 3;
+
+/** O mesmo pro `pulse`. Com a tecla apertada ele se repete sempre. */
+const PULSE_REPEATS = 3;
+
+/** Sem notícia por esse tempo, a tecla do outro conta como solta: o aviso de que
+ * soltou pode ter se perdido, ou o app dele fechou. */
+export const TALKING_MS = 7_000;
+
+/** Telas que uma pessoa pode dizer que vê. O grupo é de até 6. */
+const MAX_VIEWING = 12;
 
 /** De quanto em quanto tempo o vigia confere as conexões. */
 const WATCH_MS = 3000;
@@ -95,6 +110,8 @@ export type MeshHooks = {
   onRetry?: (id: string, attempt: number) => void;
   /** Quais vídeos dessa pessoa eu quero receber agora. */
   wants?: (id: string) => Wants;
+  /** Essa pessoa apertou ou soltou a tecla de falar, ou mudou que telas vê. */
+  onPulse?: (id: string, pulse: Pick<Pulse, "talking" | "viewing">) => void;
   /** Essa pessoa acertou um jambo em alguém. */
   onJambo?: (from: string, hit: Hit) => void;
 };
@@ -137,6 +154,12 @@ type Peer = {
   /** O que eu já pedi dela, e quantas vezes ainda repetir. */
   asked: Wants;
   askAgain: number;
+  /** O último `pulse` dela, e quando chegou. */
+  pulse: Pulse & { at: number };
+  /** Quantas vezes ainda repetir o meu `pulse` pra ela. */
+  pulseAgain: number;
+  /** Compara as estatísticas com as da medida anterior. */
+  meter: LinkMeter;
   /** Mensagens dessa pessoa, tratadas uma de cada vez, na ordem. */
   queue: Promise<void>;
   /** Desde quando uma negociação espera resposta, com a conexão de pé. */
@@ -167,6 +190,8 @@ export class Mesh {
     screen: null,
     screenSound: SCREEN_SOUND_BITRATE,
   };
+  /** O que eu conto pra todos sobre mim agora. */
+  private mine: Pulse = { n: Date.now(), talking: false, viewing: [] };
   private readonly watcher = window.setInterval(() => this.watch(), WATCH_MS);
 
   constructor(
@@ -234,6 +259,17 @@ export class Mesh {
     }
   }
 
+  /** Conta pra todo mundo que apertei ou soltei a tecla, ou que telas estou vendo. */
+  setPulse(change: Partial<Pick<Pulse, "talking" | "viewing">>): void {
+    const next = { ...this.mine, ...change };
+    if (next.talking === this.mine.talking && next.viewing.join() === this.mine.viewing.join()) return;
+    this.mine = { ...next, n: Math.max(this.mine.n + 1, Date.now()) };
+    for (const [id, peer] of this.peers) {
+      peer.pulseAgain = PULSE_REPEATS;
+      this.send(id, { pulse: this.mine });
+    }
+  }
+
   /** Mostra pra todo mundo do canal um jambo que eu acertei. */
   tossJambo(hit: Hit): void {
     for (const id of this.peers.keys()) this.send(id, { jambo: hit });
@@ -261,6 +297,10 @@ export class Mesh {
       this.hooks.onJambo?.(from, message.jambo);
       return;
     }
+    if (message.pulse) {
+      this.hear(from, peer, message.pulse);
+      return;
+    }
     // Fala de uma conexão minha que já não existe.
     if (message.to && message.to !== originOf(peer.pc.localDescription?.sdp ?? "")) return;
     if (message.reset) {
@@ -282,6 +322,15 @@ export class Mesh {
     // pessoa nunca apareceria.
     peer.queue = peer.queue.then(() => this.process(from, peer, message));
     await peer.queue;
+  }
+
+  private hear(from: string, peer: Peer, { n, talking, viewing }: Pulse): void {
+    if (typeof n !== "number" || n < peer.pulse.n || !Array.isArray(viewing)) return;
+    const ids = viewing.filter((id) => typeof id === "string").slice(0, MAX_VIEWING);
+    const now = { n, talking: talking === true, viewing: ids, at: performance.now() };
+    const same = now.talking === peer.pulse.talking && ids.join() === peer.pulse.viewing.join();
+    peer.pulse = now;
+    if (!same) this.hooks.onPulse?.(from, now);
   }
 
   private async process(from: string, peer: Peer, message: SignalMessage): Promise<void> {
@@ -377,6 +426,14 @@ export class Mesh {
         peer.askAgain -= 1;
         this.send(id, { want: peer.asked });
       }
+      if (peer.pulseAgain > 0 || this.mine.talking) {
+        peer.pulseAgain = Math.max(0, peer.pulseAgain - 1);
+        this.send(id, { pulse: this.mine });
+      }
+      if (peer.pulse.talking && now - peer.pulse.at > TALKING_MS) {
+        peer.pulse.talking = false;
+        this.hooks.onPulse?.(id, peer.pulse);
+      }
       if (pc.connectionState === "connected") {
         peer.since = now;
         peer.attempts = 0;
@@ -444,6 +501,9 @@ export class Mesh {
     const peer = this.open(id);
     peer.attempts = old.attempts;
     peer.lastUp = old.connected ? performance.now() : old.lastUp;
+    // Só a conexão é nova: o que a pessoa está fazendo continua valendo.
+    peer.pulse = old.pulse;
+    if (old.pulse.talking || old.pulse.viewing.length) this.hooks.onPulse?.(id, old.pulse);
     if (!old.connected) peer.changedAt = old.changedAt;
   }
 
@@ -474,16 +534,17 @@ export class Mesh {
     let received = 0;
     let lost = 0;
     const voice = this.voiceTracks(peer);
+    const all: Stat[] = [];
     const stats = await peer.pc.getStats().catch(() => null);
     stats?.forEach((s) => {
-      if (s.type === "candidate-pair" && s.nominated && s.currentRoundTripTime !== undefined) {
-        rttMs = s.currentRoundTripTime * 1000;
-      }
+      all.push(s);
       if (s.type === "inbound-rtp" && s.kind === "audio" && voice.has(s.trackIdentifier)) {
         received += s.packetsReceived ?? 0;
         lost += s.packetsLost ?? 0;
       }
     });
+    const rtt = activePair(all)?.currentRoundTripTime;
+    if (typeof rtt === "number") rttMs = rtt * 1000;
 
     const before = peer.heard;
     let loss: number | null = null;
@@ -505,6 +566,39 @@ export class Mesh {
       loss,
       silentSecs: (now - peer.heard.at) / 1000,
     };
+  }
+
+  /** Os números de cada conexão desde a última chamada. O registro usa os medidores
+   * daqui; quem mede noutro ritmo traz os seus em `meters`. */
+  async numbers(meters?: Map<string, LinkMeter>): Promise<Record<string, LinkNumbers>> {
+    const entries = await Promise.all(
+      [...this.peers].map(async ([id, peer]) => {
+        const stats = await peer.pc.getStats().catch(() => null);
+        const all: Stat[] = [];
+        stats?.forEach((s) => all.push(s));
+        const naming = {
+          incoming: (track: string) => this.kindOfTrack(peer, track),
+          outgoing: (mid: string) =>
+            peer.lines.cam?.mid === mid ? ("cam" as const) : peer.lines.screen?.mid === mid ? ("screen" as const) : null,
+          level: (what: MediaKind) => {
+            const sounds = [...peer.streams.values()].filter((s) => this.kindOf(peer, s) === what);
+            const track = sounds.flatMap((s) => s.getAudioTracks())[0];
+            return track ? levelOf(track) : null;
+          },
+        };
+        const meter = meters ? (meters.get(id) ?? new LinkMeter()) : peer.meter;
+        meters?.set(id, meter);
+        return [id, meter.read(peer.pc.connectionState, all, naming, performance.now())] as const;
+      }),
+    );
+    return Object.fromEntries(entries);
+  }
+
+  private kindOfTrack(peer: Peer, trackId: string): MediaKind | null {
+    for (const stream of peer.streams.values()) {
+      if (stream.getTracks().some((t) => t.id === trackId)) return this.kindOf(peer, stream);
+    }
+    return null;
   }
 
   /** Quais vídeos dessa pessoa estão chegando de verdade, sem depender do que
@@ -587,6 +681,10 @@ export class Mesh {
       theirs: { cam: true, screen: true },
       asked: { cam: true, screen: true },
       askAgain: 0,
+      pulse: { n: 0, talking: false, viewing: [], at: 0 },
+      // Mesmo sem novidade: quem acabou de voltar desfaz o que contava antes de sair.
+      pulseAgain: PULSE_REPEATS,
+      meter: new LinkMeter(),
       queue: Promise.resolve(),
       unsettledAt: null,
     };

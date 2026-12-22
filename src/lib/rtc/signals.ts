@@ -7,12 +7,34 @@
  * não vier, a mensagem vence e some.
  */
 import { originOf } from "./sdp";
-import type { Hit } from "../stores/jambos.svelte";
 
 export type MediaKind = "audio" | "cam" | "screen";
 
 /** Quais vídeos de uma pessoa alguém quer receber. */
 export type Wants = { cam: boolean; screen: boolean };
+
+/**
+ * O que a pessoa está fazendo agora que a presença não conta, ou conta devagar
+ * demais. Vai inteiro a cada mudança e se repete, porque a rede perde mensagens.
+ */
+export type Pulse = {
+  /** Só cresce: um pulso atrasado não desfaz o mais novo. */
+  n: number;
+  /** O microfone está aberto pelo apertar pra falar, mesmo em silêncio. */
+  talking: boolean;
+  /** De quem ela está vendo a tela, pelo id. */
+  viewing: string[];
+};
+
+/** Um jambo que acertou alguém, como vai pra quem está no canal. */
+export type Hit = {
+  /** Id de quem levou. */
+  at: string;
+  kind: "cam" | "screen";
+  /** Ponto do quadro, de 0 a 1. */
+  x: number;
+  y: number;
+};
 
 export type SignalMessage = {
   description?: RTCSessionDescriptionInit;
@@ -29,6 +51,8 @@ export type SignalMessage = {
   reset?: "pedir" | "fazer";
   /** Quais vídeos seus eu quero receber. Sem aviso, vale tudo. */
   want?: Partial<Wants>;
+  /** Fala no apertar pra falar e telas que estou vendo. Até a 0.1.2 não existe. */
+  pulse?: Pulse;
   /** Acertei um jambo no quadro de alguém do canal. */
   jambo?: Hit;
 };

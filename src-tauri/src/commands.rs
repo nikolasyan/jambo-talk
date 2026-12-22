@@ -4,7 +4,7 @@
 //! Erros voltam como texto, já prontos pra mostrar na tela.
 
 use jambo_core::{config, GroupInfo, GroupView, MemberView, NetReport, NetStatus, ProfileView};
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::state::AppState;
 
@@ -126,7 +126,7 @@ pub async fn media_state_set(
     Ok(())
 }
 
-/// Toca "entrou", "saiu" ou "teste" e volta quando acaba. `speaker` é o nome da
+/// Toca um dos sons de `sound.rs` e volta quando acaba. `speaker` é o nome da
 /// saída de som escolhida; sem ela, vai na padrão. Devolve se o som saiu mesmo.
 #[tauri::command]
 pub async fn sound_play(which: String, speaker: Option<String>) -> Reply<bool> {
@@ -171,6 +171,102 @@ pub fn logs_open(app: tauri::AppHandle) -> Reply<()> {
         .spawn()
         .map_err(|e| format!("não consegui abrir a pasta dos logs: {e}"))?;
     Ok(())
+}
+
+/// Grava os números da chamada no registro de desempenho deste PC.
+#[tauri::command]
+pub async fn metrics_write(
+    app: tauri::AppHandle,
+    line: serde_json::Map<String, serde_json::Value>,
+) -> Reply<()> {
+    // Olha todos os processos do PC: fora da thread da tela.
+    tauri::async_runtime::spawn_blocking(move || app.state::<crate::metrics::Metrics>().write(line))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// CPU e memória do app agora, pros detalhes de Conexões.
+#[tauri::command]
+pub async fn app_usage(app: tauri::AppHandle) -> Reply<crate::metrics::AppUsage> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<crate::metrics::Metrics>().look())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Junta logs, registro de desempenho e um resumo num `.zip` em Downloads, sem
+/// IPs nem o código do grupo, e mostra ele no Explorador. `details` é a parte do
+/// resumo que só o front sabe. Devolve o nome do arquivo.
+#[tauri::command]
+pub async fn diagnostics_export(app: tauri::AppHandle, details: String) -> Reply<String> {
+    let failed = |e: &dyn std::fmt::Display| format!("Não consegui montar o arquivo: {e}");
+    let logs = crate::logs::dir(&crate::data_dir(&app).map_err(|e| failed(&e))?);
+    let dest = app.path().download_dir().map_err(|e| failed(&e))?;
+    // Funciona até com a rede sem ligar, que é um dos casos de querer o arquivo.
+    let code = app
+        .state::<AppState>()
+        .node()
+        .and_then(|node| node.profile().group_code)
+        .unwrap_or_default();
+    let summary = format!(
+        "Jambo Talk {}\nWindows {}\nWebView2 {}\n\n{details}\n",
+        env!("CARGO_PKG_VERSION"),
+        windows_text(),
+        tauri::webview_version().unwrap_or_else(|_| "?".into()),
+    );
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        crate::diagnostics::export(&logs, &dest, &summary, &[&code])
+    })
+    .await
+    .map_err(|e| failed(&e))?
+    .map_err(|e| failed(&e))?;
+
+    // O arquivo já existe: sem o Explorador, a tela ainda diz onde ele está.
+    if let Err(err) = reveal(&path) {
+        tracing::warn!("não consegui mostrar o diagnóstico: {err}");
+    }
+    Ok(path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned())
+}
+
+#[cfg(windows)]
+fn windows_text() -> String {
+    let v = windows_version::OsVersion::current();
+    format!("{}.{}.{}", v.major, v.minor, v.build)
+}
+
+#[cfg(not(windows))]
+fn windows_text() -> String {
+    "não".into()
+}
+
+/// Abre a pasta com o arquivo já marcado.
+#[cfg(windows)]
+fn reveal(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // O `explorer` quer as aspas só em volta do caminho, e não do argumento todo.
+    std::process::Command::new("explorer")
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(not(windows))]
+fn reveal(_path: &std::path::Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// O som dessa janela levaria a voz da galera junto? `window` é o número dela no
+/// Windows.
+#[tauri::command]
+pub async fn window_has_app_sound(window: i64) -> Reply<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::processes::window_has_app_sound(window as isize)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Abre uma página das Configurações do Windows. Só as desta lista.

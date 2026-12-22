@@ -1,7 +1,15 @@
-export { commands } from "./commands";
+export { commands, type AppUsage, type TouchSound } from "./commands";
 export { forwardLogs } from "./log";
 export { shortcut } from "./shortcut";
-export { onGroup, onNetReport, onNetStatus, onPresence, onSignal } from "./events";
+export {
+  onDefaultMic,
+  onGroup,
+  onNetReport,
+  onNetStatus,
+  onPresence,
+  onSignal,
+  onWindowShown,
+} from "./events";
 export { updater, type Update } from "./updater";
 
 export type { ChannelView } from "./types/ChannelView";

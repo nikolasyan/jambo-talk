@@ -13,6 +13,9 @@
 //! - [`presence`]: quem está online, em qual canal, com mic e câmera.
 //! - `files`: ler e gravar sem perder o que já existia.
 //! - `neighbors`: quem está conectado direto e o que fazer com cada evento.
+//! - [`privacy`]: esconde IPs e segredos de um log antes de ele sair do PC.
+//! - [`views`]: os tipos que atravessam a ponte pro front.
+//! - [`error`]: os erros, já com o texto que a tela mostra.
 //! - [`node`]: liga tudo à rede: endpoint do iroh, gossip e descoberta pela DHT.
 //!
 //! O app Tauri (`src-tauri`) só traduz os comandos do front em chamadas ao
@@ -28,6 +31,7 @@ pub mod names;
 mod neighbors;
 pub mod node;
 pub mod presence;
+pub mod privacy;
 pub mod store;
 pub mod views;
 pub mod wire;

@@ -167,6 +167,31 @@ export class CallMic {
     this.ready(pipe);
   }
 
+  /**
+   * Os aparelhos mudaram. Volta pro escolhido em Ajustes se ele reapareceu ou, no
+   * padrão do Windows, vai atrás do padrão novo: o Chromium não troca um microfone
+   * já aberto. O de antes segue valendo até o outro abrir, e o mudo não muda.
+   */
+  async follow(change: { defaultMoved: boolean }): Promise<void> {
+    const { pipe } = this;
+    if (!pipe?.isOpen || !this.on || this.opening) return;
+    const chosen = settings.micId;
+    const back = chosen !== null && pipe.using !== chosen && settings.hasMic(chosen);
+    if (!back && !(change.defaultMoved && pipe.using === null)) return;
+    this.opening = true;
+    try {
+      if (!(await this.open(pipe, back ? chosen : null)) || this.pipe !== pipe) return;
+      // Conta como o escolhido: trocar de canal não sai atrás de outro.
+      pipe.asked = chosen;
+      this.ready(pipe);
+      console.info(`[mic] acompanhando o Windows: ${pipe.label}`);
+    } catch (e) {
+      console.warn("[mic] não troquei de aparelho", e);
+    } finally {
+      if (this.pipe === pipe) this.opening = false;
+    }
+  }
+
   /** Aplica volume, supressor e corte como estão em Ajustes. */
   async tune(): Promise<void> {
     this.pipe?.setVolume(settings.micVolume);
@@ -243,8 +268,8 @@ export class CallMic {
 
   /**
    * Desconectaram o microfone no meio da chamada: abre o padrão do Windows, no
-   * mudo. O escolhido em Ajustes continua escolhido, mas só volta na próxima
-   * entrada: trocar sozinho de novo cortaria a fala por nada.
+   * mudo. O escolhido em Ajustes continua escolhido e volta quando reaparecer
+   * (`follow`), sem mexer no mudo.
    */
   private async replace(pipe: MicPipeline, label: string): Promise<void> {
     if (this.pipe !== pipe) return;

@@ -26,12 +26,18 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# O arquivo do "Exportar diagnóstico". A mesma versão que o updater já traz.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-# Gancho dos botões laterais do mouse pro apertar pra falar (src/mouse.rs).
+# Gancho dos botões laterais do mouse pro apertar pra falar (src/mouse.rs) e o dono
+# de uma janela (src/processes.rs).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
-# Nome e ícone do Jambo Talk no mixer de volume do Windows (src/mixer.rs) e os
-# avisos do canal (src/sound.rs).
+# Versão do Windows no diagnóstico exportado.
+windows-version = "0.1"
+# Nome e ícone do Jambo Talk no mixer de volume do Windows (src/mixer.rs), os avisos
+# do canal (src/sound.rs), o microfone padrão (src/devices.rs) e o que o app gasta
+# (src/metrics.rs).
 windows = { version = "0.62", features = [
   "Win32_Devices_FunctionDiscovery",
   "Win32_Foundation",
@@ -40,6 +46,8 @@ windows = { version = "0.62", features = [
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Threading",
   "Win32_System_Variant",
   "Win32_UI_Shell_PropertiesSystem",
 ] }

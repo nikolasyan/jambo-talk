@@ -6,19 +6,10 @@
  * recebem o acerto (em quem e em que ponto do quadro) e mostram o mesmo
  * jambo voando; um erro ninguém mais vê.
  */
+import type { Hit } from "../rtc/signals";
 import { settings } from "./settings.svelte";
 
 export type Point = { x: number; y: number };
-
-/** Um acerto, como vai pra quem está no canal. */
-export type Hit = {
-  /** Id de quem levou. */
-  at: string;
-  kind: "cam" | "screen";
-  /** Ponto do quadro, de 0 a 1. */
-  x: number;
-  y: number;
-};
 
 export type Flight = {
   id: number;

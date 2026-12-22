@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
    * Volume do som da tela de alguém, no canto do quadro. O botão silencia e
-   * volta ao volume de antes; a barra aparece ao passar o mouse. Só muda pra você.
+   * volta ao volume de antes. Na faixa de baixo (`compact`) fica só o botão. Só muda
+   * pra você.
    */
   import { rememberVolume, volumeBefore } from "../liveMute";
-  import { MAX_LIVE_VOLUME } from "../rtc/playback";
+  import { MAX_VOLUME } from "../rtc/playback";
   import { settings } from "../stores/settings.svelte";
   import Icon from "./Icon.svelte";
 
@@ -36,7 +37,7 @@
       <input
         type="range"
         min="0"
-        max={MAX_LIVE_VOLUME * 100}
+        max={MAX_VOLUME * 100}
         step="5"
         value={percent}
         onfocus={() => rememberVolume(id, volume)}
@@ -80,13 +81,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    width: 0;
-    overflow: hidden;
-    transition: width 0.15s;
-  }
-  .volume:hover .slider,
-  .volume:focus-within .slider {
-    width: 158px;
+    padding-right: 12px;
   }
   input {
     flex: 0 0 96px;
@@ -94,6 +89,7 @@
     accent-color: var(--jambo);
   }
   span {
+    width: 36px;
     font-size: 12px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;

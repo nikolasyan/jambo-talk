@@ -3,6 +3,46 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.1.3] — sem data
+
+Os ajustes depois do primeiro teste com os amigos.
+
+- Eco: quem usa caixa de som e escolheu uma saída diferente da padrão do Windows podia
+  devolver a voz de todo mundo. O cancelamento de eco escutava a saída errada.
+- Compartilhar a janela do próprio app, ou a do programa que o abriu, não manda mais a voz
+  da galera de volta: ela vai sem som.
+- A opção de áudio já vem ligada na janela em que se escolhe a tela. Antes vinha desligada, e era
+  fácil compartilhar sem som sem perceber.
+- Tela sem som agora avisa quem compartilha e diz o motivo: a opção de áudio ficou desligada,
+  o PC está no Windows 10 (o WebView2 só manda som de tela e de janela no 11) ou o Windows não
+  separou o som.
+- O volume da tela de cada pessoa fica sempre à vista no quadro dela e vai até 400%; antes a barra
+  só aparecia ao passar o mouse e parava em 200%. Uma tela que chega sem som mostra "Sem som".
+- Trocar de aparelho no meio da chamada: com "Padrão do Windows", o app vai atrás do
+  microfone novo quando o padrão muda. Um aparelho escolhido que foi desconectado volta a ser
+  usado quando reaparece, e saída desconectada avisa e passa pra padrão em vez de ficar muda.
+  Ajustes mostra o que está em uso.
+- Quem está assistindo: um olho com o número no quadro da tela, visível pra todos do canal, com
+  os nomes ao passar o mouse e as fotos no modo expandido. Quem deixa o Jambo Talk escondido
+  por mais de 30 s sai da conta.
+- Sons de interação: curtos, ao ligar e desligar coisas, ao abrir uma tela e quando alguém
+  começa ou para de ver a sua. Dá pra desligar em Ajustes › Áudio.
+- No apertar pra falar, a borda fica acesa enquanto a tecla está apertada, mesmo em silêncio, e
+  acende na hora também pros outros. Com o microfone aberto, continua só com som.
+- Registro de desempenho das chamadas, só neste PC, por 7 dias, e "Exportar diagnóstico" em
+  Ajustes › Sobre, sem IPs nem o código do grupo (ADR 0014).
+- "Ver números" em Conexões: ao vivo, por pessoa, as taxas, a resolução e os quadros do vídeo, o que
+  limita a qualidade e o volume em que a voz e o som da tela chegam, mais o processador e a
+  memória do app. Um jogo baixo aqui já saiu baixo de quem compartilha.
+- O atraso em Conexões vinha às vezes de um caminho antigo da rede, já sem uso.
+- O aviso de câmera que não abriu ficava na tela mesmo depois de ela abrir, e "Copiado!" aparecia mesmo
+  sem copiar o código do grupo.
+- Procurar atualização pelo botão no meio da procura automática baixava a versão duas vezes.
+- Por dentro: "quem está assistindo" saiu do arquivo da chamada, um teste confere se o front, o Rust e a
+  documentação têm os mesmos comandos, e os testes do app do Windows rodam também no GitHub.
+- Conversa com a 0.1.2 nos dois sentidos. Quem não atualizou só não mostra a borda rápida nem
+  aparece como espectador.
+
 ## [0.1.2] — 2026-12-19
 
 - Som de entrada e saída: um aviso curto quando alguém entra ou sai do canal em

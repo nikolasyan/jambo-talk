@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { Mesh, VOICE_DOWN_MS } from "./mesh";
+import { Mesh, TALKING_MS, VOICE_DOWN_MS } from "./mesh";
 
 const all = new Set<FakePC>();
 let nextOrigin = 1;
@@ -132,6 +132,8 @@ class Pc {
   readonly states: Record<string, string> = {};
   closed: string[] = [];
   retries = 0;
+  /** O que cada um contou de si: se fala e que telas vê. */
+  pulses: Record<string, string> = {};
   constructor(readonly id: string) {
     const audio = { id: `voz-${id}`, getAudioTracks: () => [{ id }], getVideoTracks: () => [] };
     this.mesh = new Mesh(id, [], audio as unknown as MediaStream, {
@@ -143,6 +145,7 @@ class Pc {
       },
       onState: (who, state) => (this.states[who] = state),
       onRetry: () => (this.retries += 1),
+      onPulse: (who, p) => (this.pulses[who] = `${p.talking ? "fala" : "quieto"} ${p.viewing}`),
     });
     net.pcs.set(id, this);
   }
@@ -386,4 +389,67 @@ it("videoArriving olha o que chega, não o que a pessoa anunciou", async () => {
   }
   await run(5000); // Parou de chegar.
   expect(await a.mesh.videoArriving("z")).toEqual({ cam: false, screen: false });
+});
+
+describe("pulse", () => {
+  it("chega na hora, e quem entra depois também fica sabendo", async () => {
+    const [a, z] = await pair();
+    a.mesh.setPulse({ talking: true });
+    await run(30);
+    expect(z.pulses.a).toBe("fala ");
+    a.mesh.setPulse({ talking: false, viewing: ["z"] });
+    await run(30);
+    expect(z.pulses.a).toBe("quieto z");
+    const m = new Pc("m");
+    a.mesh.reconcile(["z", "m"]);
+    m.mesh.reconcile(["a"]);
+    await run(4000);
+    expect(m.pulses.a).toBe("quieto z");
+  });
+
+  it("mensagem perdida se conserta sozinha, e atrasada não desfaz a mais nova", async () => {
+    const [a, z] = await pair();
+    a.mesh.setPulse({ talking: true });
+    await run(30);
+    net.rule = ({ message }) => (message.pulse ? "perde" : "vai");
+    a.mesh.setPulse({ talking: false });
+    await run(100);
+    expect(z.pulses.a).toBe("fala ");
+    net.rule = () => "vai";
+    await run(3100);
+    expect(z.pulses.a).toBe("quieto ");
+    await z.mesh.handleSignal("a", JSON.stringify({ pulse: { n: 1, talking: true, viewing: [] } }));
+    expect(z.pulses.a).toBe("quieto ");
+  });
+
+  it("segurar a tecla por muito tempo não apaga; sumir com ela apertada, sim", async () => {
+    const [a, z] = await pair();
+    a.mesh.setPulse({ talking: true });
+    await run(60_000);
+    expect(z.pulses.a).toBe("fala ");
+    net.rule = () => "perde";
+    await run(TALKING_MS + 4000);
+    expect(z.pulses.a).toBe("quieto ");
+  });
+
+  it("recomeçar a conexão não esquece o que a pessoa está vendo", async () => {
+    const [a, z] = await pair();
+    a.mesh.setPulse({ viewing: ["z"] });
+    await run(15_000);
+    net.rule = ({ message }) => (message.pulse ? "perde" : "vai");
+    for (const [mine, other] of [[z, "a"], [a, "z"]] as const) {
+      z.pulses = {};
+      mine.mesh.retry(other);
+      await run(2000);
+      expect(z.pulses.a).toBe("quieto z");
+    }
+  });
+
+  it("pulse estragado não derruba nada", async () => {
+    const [, z] = await pair();
+    for (const pulse of [1, {}, { n: "x", viewing: [] }, { n: 9e15, viewing: "z" }]) {
+      await z.mesh.handleSignal("a", JSON.stringify({ pulse }));
+    }
+    expect(z.pulses).toEqual({});
+  });
 });

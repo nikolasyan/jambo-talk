@@ -13,6 +13,13 @@ import type { NetReport } from "./types/NetReport";
 import type { NetStatus } from "./types/NetStatus";
 import type { ProfileView } from "./types/ProfileView";
 
+/** Os sons de `src-tauri/src/sound.rs`: avisos do canal, o teste e os de interação. */
+export type SoundName = "entrou" | "saiu" | "teste" | TouchSound;
+export type TouchSound = "ligou" | "desligou" | "assistir" | "plateia_entrou" | "plateia_saiu";
+
+/** O gasto do app com os processos do WebView2 (`AppUsage`, em `metrics.rs`). */
+export type AppUsage = { cpu: number | null; memoriaMb: number; processos: number };
+
 export const commands = {
   /** O próprio perfil. `name` vem `null` antes da tela de entrada. */
   profileGet: () => invoke<ProfileView>("profile_get"),
@@ -59,13 +66,26 @@ export const commands = {
   mediaStateSet: (mic: boolean, cam: boolean, screen: boolean) =>
     invoke<void>("media_state_set", { mic, cam, screen }),
 
-  /** Toca um aviso ou o teste na saída de som com esse nome (`null` é a padrão).
+  /** Toca um som na saída de som com esse nome (`null` é a padrão).
    * Termina quando o som acaba e devolve se ele saiu mesmo. */
-  soundPlay: (which: "entrou" | "saiu" | "teste", speaker: string | null) =>
+  soundPlay: (which: SoundName, speaker: string | null) =>
     invoke<boolean>("sound_play", { which, speaker }),
 
   /** Abre a pasta dos logs no Explorador de Arquivos. */
   logsOpen: () => invoke<void>("logs_open"),
+
+  /** Grava uma linha no registro de desempenho deste PC. */
+  metricsWrite: (line: Record<string, unknown>) => invoke<void>("metrics_write", { line }),
+
+  /** CPU (em % do PC, desde a última pergunta) e memória do app agora. */
+  appUsage: () => invoke<AppUsage>("app_usage"),
+
+  /** Junta os logs num `.zip` em Downloads, sem IPs nem o código do grupo, e
+   * mostra ele no Explorador. Devolve o nome do arquivo. */
+  diagnosticsExport: (details: string) => invoke<string>("diagnostics_export", { details }),
+
+  /** Compartilhar o som dessa janela mandaria a voz da galera junto? */
+  windowHasAppSound: (window: number) => invoke<boolean>("window_has_app_sound", { window }),
 
   /** Abre uma página das Configurações do Windows. */
   windowsSettingsOpen: (page: "relogio" | "microfone") =>
