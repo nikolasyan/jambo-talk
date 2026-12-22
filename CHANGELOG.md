@@ -3,7 +3,7 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
-## [0.1.3] — sem data
+## [0.1.3] — 2026-12-22
 
 Os ajustes depois do primeiro teste com os amigos.
 
