@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/jambo-core", "crates/jambo-media", "src-tauri"]
+members = ["crates/jambo-app", "crates/jambo-core", "crates/jambo-media", "crates/jambo-video", "src-tauri"]
 
 [workspace.package]
 version = "0.1.3"

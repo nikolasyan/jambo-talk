@@ -2574,6 +2574,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jambo-app"
+version = "0.1.3"
+dependencies = [
+ "jambo-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "jambo-core"
 version = "0.1.3"
 dependencies = [
@@ -2624,6 +2635,16 @@ dependencies = [
  "windows-sys 0.61.2",
  "windows-version",
  "zip",
+]
+
+[[package]]
+name = "jambo-video"
+version = "0.1.3"
+dependencies = [
+ "thiserror 2.0.21",
+ "tracing",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
