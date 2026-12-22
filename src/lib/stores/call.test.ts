@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { alerts } from "../alerts.svelte";
 import type { MemberView } from "../api";
 
 const fake = vi.hoisted(() => {
@@ -35,6 +36,9 @@ const fake = vi.hoisted(() => {
     /** Os sons de interação, e a tela que o seletor devolve. */
     touches: [] as string[],
     silence: null as string | null,
+    /** A tela vem com som, e as trilhas da última captura. */
+    sound: false,
+    tracks: [] as { drop: () => void }[],
     lines: [] as { o: string }[],
     /** Que vídeos a malha diz que chegam. */
     video: { cam: false, screen: false },
@@ -54,7 +58,10 @@ vi.mock("../api", () => ({
       await fake.step("join");
     },
     channelLeave: async () => void fake.log.push("rust sai"),
-    mediaStateSet: async (mic: boolean) => void fake.log.push(`mic ${mic}`),
+    mediaStateSet: async (mic: boolean) => {
+      fake.log.push(`mic ${mic}`);
+      if (fake.fail.media) throw fake.fail.media;
+    },
     signalSend: async () => {},
     metricsWrite: async (line: { o: string }) => void fake.lines.push(line),
   },
@@ -105,19 +112,38 @@ vi.mock("../rtc/mesh", () => ({
   },
 }));
 vi.mock("../rtc/media", async (original) => {
-  const capture = async () => {
+  const capture = async (sound = false) => {
     fake.captures += 1;
-    const track = {
-      live: true,
-      stop() {
-        if (this.live) fake.captures -= 1;
-        this.live = false;
-      },
-      addEventListener() {},
+    const track = (counts: boolean) => {
+      const ended: (() => void)[] = [];
+      return {
+        live: true,
+        get readyState() {
+          return this.live ? "live" : "ended";
+        },
+        stop() {
+          if (this.live && counts) fake.captures -= 1;
+          this.live = false;
+        },
+        addEventListener: (_: string, run: () => void) => void ended.push(run),
+        /** Some sozinha, como um aparelho desconectado. */
+        drop() {
+          this.stop();
+          ended.forEach((run) => run());
+        },
+      };
     };
-    return { getTracks: () => [track], getVideoTracks: () => [track], getAudioTracks: () => [] };
+    const video = track(true);
+    const audio = sound ? [track(false)] : [];
+    fake.tracks = [video, ...audio];
+    return {
+      getTracks: () => [video, ...audio],
+      getVideoTracks: () => [video],
+      getAudioTracks: () => audio,
+      removeTrack: () => audio.pop(),
+    };
   };
-  return { ...(await original<object>()), getCamera: async () => { if (fake.fail.camera) throw fake.fail.camera; return capture(); }, getScreen: async () => ({ stream: await capture(), silence: fake.silence }) };
+  return { ...(await original<object>()), getCamera: async () => { if (fake.fail.camera) throw fake.fail.camera; return capture(); }, getScreen: async () => { if (fake.fail.screen) throw fake.fail.screen; return { stream: await capture(fake.sound), silence: fake.silence }; } };
 });
 vi.mock("../rtc/audio", () => ({
   MicPipeline: class {
@@ -214,6 +240,8 @@ beforeEach(async () => {
   presence();
   fake.log.length = fake.touches.length = fake.lines.length = 0;
   fake.silence = null;
+  fake.sound = false;
+  alerts.list = [];
 });
 afterEach(async () => {
   fake.ms = { join: 1, mic: 10, chime: 700, ptt: 1 };
@@ -673,7 +701,7 @@ describe("entradas e saídas que se cruzam", () => {
     fake.fail.join = "sem rede";
     void call.join("jogos");
     await run(100);
-    expect([call.channel, call.joining, call.micOn, fake.open, call.error]).toEqual([null, false, false, 0, "sem rede"]);
+    expect([call.channel, call.joining, call.micOn, fake.open, call.error]).toEqual([null, false, false, 0, expect.stringMatching(/sem rede\. Tente de novo/)]);
     expect(fake.log.at(-1)).toBe("rust sai");
     fake.fail = {};
     await enter();
@@ -830,6 +858,65 @@ describe("Ajustes", () => {
     void call.applySettings(before);
     await run(100);
     expect(settings.snapshot()).toEqual(before);
+  });
+});
+
+describe("nenhum erro sem aviso", () => {
+  it("a tela não abriu: avisa, menos quando a pessoa cancelou", async () => {
+    await enter();
+    fake.fail.screen = new DOMException("Permission denied by user", "NotAllowedError");
+    void call.toggleScreen();
+    await run(100);
+    expect(alerts.list).toEqual([]);
+    fake.fail.screen = new DOMException("Could not start", "NotReadableError");
+    void call.toggleScreen();
+    await run(100);
+    expect([call.screenOn, alerts.list]).toEqual([false, ["screen"]]);
+    fake.fail.screen = undefined;
+    void call.toggleScreen();
+    await run(100);
+    expect([call.screenOn, alerts.list]).toEqual([true, []]);
+  });
+
+  it("a câmera foi desconectada: desliga e avisa; desligar pelo botão não avisa", async () => {
+    await enter();
+    void call.toggleCam();
+    await run(100);
+    await call.toggleCam();
+    expect(alerts.list).toEqual([]);
+    void call.toggleCam();
+    await run(100);
+    fake.tracks[0].drop();
+    expect([call.camOn, fake.captures, alerts.list]).toEqual([false, 0, ["camera_gone"]]);
+  });
+
+  it("o som da tela caiu no meio: a tela continua, com o aviso; parar a tela não avisa", async () => {
+    await enter();
+    fake.sound = true;
+    void call.toggleScreen();
+    await run(100);
+    expect([call.screenHasSound, call.screenNote]).toEqual([true, null]);
+    fake.tracks[1].drop();
+    expect([call.screenOn, call.screenHasSound, call.screenNote]).toEqual([true, false, expect.stringMatching(/parou/)]);
+    await call.toggleScreen();
+    void call.toggleScreen();
+    await run(100);
+    const [, sound] = fake.tracks;
+    await call.toggleScreen();
+    sound.drop();
+    expect(call.screenNote).toBeNull();
+  });
+
+  it("o canal não soube do mudo: avisa até conseguir", async () => {
+    await enter();
+    fake.fail.media = "sem rede";
+    await call.toggleMute();
+    await run(10);
+    expect(alerts.list).toEqual(["state_unsent"]);
+    fake.fail.media = undefined;
+    await call.toggleMute();
+    await run(10);
+    expect(alerts.list).toEqual([]);
   });
 });
 

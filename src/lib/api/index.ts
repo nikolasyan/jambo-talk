@@ -7,6 +7,7 @@ export {
   onNetReport,
   onNetStatus,
   onPresence,
+  onProblem,
   onSignal,
   onWindowShown,
 } from "./events";
@@ -19,5 +20,6 @@ export type { GroupView } from "./types/GroupView";
 export type { MemberView } from "./types/MemberView";
 export type { NetReport } from "./types/NetReport";
 export type { NetStatus } from "./types/NetStatus";
+export type { Problem } from "./types/Problem";
 export type { ProfileView } from "./types/ProfileView";
 export type { SignalFrom } from "./types/SignalFrom";

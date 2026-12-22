@@ -34,6 +34,13 @@
   window.registro = [];
   /** A tela que o seletor devolve: "som", "sem" ou "eco" (o Windows não tira o som do app). */
   window.tela = "som";
+  /** O Rust sabe capturar o som da tela. Com `false`, ou na tela "eco", ele recusa e vale o do navegador. */
+  window.somDoRust = true;
+  /** As capturas de som pedidas ao Rust. */
+  window.capturas = [];
+  /** O que o Rust percebeu que falhou, e se ele deixou de responder. */
+  window.problemas = [];
+  window.semRede = false;
   window.conexoes = [];
   window.mics = [];
   /** O que aconteceu com o microfone e com os avisos, em ordem. */
@@ -45,6 +52,8 @@
   const ouvintes = {};
   let proximo = 1;
   const emitir = (event, payload) => (ouvintes[event] ?? []).forEach((h) => retornos[h]?.({ event, id: 1, payload }));
+  /** Um evento do Rust, pedido pelo teste. */
+  window.avisar = emitir;
 
   const eu = (window.eu = { id, name: id, avatar: null, online: true, isMe: true, channel: null, mic: true, cam: false, screen: false });
   const livro = {};
@@ -88,6 +97,38 @@
     anunciar();
     mostrar();
   };
+  /** Um tom baixo de 880 Hz (o da tela do navegador é de 440), no ritmo do Rust: 20 ms por pedaço. */
+  const capturar = ({ id, window: janela, sound }) => {
+    if (!window.somDoRust || window.tela === "eco") throw "este PC não captura o som por programa";
+    pararCaptura();
+    const QUADROS = 960;
+    const inicio = performance.now();
+    let n = 0;
+    const mandarSom = () => {
+      for (; n * 20 <= performance.now() - inicio; n++) {
+        const pcm = new Int16Array(QUADROS * 2);
+        for (let i = 0; i < QUADROS; i++) {
+          pcm[2 * i] = pcm[2 * i + 1] = 1600 * Math.sin((2 * Math.PI * 880 * (n * QUADROS + i)) / 48000);
+        }
+        // O primeiro vai como lista, que o Tauri também pode mandar.
+        retornos[sound.id]({ index: n, message: n ? pcm.buffer : [...new Uint8Array(pcm.buffer)] });
+      }
+    };
+    const captura = { id, janela, ligada: true, relogio: setInterval(mandarSom, 20) };
+    /** Cai de vez, como quando o Windows desiste: um pedaço vazio é o último. */
+    captura.cair = () => {
+      clearInterval(captura.relogio);
+      retornos[sound.id]({ index: n++, message: new ArrayBuffer(0) });
+    };
+    window.capturas.push(captura);
+  };
+  const pararCaptura = (id) => {
+    for (const c of window.capturas) {
+      if (id !== undefined && c.id !== id) continue;
+      clearInterval(c.relogio);
+      c.ligada = false;
+    }
+  };
   const comandos = {
     "plugin:event|listen": (a) => ((ouvintes[a.event] ??= []).push(a.handler), proximo++),
     "plugin:global-shortcut|register": async (a) => {
@@ -108,11 +149,18 @@
     net_report_get: () => ({ status: "connected", relay: "ok", relayUrl: null, dht: "ok", dhtNodes: 5, clock: "ok", clockOffsetSecs: 0, neighbors: 1, reconnects: 0, retryInSecs: null, lastError: null }),
     channel_join: (a) => mudar({ channel: a.channel }),
     channel_leave: () => mudar({ channel: null, cam: false, screen: false }),
-    media_state_set: mudar,
+    media_state_set: (a) => {
+      if (window.semRede) throw "sem rede";
+      return mudar(a);
+    },
+    problems_take: () => window.problemas.splice(0),
+    diagnostics_export: () => "jambo-talk-diagnostico.zip",
     signal_send: (a) => mandar({ para: a.to, payload: a.payload }),
     app_usage: () => ({ cpu: 3.2, memoriaMb: 265, processos: 8 }),
     metrics_write: (a) => void window.registro.push(a.line),
     window_has_app_sound: () => false,
+    screen_sound_start: capturar,
+    screen_sound_stop: (a) => pararCaptura(a.id),
     sound_play: async (a) => {
       if (!/^(entrou|saiu)$/.test(a.which)) return void window.toques.push(a.which);
       await espera(600);
@@ -262,6 +310,17 @@
     },
     /** O som da tela como sai pra tocar, já com o volume: é o último da página. */
     somDaTela: () => t.volume([...document.querySelectorAll("audio")].at(-1).srcObject.getAudioTracks()[0]),
+    /** A nota do som da tela que chega, em Hz. */
+    async notaDaTela() {
+      const ctx = new AudioContext();
+      const medidor = new AnalyserNode(ctx, { fftSize: 8192 });
+      ctx.createMediaStreamSource([...document.querySelectorAll("audio")].at(-1).srcObject).connect(medidor);
+      await espera(800);
+      const faixas = new Float32Array(medidor.frequencyBinCount);
+      medidor.getFloatFrequencyData(faixas);
+      await ctx.close();
+      return Math.round((faixas.indexOf(Math.max(...faixas)) * ctx.sampleRate) / medidor.fftSize);
+    },
     /** O som mais alto em 1,5 s, de 0 a 1: do que chega do outro ou da trilha dada. */
     async volume(trilha = conexoes.at(-1).getReceivers().find((r) => r.track.kind === "audio").track) {
       const ctx = new AudioContext();

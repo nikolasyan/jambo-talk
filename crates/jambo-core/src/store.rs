@@ -22,7 +22,7 @@ use std::{
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::{channels::GroupState, error::Result, files};
+use crate::{channels::GroupState, error::Result, files, views::Problem};
 
 /// O próprio perfil salvo.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -49,6 +49,8 @@ pub type KnownMembers = BTreeMap<String, KnownMember>;
 pub struct Store {
     dir: PathBuf,
     writing: Mutex<()>,
+    /// O que estava estragado e ainda não foi contado.
+    problems: Mutex<Vec<Problem>>,
 }
 
 /// A vez de gravar. Só uma pessoa por vez.
@@ -62,7 +64,13 @@ impl Store {
         Self {
             dir: dir.into(),
             writing: Mutex::default(),
+            problems: Mutex::default(),
         }
+    }
+
+    /// O que estava estragado nos arquivos lidos até aqui. Cada um sai uma vez só.
+    pub fn take_problems(&self) -> Vec<Problem> {
+        std::mem::take(&mut self.problems.lock().unwrap())
     }
 
     /// Espera a vez de gravar. Nunca chame com o estado do app travado: quem
@@ -106,6 +114,12 @@ impl Store {
                     guardado = %backup.display(),
                     "{file} ilegível, seguindo com o padrão: {err}"
                 );
+                // Os membros conhecidos voltam sozinhos: não há o que avisar.
+                match file {
+                    "profile.json" => self.problems.lock().unwrap().push(Problem::ProfileReset),
+                    "group.json" => self.problems.lock().unwrap().push(Problem::GroupReset),
+                    _ => {}
+                }
                 Ok(T::default())
             }
         }

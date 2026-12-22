@@ -57,7 +57,9 @@ use crate::{
     identity, names,
     presence::PresenceBook,
     store::{SavedProfile, Store},
-    views::{CheckState, GroupView, MemberView, NetReport, NetStatus, ProfileView, SignalFrom},
+    views::{
+        CheckState, GroupView, MemberView, NetReport, NetStatus, Problem, ProfileView, SignalFrom,
+    },
     wire::{Message, Signal},
 };
 
@@ -94,6 +96,8 @@ pub enum CoreEvent {
     Report(NetReport),
     /// O nome do grupo ou os canais mudaram.
     Group(GroupView),
+    /// Algo falhou neste PC e a pessoa precisa saber.
+    Problem(Problem),
 }
 
 /// Este PC na rede do grupo. Barato de clonar.
@@ -109,7 +113,7 @@ impl Node {
     /// sozinho, e os outros aparecem conforme chegam.
     pub async fn start(cfg: NodeConfig) -> Result<(Node, mpsc::UnboundedReceiver<CoreEvent>)> {
         // O que pode dar erro no disco vem antes de abrir a rede.
-        let key = identity::load_or_create(&cfg.data_dir)?;
+        let (key, broken_key) = identity::load_or_create(&cfg.data_dir)?;
         let store = Store::new(&cfg.data_dir);
         let profile = store.load_profile()?;
         let endpoint = Endpoint::builder(presets::N0)
@@ -121,6 +125,9 @@ impl Node {
         let (node, rx) = Node::open(store, profile, group_code, key, endpoint);
 
         let inner = &node.inner;
+        if broken_key {
+            inner.tell(Problem::IdentityReset);
+        }
         tokio::spawn(connect_loop(inner.clone()));
         tokio::spawn(heartbeat_loop(inner.clone()));
         tokio::spawn(check_relay(inner.clone()));
@@ -144,14 +151,19 @@ impl Node {
         let (events, rx) = mpsc::unbounded_channel();
         let _ = events.send(CoreEvent::Net(NetStatus::Starting));
 
+        let tell = |problem| events.send(CoreEvent::Problem(problem));
         let mut known = store.load_members();
         let (group, group_unread) = match store.load_group() {
             Ok(group) => (group, false),
             Err(err) => {
                 tracing::error!("seguindo só com o Geral por enquanto: {err}");
+                let _ = tell(Problem::GroupUnread);
                 (GroupState::default(), true)
             }
         };
+        for problem in store.take_problems() {
+            let _ = tell(problem);
+        }
         let book = PresenceBook::from_known(&known);
         known.retain(|id, _| book.contains(id));
 
@@ -178,6 +190,7 @@ impl Node {
             group: Mutex::new(group),
             group_unread: AtomicBool::new(group_unread),
             group_unsaved: AtomicBool::new(group_unread),
+            told_not_saving: AtomicBool::new(false),
             endpoint,
             gossip,
             sender: Mutex::new(None),

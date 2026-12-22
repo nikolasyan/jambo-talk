@@ -7,9 +7,12 @@
    */
   import { onMount, untrack } from "svelte";
 
-  import { onDefaultMic, onSignal, onWindowShown } from "./lib/api";
+  import { alerts } from "./lib/alerts.svelte";
+  import { commands, onDefaultMic, onProblem, onSignal, onWindowShown } from "./lib/api";
   import Ajustes from "./lib/components/Ajustes.svelte";
+  import Alerts from "./lib/components/Alerts.svelte";
   import Brand from "./lib/components/Brand.svelte";
+  import ExportButton from "./lib/components/ExportButton.svelte";
   import JamboVoo from "./lib/components/JamboVoo.svelte";
   import Loader from "./lib/components/Loader.svelte";
   import Notices from "./lib/components/Notices.svelte";
@@ -30,8 +33,15 @@
   let ready = $state(false);
   let fatal = $state<string | null>(null);
 
+  /** Mostra o que o Rust já percebeu, inclusive antes de a tela existir. */
+  async function tellProblems() {
+    for (const problem of await commands.problemsTake()) alerts.show(problem);
+  }
+
   onMount(async () => {
     try {
+      await onProblem(() => void tellProblems());
+      await tellProblems();
       await onSignal((s) => call.handleSignal(s.from, s.payload));
       await onDefaultMic(() => call.defaultMicMoved());
       await onWindowShown((shown) => call.setWindowShown(shown));
@@ -39,6 +49,7 @@
       await profile.load();
       updates.start();
     } catch (e) {
+      console.error("[app] não abriu", e);
       fatal = String(e);
     } finally {
       ready = true;
@@ -63,7 +74,12 @@
   {:else if fatal}
     <div class="splash">
       <Brand size={48} stacked />
-      <p role="alert">{fatal}</p>
+      <div class="fatal" role="alert">
+        <strong>O Jambo Talk não conseguiu abrir</strong>
+        <p>{fatal}</p>
+        <p>Se acontecer de novo, exporte o diagnóstico e mande pra quem cuida do app.</p>
+        <ExportButton />
+      </div>
     </div>
   {:else if !profile.name || !profile.groupCode || ui.view === "inicio"}
     <Entrar />
@@ -94,6 +110,8 @@
   />
 {/each}
 
+<Alerts />
+
 {#if settings.jambos && call.channel}<JamboVoo />{/if}
 
 {#if settings.open}<Ajustes onclose={() => (settings.open = false)} />{/if}
@@ -120,5 +138,13 @@
     justify-content: center;
     gap: 16px;
     color: var(--muted);
+  }
+  .fatal {
+    max-width: 460px;
+    text-align: center;
+  }
+  .fatal strong {
+    color: var(--ink);
+    font-size: 18px;
   }
 </style>

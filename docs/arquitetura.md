@@ -35,6 +35,16 @@ Nenhum servidor nosso entra no caminho.
    Câmera e tela entram e saem dessas mesmas conexões, e um aviso
    `media` na sinalização diz qual stream é a câmera e qual é a tela.
 
+## Erros
+
+Nada falha em silêncio (ADR 0016). O texto de cada problema, com o motivo e o que fazer, fica em
+`src/lib/problems.ts`, e `alerts.show` mostra. O que o Rust percebe entra numa fila
+(`src-tauri/src/problems.rs`) que a página busca, porque muita coisa falha antes de ela existir.
+
+## Som em Rust (`crates/jambo-media`)
+
+Captura o som do PC separado por programa, sem Tauri. Hoje serve à tela compartilhada (ADR 0015).
+
 ## Núcleo em Rust (`crates/jambo-core`)
 
 | Módulo | Responsabilidade |
@@ -97,15 +107,19 @@ Comandos vão do front pro back; eventos vêm do back pro front. O teste
 | `signal_send` | Comando | Para quem e a mensagem do WebRTC |
 | `sound_play` | Comando | Qual aviso ou som de interação, e o nome da saída de som; devolve se o som saiu |
 | `window_has_app_sound` | Comando | Número de uma janela; diz se o som dela traria o do app |
+| `screen_sound_start` | Comando | Id, número da janela (ou nada, pra tela inteira) e um canal por onde chega o som: 48 kHz, estéreo, 16 bits, 20 ms por vez |
+| `screen_sound_stop` | Comando | Id da captura a desligar |
 | `metrics_write` | Comando | Uma linha do registro de desempenho |
 | `app_usage` | Comando | Processador e memória do app agora, pro "Ver números" de Conexões |
 | `log_write` | Comando | Nível e texto; põe um aviso ou erro do front no log do app |
+| `problems_take` | Comando | Devolve o que falhou neste PC desde a última pergunta (`Problem`); o texto de cada um fica em `src/lib/problems.ts` |
 | `logs_open` | Comando | Abre a pasta dos logs no Explorador |
 | `ptt_mouse_start` | Comando | Botão lateral (4 ou 5) que vira tecla de falar |
 | `ptt_mouse_stop` | Comando | Para de escutar o botão |
 | `diagnostics_export` | Comando | Resumo do front; grava o `.zip` em Downloads e devolve o nome |
 | `presence_updated` | Evento | Lista de membros, você primeiro |
 | `signal_received` | Evento | De quem e a mensagem do WebRTC |
+| `problem` | Evento | Algo falhou neste PC: hora de chamar `problems_take` |
 | `default_mic_changed` | Evento | O microfone padrão do Windows mudou |
 | `ptt_mouse` | Evento | O botão do mouse de falar foi apertado ou solto |
 | `window_shown` | Evento | A janela apareceu ou sumiu (bandeja, minimizada) |

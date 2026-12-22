@@ -7,6 +7,30 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// Algo falhou neste PC e a pessoa precisa saber. O texto de cada um, com o motivo e o
+/// que fazer, fica no front (`src/lib/problems.ts`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Problem {
+    /// A chave que identifica este PC estragou, e o app criou outra.
+    IdentityReset,
+    /// O perfil estragou: nome, foto e código do grupo voltaram ao zero.
+    ProfileReset,
+    /// O arquivo dos canais estragou: voltou a ter só o Geral.
+    GroupReset,
+    /// O arquivo dos canais existe, mas não abriu. O app tenta de novo sozinho.
+    GroupUnread,
+    /// Não dá pra gravar no disco.
+    NotSaving,
+    /// O app fechou por um erro na última vez. Daqui pra baixo, quem avisa é o `src-tauri`.
+    Crashed,
+    /// O registro em arquivo não ligou.
+    NoLog,
+    /// Não dá pra perceber quando o microfone padrão do Windows muda.
+    MicWatch,
+}
+
 /// O próprio perfil: id, nome e foto.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]

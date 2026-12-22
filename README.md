@@ -116,6 +116,7 @@ Windows mostra um aviso do SmartScreen na primeira instalação: é só clicar e
 
 ```
 crates/jambo-core/   núcleo em Rust, sem Tauri: identidade, presença, sinalização
+crates/jambo-media/  som em Rust, sem Tauri: hoje, o da tela compartilhada
 src-tauri/           app Tauri: comandos e eventos entre o front e o núcleo
 src/                 front em Svelte
   lib/api/           única camada que fala com o Rust (tipos gerados pelo ts-rs)

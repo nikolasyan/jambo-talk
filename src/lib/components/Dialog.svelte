@@ -9,6 +9,7 @@
    */
   import { onMount, type Snippet } from "svelte";
 
+  import Alerts from "./Alerts.svelte";
   import Icon from "./Icon.svelte";
 
   type Props = {
@@ -78,6 +79,8 @@
     </header>
     {@render children()}
   </div>
+  <!-- Os da tela de trás ficam travados enquanto esta estiver aberta. -->
+  <Alerts />
 </dialog>
 
 <style>

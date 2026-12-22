@@ -4,13 +4,14 @@
  * Cada função tem um comando de mesmo nome em `src-tauri/src/commands.rs`.
  * Os tipos vêm de `./types`, gerados a partir do Rust pelo ts-rs.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 import type { GroupInfo } from "./types/GroupInfo";
 import type { GroupView } from "./types/GroupView";
 import type { MemberView } from "./types/MemberView";
 import type { NetReport } from "./types/NetReport";
 import type { NetStatus } from "./types/NetStatus";
+import type { Problem } from "./types/Problem";
 import type { ProfileView } from "./types/ProfileView";
 
 /** Os sons de `src-tauri/src/sound.rs`: avisos do canal, o teste e os de interação. */
@@ -84,8 +85,28 @@ export const commands = {
    * mostra ele no Explorador. Devolve o nome do arquivo. */
   diagnosticsExport: (details: string) => invoke<string>("diagnostics_export", { details }),
 
+  /** O que falhou neste PC desde a última pergunta. */
+  problemsTake: () => invoke<Problem[]>("problems_take"),
+
   /** Compartilhar o som dessa janela mandaria a voz da galera junto? */
   windowHasAppSound: (window: number) => invoke<boolean>("window_has_app_sound", { window }),
+
+  /**
+   * Captura o som de uma janela ou, com `null`, o do PC menos o do app. Termina quando
+   * a captura abriu; falha se este PC não souber. Cada pedaço é estéreo intercalado, 16
+   * bits, 48 kHz; um vazio avisa que a captura caiu de vez. `id` é escolhido aqui, sempre
+   * maior que os de antes, e uma captura nova encerra a anterior.
+   */
+  screenSoundStart: (id: number, window: number | null, onChunk: (pcm: ArrayBuffer) => void) => {
+    // Um pedaço pequeno pode chegar como lista de números.
+    const sound = new Channel<ArrayBuffer | number[]>((pcm) =>
+      onChunk(pcm instanceof ArrayBuffer ? pcm : new Uint8Array(pcm).buffer),
+    );
+    return invoke<void>("screen_sound_start", { id, window, sound });
+  },
+
+  /** Encerra a captura de som com esse `id`, se ainda for a atual. */
+  screenSoundStop: (id: number) => invoke<void>("screen_sound_stop", { id }),
 
   /** Abre uma página das Configurações do Windows. */
   windowsSettingsOpen: (page: "relogio" | "microfone") =>

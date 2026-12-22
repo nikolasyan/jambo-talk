@@ -69,4 +69,4 @@ jobs:
       - run: pnpm build
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Os testes do núcleo já rodam no outro job: aqui, só os do app do Windows.
-      - run: cargo test -p jambo-talk
+      - run: cargo test -p jambo-talk -p jambo-media

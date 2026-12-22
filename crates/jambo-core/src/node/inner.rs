@@ -23,7 +23,7 @@ use crate::{
     neighbors::Neighbors,
     presence::PresenceBook,
     store::{KnownMember, KnownMembers, SavedProfile, Store},
-    views::{CheckState, GroupView, MemberView, NetReport, NetStatus, SignalFrom},
+    views::{CheckState, GroupView, MemberView, NetReport, NetStatus, Problem, SignalFrom},
     wire::{self, Message, Presence, Profile},
 };
 
@@ -55,6 +55,8 @@ pub(super) struct Inner {
     pub(super) group_unread: AtomicBool,
     /// Os canais mudaram e a gravação falhou: falta tentar de novo.
     pub(super) group_unsaved: AtomicBool,
+    /// A pessoa já sabe que o disco não grava. Um aviso por vez que o app abre.
+    pub(super) told_not_saving: AtomicBool,
     pub(super) endpoint: Endpoint,
     pub(super) gossip: Gossip,
     /// Por onde mandar pro grupo. `None` enquanto a conexão é refeita.
@@ -75,6 +77,17 @@ pub(super) struct Inner {
 }
 
 impl Inner {
+    /// Conta pra pessoa que algo falhou neste PC.
+    pub(super) fn tell(&self, problem: Problem) {
+        let _ = self.events.send(CoreEvent::Problem(problem));
+    }
+
+    fn tell_not_saving(&self) {
+        if !self.told_not_saving.swap(true, Ordering::Relaxed) {
+            self.tell(Problem::NotSaving);
+        }
+    }
+
     /// Número de sequência sempre crescente, mesmo depois de reiniciar o app.
     pub(super) fn next_seq(&self) -> u64 {
         let floor = now_ms() * 1000;
@@ -184,9 +197,14 @@ impl Inner {
             });
             if let Err(err) = &saved {
                 tracing::warn!("não consegui salvar os canais, tento de novo depois: {err}");
+                self.tell_not_saving();
             }
             self.group_unsaved.store(saved.is_err(), Ordering::Relaxed);
         });
+        // O `group.json` pode ter aberto só agora, e estragado.
+        for problem in self.store.take_problems() {
+            self.tell(problem);
+        }
     }
 
     /// Se o `group.json` não abriu quando o app começou, tenta de novo e junta
@@ -362,6 +380,7 @@ impl Inner {
         });
         if let Err(err) = saved {
             tracing::warn!("não consegui salvar os membros: {err}");
+            self.tell_not_saving();
         }
     }
 

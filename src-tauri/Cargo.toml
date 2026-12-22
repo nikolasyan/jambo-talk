@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 jambo-core = { path = "../crates/jambo-core" }
+jambo-media = { path = "../crates/jambo-media" }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }

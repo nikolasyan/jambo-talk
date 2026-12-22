@@ -18,6 +18,11 @@ const LUGARES = [
   "/usr/bin/chromium",
 ];
 
+/** A mesma regra de segurança do app de verdade: o que ela barra lá, falha aqui. */
+const CSP = Object.entries(JSON.parse(fs.readFileSync(path.join(AQUI, "../../src-tauri/tauri.conf.json"), "utf8")).app.security.csp)
+  .map(([regra, valor]) => `${regra} ${valor}`)
+  .join("; ");
+
 export const sono = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function abrir(dist, temporaria) {
@@ -30,6 +35,7 @@ export async function abrir(dist, temporaria) {
     if (!fs.existsSync(arquivo)) return resposta.writeHead(404).end();
     const corpo = fs.readFileSync(arquivo);
     resposta.setHeader("content-type", TIPOS[path.extname(arquivo)] ?? "application/octet-stream");
+    resposta.setHeader("content-security-policy", CSP);
     resposta.end(url === "/" ? corpo.toString().replace("<head>", '<head><script src="/simulacao.js"></script>') : corpo);
   });
   await new Promise((r) => servidor.listen(0, "127.0.0.1", r));

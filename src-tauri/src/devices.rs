@@ -12,13 +12,15 @@ pub const DEFAULT_MIC_CHANGED: &str = "default_mic_changed";
 /// Perguntar custa pouco, e trocar de aparelho é raro.
 const EVERY: Duration = Duration::from_secs(2);
 
-/// Liga a thread que fica de olho. `changed` roda a cada troca.
-pub fn watch(changed: impl Fn() + Send + 'static) {
+/// Liga a thread que fica de olho. `changed` roda a cada troca, e `failed` se ela não
+/// tiver como saber das trocas.
+pub fn watch(changed: impl Fn() + Send + 'static, failed: impl Fn() + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name("microfone-padrao".into())
         .spawn(move || {
             if let Err(err) = imp::run(EVERY, &changed) {
                 tracing::warn!("não consigo acompanhar o microfone padrão: {err}");
+                failed();
             }
         });
     if let Err(err) = spawned {

@@ -1,8 +1,8 @@
 /**
  * Eventos que o Rust manda pro front.
  *
- * Os nomes são os mesmos de `src-tauri/src/lib.rs` (`mod event`), `devices.rs`
- * e `tray.rs`.
+ * Os nomes são os mesmos de `src-tauri/src/lib.rs` (`mod event`), `devices.rs`,
+ * `problems.rs` e `tray.rs`.
  * Cada função devolve outra que cancela a escuta.
  */
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -32,6 +32,9 @@ export const onNetReport = (handler: (report: NetReport) => void): Promise<Unlis
 /** O nome do grupo ou os canais mudaram (aqui ou em outro PC). */
 export const onGroup = (handler: (group: GroupView) => void): Promise<UnlistenFn> =>
   listen<GroupView>("group_updated", (e) => handler(e.payload));
+
+/** Algo falhou neste PC. O que foi está em `problemsTake`. */
+export const onProblem = (handler: () => void): Promise<UnlistenFn> => listen("problem", () => handler());
 
 /** O microfone padrão do Windows mudou. */
 export const onDefaultMic = (handler: () => void): Promise<UnlistenFn> =>

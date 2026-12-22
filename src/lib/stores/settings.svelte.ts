@@ -4,6 +4,7 @@
  * e da tela, modo de voz (aberto ou apertar pra falar), volumes e entrar no
  * canal com um clique.
  */
+import { alerts } from "../alerts.svelte";
 import { listDevices, type Devices, type Quality } from "../rtc/media";
 
 const KEY = "jambo.settings";
@@ -84,7 +85,9 @@ function copy(from: Saved, to: Saved): void {
 function load(): Saved {
   try {
     return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
-  } catch {
+  } catch (e) {
+    console.warn("[ajustes] ler", e);
+    alerts.show("settings_lost");
     return DEFAULTS;
   }
 }
@@ -187,7 +190,13 @@ class SettingsStore implements Saved {
   }
 
   save(): void {
-    localStorage.setItem(KEY, JSON.stringify(this.snapshot()));
+    try {
+      localStorage.setItem(KEY, JSON.stringify(this.snapshot()));
+      alerts.solved("settings_unsaved");
+    } catch (e) {
+      console.warn("[ajustes] salvar", e);
+      alerts.show("settings_unsaved");
+    }
   }
 }
 

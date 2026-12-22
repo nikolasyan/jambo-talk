@@ -4,6 +4,7 @@
  * Os sons daqui saem pelo Rust (`sound.rs`): durante a chamada, o Windows filtra
  * o som da tela como conversa e apaga notas musicais (ADR 0013).
  */
+import { alerts } from "../alerts.svelte";
 import { commands, type TouchSound } from "../api";
 import { within } from "./media";
 
@@ -48,12 +49,13 @@ export async function playChannelSound(deviceId: string | null, which: "entrou" 
   } while (last !== newest);
 }
 
-/** Som curto de resposta a um clique. Ninguém espera por ele, e falha só vai pro log. */
+/** Som curto de resposta a um clique. Ninguém espera por ele. */
 export async function playTouch(deviceId: string | null, which: TouchSound): Promise<void> {
   try {
     await commands.soundPlay(which, (await speakerName(deviceId)) ?? null);
   } catch (e) {
     console.warn("[som] interação", which, e);
+    alerts.show("sounds");
   }
 }
 
@@ -63,6 +65,7 @@ async function chime(deviceId: string | null, which: "entrou" | "saiu"): Promise
     console.info(`[som] aviso ${heard ? "ouvido na saída" : "cortado ou mudo"}: ${which}`);
   } catch (e) {
     console.warn("[som] aviso do canal", which, e);
+    alerts.show("sounds");
   }
 }
 

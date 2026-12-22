@@ -39,6 +39,6 @@ pub mod wire;
 pub use error::CoreError;
 pub use node::{CoreEvent, Node, NodeConfig};
 pub use views::{
-    ChannelView, CheckState, GroupInfo, GroupView, MemberView, NetReport, NetStatus, ProfileView,
-    SignalFrom,
+    ChannelView, CheckState, GroupInfo, GroupView, MemberView, NetReport, NetStatus, Problem,
+    ProfileView, SignalFrom,
 };

@@ -8,6 +8,7 @@
  * Regra do mudo: microfone que sumiu, falhou ou demorou só volta a ser ouvido
  * se a pessoa pedir. Ninguém pode estar no ar sem saber.
  */
+import { alerts } from "../alerts.svelte";
 import { MicPipeline } from "../rtc/audio";
 import { micErrorText } from "../rtc/checks";
 import { within } from "../rtc/media";
@@ -187,6 +188,7 @@ export class CallMic {
       console.info(`[mic] acompanhando o Windows: ${pipe.label}`);
     } catch (e) {
       console.warn("[mic] não troquei de aparelho", e);
+      if (this.pipe === pipe) alerts.show("mic_switch");
     } finally {
       if (this.pipe === pipe) this.opening = false;
     }

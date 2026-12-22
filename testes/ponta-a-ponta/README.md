@@ -22,6 +22,8 @@ pnpm test:ponta volta microfone  # só alguns; dá pra rodar grupos ao mesmo tem
 | `tecla` | apertar pra falar ao entrar e sair rápido |
 | `borda` | a borda acende nos dois lados com a tecla, mesmo em silêncio |
 | `plateia` | quem assiste aparece pra todos, e tela sem som diz o motivo; o volume da tela vai a 400% |
+| `somdatela` | o som capturado pelo Rust chega no outro, e para junto com a tela; sem ele, vai o do navegador |
+| `avisos` | o que falha aparece na tela com motivo e ajuda, inclusive por cima dos Ajustes |
 | `numeros` | os números ao vivo em Conexões, com o volume em que o som da tela chega |
 | `registro` | as linhas do registro de desempenho, sem IP nem nome |
 | `aparelhos` | trocar microfone e saída no meio, com o cancelamento de eco junto |
@@ -31,7 +33,7 @@ pnpm test:ponta volta microfone  # só alguns; dá pra rodar grupos ao mesmo tem
   do executável na variável `NAVEGADOR`.
 - `FOTOS=pasta` guarda imagens das telas nos cenários novos, e `JANELA=1200x720` muda o
   tamanho da janela (o normal é o mínimo do app, 960x560).
-- A tela compartilhada é um desenho: o seletor e a captura do Windows não são testados aqui.
+- A tela compartilhada é um desenho e o som dela é um tom: o seletor e as capturas do Windows não são testados aqui.
 - Fica fora do CI: depende do navegador instalado e dos tempos da máquina.
 - Os avisos do canal tocam pelo Rust, que aqui é simulado: não prova que um deles foi
   ouvido no alto-falante (ADR 0013).

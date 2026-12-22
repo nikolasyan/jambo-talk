@@ -16,13 +16,15 @@ use crate::{error::Result, files};
 
 const FILE: &str = "identity.key";
 
-/// Lê a chave salva ou cria uma nova.
-pub fn load_or_create(data_dir: &Path) -> Result<SecretKey> {
+/// Lê a chave salva ou cria uma nova. Devolve também se a salva estava estragada.
+pub fn load_or_create(data_dir: &Path) -> Result<(SecretKey, bool)> {
+    let mut broken = false;
     let path = data_dir.join(FILE);
     if let Some(bytes) = files::read(&path)? {
         if let Ok(bytes) = <[u8; 32]>::try_from(bytes.as_slice()) {
-            return Ok(SecretKey::from_bytes(&bytes));
+            return Ok((SecretKey::from_bytes(&bytes), false));
         }
+        broken = true;
         let backup = files::set_aside(&path)?;
         tracing::error!(
             guardado = %backup.display(),
@@ -31,7 +33,7 @@ pub fn load_or_create(data_dir: &Path) -> Result<SecretKey> {
     }
     let key = SecretKey::generate();
     files::write(&path, &key.to_bytes())?;
-    Ok(key)
+    Ok((key, broken))
 }
 
 #[cfg(test)]
@@ -41,8 +43,8 @@ mod tests {
     #[test]
     fn a_chave_sobrevive_a_um_reinicio() {
         let dir = tempfile::tempdir().unwrap();
-        let a = load_or_create(dir.path()).unwrap();
-        let b = load_or_create(dir.path()).unwrap();
+        let a = load_or_create(dir.path()).unwrap().0;
+        let b = load_or_create(dir.path()).unwrap().0;
         assert_eq!(a.public(), b.public());
         assert!(files::backups(dir.path()).is_empty());
     }
@@ -51,12 +53,12 @@ mod tests {
     fn chave_estragada_fica_guardada() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE), b"pela metade").unwrap();
-        let a = load_or_create(dir.path()).unwrap();
+        let a = load_or_create(dir.path()).unwrap().0;
         let backups = files::backups(dir.path());
         assert_eq!(backups.len(), 1);
         assert_eq!(std::fs::read(&backups[0]).unwrap(), b"pela metade");
         // E a nova vale daqui pra frente.
-        assert_eq!(load_or_create(dir.path()).unwrap().public(), a.public());
+        assert_eq!(load_or_create(dir.path()).unwrap().0.public(), a.public());
     }
 
     #[test]

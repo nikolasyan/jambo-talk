@@ -3,6 +3,18 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.2.0] — sem data
+
+A primeira parte do app a sair do navegador: o som da tela.
+
+- O som da tela compartilhada é capturado pelo próprio app, em Rust. Deve funcionar também no
+  Windows 10. Se não der num PC, vale o jeito anterior. Quem está na 0.1.3 ouve normalmente.
+- Se o som da tela parar no meio, quem compartilha recebe um aviso.
+- Nenhum erro sem aviso: o que falha aparece na tela com o que houve, por quê e o que fazer. Entram aqui
+  a tela que não abre, a câmera desconectada, a redução de ruído que não liga, a saída de som que o
+  Windows recusa, o disco cheio e outros.
+- Se o app fechar sozinho, ele conta quando abrir de novo, e o motivo vai no "Exportar diagnóstico".
+
 ## [0.1.3] — 2026-12-22
 
 Os ajustes depois do primeiro teste com os amigos.

@@ -6,8 +6,10 @@
    */
   import { onMount } from "svelte";
 
+  import { alerts } from "../lib/alerts.svelte";
   import { commands } from "../lib/api";
   import Brand from "../lib/components/Brand.svelte";
+  import ExportButton from "../lib/components/ExportButton.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import Noise from "../lib/components/Noise.svelte";
   import { netSteps, type Step as NetStep } from "../lib/netText";
@@ -30,8 +32,19 @@
   }
 
   async function again() {
-    void group.recheck().catch(() => {});
+    group.recheck().catch((e) => {
+      console.warn("[diagnóstico] rede", e);
+      alerts.show("net_test");
+    });
     await runFrontChecks();
+  }
+
+  /** Toda ação daqui abre uma página das Configurações do Windows. */
+  function runAction(action: Action) {
+    action.run().catch((e) => {
+      console.warn("[diagnóstico]", action.label, e);
+      alerts.show("windows_settings");
+    });
   }
 
   onMount(() => {
@@ -114,7 +127,7 @@
             {#if step.tip}<span class="tip">{step.tip}</span>{/if}
             {#if step.action}
               {@const action = step.action}
-              <button class="link" onclick={() => action.run().catch((e) => console.warn(e))}>
+              <button class="link" onclick={() => runAction(action)}>
                 {action.label}
               </button>
             {/if}
@@ -123,13 +136,10 @@
       {/each}
     </ol>
 
-    <p class="logs">
-      Se não conectar, abra a
-      <button class="link" onclick={() => commands.logsOpen().catch((e) => console.warn(e))}>
-        pasta dos logs
-      </button>
-      e mande o arquivo de hoje pra quem cuida do app.
-    </p>
+    <div class="logs">
+      <p>Se não conectar, exporte o diagnóstico e mande o arquivo pra quem cuida do app.</p>
+      <ExportButton />
+    </div>
 
     <div class="actions">
       <button class="ghost" onclick={again}>

@@ -17,16 +17,51 @@ pub fn family() -> HashSet<u32> {
     descendants(std::process::id(), &snapshot())
 }
 
-/// O som capturado da janela `hwnd` levaria a voz da galera junto? O WebView2
-/// captura o som do programa dono da janela e de tudo o que ele abriu. É o caso da
-/// janela do próprio app e a do programa que abriu o app (o Explorador de Arquivos).
-pub fn window_has_app_sound(hwnd: isize) -> bool {
-    owner_of(hwnd).is_some_and(|pid| sound_of(pid, &snapshot()).contains(&std::process::id()))
+/// O processo principal do WebView2 que este app abriu: é de um filho direto dele que sai a
+/// voz da galera. `None` se não há nenhum ou se há mais de um, e aí não dá pra saber de qual.
+///
+/// Há um WebView2 só por pasta de dados: se ele sobrou de outra vez que o app abriu, é
+/// filho de um processo que já morreu, e não aparece aqui.
+pub fn webview() -> Option<u32> {
+    webview_of(std::process::id(), &snapshot())
 }
 
-/// De que processos sai o som de uma janela de `pid`. O Chromium não começa nele, e sim
-/// no mais antigo dos que o abriram com o mesmo programa (`GetAppMainProcessId`).
-fn sound_of(pid: u32, processes: &[Process]) -> HashSet<u32> {
+fn webview_of(app: u32, processes: &[Process]) -> Option<u32> {
+    let mut found = processes
+        .iter()
+        .filter(|p| p.parent == app && p.exe.eq_ignore_ascii_case("msedgewebview2.exe"));
+    let only = found.next()?.pid;
+    found.next().is_none().then_some(only)
+}
+
+/// De quem é o som de uma janela.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowSound {
+    /// Levaria a voz da galera junto. É o caso da janela do próprio app e a do programa
+    /// que abriu o app (o Explorador de Arquivos).
+    App,
+    /// Desse processo e dos que ele abriu.
+    Program(u32),
+}
+
+/// De quem é o som da janela `hwnd`, ou `None` se ela não existe mais. Capturar uma janela
+/// traz o som do programa dono dela e de tudo o que ele abriu.
+pub fn sound_of_window(hwnd: isize) -> Option<WindowSound> {
+    let processes = snapshot();
+    let root = root_of(owner_of(hwnd)?, &processes);
+    Some(
+        if descendants(root, &processes).contains(&std::process::id()) {
+            WindowSound::App
+        } else {
+            WindowSound::Program(root)
+        },
+    )
+}
+
+/// O mais antigo dos que abriram `pid` com o mesmo programa. O som de um navegador, por
+/// exemplo, sai de um irmão do processo da janela. O Chromium faz a mesma conta
+/// (`GetAppMainProcessId`).
+fn root_of(pid: u32, processes: &[Process]) -> u32 {
     let find = |pid| processes.iter().find(|p| p.pid == pid);
     let mut root = pid;
     let mut seen = HashSet::from([root]);
@@ -39,7 +74,7 @@ fn sound_of(pid: u32, processes: &[Process]) -> HashSet<u32> {
         }
         root = parent.pid;
     }
-    descendants(root, processes)
+    root
 }
 
 /// `root` e quem descende dele.
@@ -61,11 +96,28 @@ fn descendants(root: u32, processes: &[Process]) -> HashSet<u32> {
 
 #[cfg(windows)]
 fn owner_of(hwnd: isize) -> Option<u32> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-    let mut pid = 0;
-    // SAFETY: só lê; uma janela que não existe mais deixa o `pid` em zero.
-    unsafe { GetWindowThreadProcessId(hwnd as *mut _, &mut pid) };
-    (pid != 0).then_some(pid)
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+    let owner = |window| {
+        let mut pid = 0;
+        // SAFETY: só lê; uma janela que não existe mais deixa o `pid` em zero.
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        (pid != 0).then_some(pid)
+    };
+    let window = hwnd as *mut _;
+    // Num app da Microsoft Store, a janela é do Windows e o programa está dentro dela.
+    // SAFETY: só procura; sem achar, devolve nulo.
+    let inside = unsafe {
+        FindWindowExW(
+            window,
+            std::ptr::null_mut(),
+            windows_sys::w!("Windows.UI.Core.CoreWindow"),
+            std::ptr::null(),
+        )
+    };
+    (!inside.is_null())
+        .then(|| owner(inside))
+        .flatten()
+        .or_else(|| owner(window))
 }
 
 /// Todos os processos do Windows.
@@ -147,17 +199,28 @@ mod tests {
             (21, 20, "msedgewebview2.exe"),
             (30, 10, "jogo.exe"),
         ]);
-        assert!(sound_of(12, &all).contains(&20));
-        assert_eq!(sound_of(20, &all), HashSet::from([20, 21]));
-        assert_eq!(sound_of(30, &all), HashSet::from([30]));
+        let sound_of = |pid| descendants(root_of(pid, &all), &all);
+        assert!(sound_of(12).contains(&20));
+        assert_eq!(sound_of(20), HashSet::from([20, 21]));
+        assert_eq!(sound_of(30), HashSet::from([30]));
+        // O alvo é o WebView2 do app, e não o app nem um processo de dentro do WebView2.
+        let mut all = all;
+        assert_eq!(
+            (webview_of(20, &all), webview_of(30, &all)),
+            (Some(21), None)
+        );
+        all.extend(tree(&[(22, 21, "msedgewebview2.exe")]));
+        assert_eq!(webview_of(20, &all), Some(21));
+        all.extend(tree(&[(23, 20, "msedgewebview2.exe")]));
+        assert_eq!(webview_of(20, &all), None);
         // Números reaproveitados podem formar um ciclo.
         let cycle = tree(&[(1, 2, "a"), (2, 1, "a")]);
-        assert_eq!(sound_of(1, &cycle), HashSet::from([1, 2]));
+        assert_eq!(root_of(1, &cycle), 2);
     }
 
     #[test]
     fn a_familia_sempre_tem_o_proprio_app() {
         assert!(family().contains(&std::process::id()));
-        assert!(!window_has_app_sound(0));
+        assert_eq!(sound_of_window(1), None);
     }
 }

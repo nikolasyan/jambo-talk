@@ -11,14 +11,16 @@ mod logs;
 mod metrics;
 mod mixer;
 mod mouse;
+mod problems;
 mod processes;
+mod screen_sound;
 mod sound;
 mod state;
 mod tray;
 
 use std::{path::PathBuf, time::Duration};
 
-use jambo_core::{CoreEvent, Node, NodeConfig};
+use jambo_core::{CoreEvent, Node, NodeConfig, Problem};
 use tauri::{Emitter, Manager, RunEvent};
 
 use crate::state::AppState;
@@ -48,11 +50,27 @@ pub fn run() {
         // Atalho global do "apertar pra falar", que vale com o jogo na frente.
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState::default())
+        .manage(problems::Problems::default())
+        // A página de antes não existe mais, então ninguém pararia a captura dela.
+        .on_page_load(|_, page| {
+            if page.event() == tauri::webview::PageLoadEvent::Started {
+                screen_sound::stop_all();
+            }
+        })
         .setup(|app| {
             let data_dir = data_dir(app.handle())?;
             // O log liga aqui porque a pasta de dados só existe depois do setup.
-            if let Some(guard) = logs::init(&data_dir) {
-                app.manage(guard);
+            let logs = logs::dir(&data_dir);
+            let guard = logs::init(&data_dir);
+            if problems::crashed_last_time(&logs) {
+                problems::tell(app.handle(), Problem::Crashed);
+            }
+            problems::keep_crashes(logs.clone());
+            match guard {
+                Some(guard) => {
+                    app.manage(guard);
+                }
+                None => problems::tell(app.handle(), Problem::NoLog),
             }
             tracing::info!(
                 versao = env!("CARGO_PKG_VERSION"),
@@ -60,12 +78,16 @@ pub fn run() {
                 "Jambo Talk abrindo"
             );
             tray::install(app.handle())?;
-            app.manage(metrics::Metrics::new(&logs::dir(&data_dir)));
+            app.manage(metrics::Metrics::new(&logs));
             mixer::spawn();
             let front = app.handle().clone();
-            devices::watch(move || {
-                let _ = front.emit(devices::DEFAULT_MIC_CHANGED, ());
-            });
+            let blind = front.clone();
+            devices::watch(
+                move || {
+                    let _ = front.emit(devices::DEFAULT_MIC_CHANGED, ());
+                },
+                move || problems::tell(&blind, Problem::MicWatch),
+            );
             app.resources_table().add(Goodbye(app.handle().clone()));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -93,11 +115,14 @@ pub fn run() {
             commands::signal_send,
             commands::sound_play,
             commands::log_write,
+            commands::problems_take,
             commands::logs_open,
             commands::metrics_write,
             commands::app_usage,
             commands::diagnostics_export,
             commands::window_has_app_sound,
+            commands::screen_sound_start,
+            commands::screen_sound_stop,
             commands::windows_settings_open,
             commands::ptt_mouse_start,
             commands::ptt_mouse_stop,
@@ -178,6 +203,10 @@ async fn start_node(handle: tauri::AppHandle, data_dir: PathBuf) {
             CoreEvent::Net(status) => handle.emit(event::NET_STATUS, status),
             CoreEvent::Report(report) => handle.emit(event::NET_REPORT, report),
             CoreEvent::Group(group) => handle.emit(event::GROUP_UPDATED, group),
+            CoreEvent::Problem(problem) => {
+                problems::tell(&handle, problem);
+                Ok(())
+            }
         };
         if let Err(err) = sent {
             tracing::warn!("não consegui avisar o front: {err}");

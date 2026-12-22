@@ -108,6 +108,8 @@ export type MeshHooks = {
   onState: (id: string, state: RTCPeerConnectionState) => void;
   /** Não conectou a tempo e o vigia está tentando de novo (1, 2, 3…). */
   onRetry?: (id: string, attempt: number) => void;
+  /** A minha voz, câmera ou tela não entrou numa conexão. */
+  onStuck?: () => void;
   /** Quais vídeos dessa pessoa eu quero receber agora. */
   wants?: (id: string) => Wants;
   /** Essa pessoa apertou ou soltou a tecla de falar, ou mudou que telas vê. */
@@ -773,23 +775,29 @@ export class Mesh {
         if (!local) return;
         const sender = peer.pc.addTrack(local.track, local.stream);
         peer.lines[slot] = peer.pc.getTransceivers().find((t) => t.sender === sender);
-        if (!track) this.swap(sender, slot, null);
+        if (!track) this.swap(peer.pc, sender, slot, null);
         void this.tune(peer, slot);
         return;
       }
       const receives = line.direction === "sendrecv" || line.direction === "recvonly";
       if (local && !sends(line)) line.direction = receives ? "sendrecv" : "sendonly";
       if (!local && sends(line)) line.direction = receives ? "recvonly" : "inactive";
-      this.swap(line.sender, slot, track);
+      this.swap(peer.pc, line.sender, slot, track);
       if (local) void this.tune(peer, slot);
     } catch (err) {
-      console.warn("[rtc] trilha", slot, err);
+      this.stuck("trilha", peer.pc, slot, err);
     }
   }
 
   /** Troca o que vai numa linha. As trocas entram em fila: vale a última. */
-  private swap(sender: RTCRtpSender, slot: Slot, track: MediaStreamTrack | null): void {
-    sender.replaceTrack(track).catch((err) => console.warn("[rtc] troca de trilha", slot, err));
+  private swap(pc: RTCPeerConnection, sender: RTCRtpSender, slot: Slot, track: MediaStreamTrack | null): void {
+    sender.replaceTrack(track).catch((err) => this.stuck("troca de trilha", pc, slot, err));
+  }
+
+  /** Uma conexão que está fechando recusa tudo, e aí não há o que avisar. */
+  private stuck(what: string, pc: RTCPeerConnection, slot: Slot, err: unknown): void {
+    console.warn(`[rtc] ${what}`, slot, err);
+    if (pc.signalingState !== "closed") this.hooks.onStuck?.();
   }
 
   /** Aplica o teto de banda: a voz sobe pra 64 kbps no Opus e o som da tela

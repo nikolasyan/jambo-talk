@@ -3,6 +3,7 @@
  * em segundo plano e avisa quando dá pra reiniciar. Em Ajustes dá pra
  * procurar na hora, com o resultado na tela.
  */
+import { alerts } from "../alerts.svelte";
 import { updater, type Update } from "../api";
 
 const EVERY_MS = 6 * 60 * 60 * 1000;
@@ -70,11 +71,13 @@ class UpdatesStore {
       this.answer("baixando");
       await updater.download(update, (p) => (this.progress = p));
       this.ready = true;
+      alerts.solved("update");
       this.answer("pronta");
     } catch (e) {
-      // Sem versão publicada ainda, sem internet ou rodando em modo de
-      // desenvolvimento: sozinho, não é motivo pra incomodar ninguém.
+      // Procurar sozinho e falhar não incomoda ninguém: sem internet, já há outro aviso.
+      // Achar uma versão nova e não conseguir baixar, sim.
       console.info("[update]", e);
+      if (this.update) alerts.show("update");
       this.update = null;
       this.version = null;
       this.answer("falhou");
@@ -93,7 +96,7 @@ class UpdatesStore {
       await updater.installAndRestart(this.update);
     } catch (e) {
       this.installing = false;
-      this.error = `Não consegui instalar: ${e}`;
+      this.error = `Não consegui instalar (${e}). Feche o app pelo ícone perto do relógio, abra e tente de novo.`;
     }
   }
 }

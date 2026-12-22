@@ -285,6 +285,71 @@ const CENARIOS = {
     }
   },
 
+  async somdatela(app) {
+    const [a, b] = await dupla(app);
+    const ligadas = "capturas.filter((c) => c.ligada).length";
+    const perto = (hz, nota) => Math.abs(hz - nota) < 20;
+    const compartilha = async () => {
+      await a.ve("t.tela()");
+      await b.ate("t.plateia('aaaa').includes('você')", 8000);
+      await sono(1500);
+      return [await b.ve("t.notaDaTela()"), await b.ve("t.somDaTela()")];
+    };
+    let [nota, alto] = await compartilha();
+    confere(perto(nota, 880) && alto > 0.03 && alto < 0.08, "o outro ouve o som que o Rust capturou", `${nota} Hz, ${alto.toFixed(3)}`);
+    confere((await a.ve(ligadas)) === 1 && (await a.ve("capturas[0].janela")) === null, "da tela inteira, com uma captura só");
+    await a.ve("t.tela()");
+    confere((await a.ate(`${ligadas} === 0`, 2000)) !== null, "parar a tela encerra a captura");
+    await sono(1000);
+    await a.ve("somDoRust = false");
+    [nota, alto] = await compartilha();
+    confere(perto(nota, 440) && alto > 0.03, "o Rust não conseguiu: vai o som do navegador", `${nota} Hz, ${alto.toFixed(3)}`);
+    await a.ve("t.tela()");
+    await sono(1000);
+    await a.ve("somDoRust = true; t.tela()");
+    await a.ate(`${ligadas} === 1`, 5000);
+    await a.ve("t.sair()");
+    confere((await a.ate(`${ligadas} === 0`, 2000)) !== null && (await a.ve("capturas.length")) === 2, "sair do canal também encerra");
+  },
+
+  async avisos(app) {
+    const a = await app.pessoa("aaaa");
+    const avisos = "[...document.querySelectorAll('.alert strong')].map((e) => e.textContent).join(' | ')";
+    const fechar = "document.querySelectorAll('.alert .close').forEach((b) => b.click())";
+    const espera = (texto) => a.ate(`(${avisos}).includes(${JSON.stringify(texto)})`, 4000);
+    await a.ve("problemas.push('crashed'); avisar('problem', null)");
+    confere((await espera("fechou sozinho")) !== null, "o que o Rust percebeu aparece", await a.ve(avisos));
+    await a.ve("[...document.querySelectorAll('.alert button')].find((b) => /Exportar/.test(b.textContent)).click()");
+    confere((await a.ate("/na pasta Downloads/.test(document.querySelector('.alert').textContent)", 3000)) !== null, "e o diagnóstico sai dali mesmo");
+    await a.foto("aviso-queda");
+    await a.ve(fechar);
+    await a.ve("setTimeout(() => { throw new Error('teste'); }, 0)");
+    confere((await espera("Algo deu errado no app")) !== null, "erro que ninguém tratou aparece");
+    await a.ve(fechar);
+    await a.ve("t.entrar()");
+    await a.ate("!!document.querySelector('[data-tile]')", 8000);
+    await a.ve("semRede = true; t.microfone()");
+    confere((await espera("ligou ou desligou")) !== null, "o canal não soube do mudo: aparece");
+    await a.foto("aviso-chamada");
+    await a.ve("document.querySelector('[aria-label=Ajustes]').click()");
+    await sono(500);
+    const clicavel = await a.ve(`(() => {
+      const x = document.querySelector("dialog .alert .close");
+      const r = x?.getBoundingClientRect();
+      return !!x && x.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })()`);
+    confere(clicavel, "e dá pra fechar com os Ajustes abertos");
+    await a.foto("aviso-ajustes");
+    await a.ve("document.querySelector('dialog .alert .close').click(); semRede = false");
+    await a.ve("document.querySelector('dialog [aria-label=Fechar]').click()");
+    await a.ve("t.tela()");
+    await a.ate("capturas.some((c) => c.ligada)", 5000);
+    await sono(500);
+    await a.ve("capturas.at(-1).cair()");
+    confere((await a.ate("/som da sua tela parou/.test(document.querySelector('.note')?.textContent)", 3000)) !== null, "o som da tela caiu: diz como voltar");
+    await a.foto("aviso-som-caiu");
+  },
+
   async numeros(app) {
     const [a, b] = await dupla(app);
     await a.ve("t.tela()");

@@ -1,6 +1,7 @@
 # ADR 0012 — Som da tela compartilhada, sem eco
 
-**Estado:** aceita · v0.1.2
+**Estado:** aceita · v0.1.2. Da v0.2 em diante, quem captura é o Rust, e isto aqui é a reserva
+([ADR 0015](0015-som-da-tela-pelo-rust.md)).
 
 ## Contexto
 

@@ -4,6 +4,7 @@
    * vez, o que mais explica o resto (sem internet, todo o resto falha junto).
    * Fechado, só volta se o problema sumir e aparecer de novo.
    */
+  import { alerts } from "../alerts.svelte";
   import { commands } from "../api";
   import { netNotice, type Notice } from "../netText";
   import { group } from "../stores/group.svelte";
@@ -30,6 +31,7 @@
       await ACTIONS[id].run();
     } catch (e) {
       console.warn("[aviso]", id, e);
+      alerts.show(id === "clock" ? "windows_settings" : "net_test");
     }
   }
 </script>

@@ -12,6 +12,7 @@
  * O RNNoise roda em WASM dentro de um AudioWorklet e só funciona a 48 kHz,
  * por isso o AudioContext é criado nessa taxa.
  */
+import { alerts } from "../alerts.svelte";
 import {
   loadRnnoise,
   NoiseGateWorkletNode,
@@ -154,6 +155,7 @@ export class MicPipeline {
       const name = e instanceof DOMException ? e.name : "";
       if (!fallback || !deviceId || (name !== "OverconstrainedError" && name !== "NotFoundError")) throw e;
       console.warn("[audio] microfone escolhido não encontrado, usando o padrão", name);
+      alerts.show("mic_default");
       using = null;
       raw = await getMicrophone(null, !this.suppress);
     }
@@ -166,6 +168,7 @@ export class MicPipeline {
     this.raw = raw;
     this.asked = deviceId;
     this.using = using;
+    if (using === deviceId) alerts.solved("mic_default");
     this.source?.disconnect();
     this.source = this.ctx.createMediaStreamSource(raw);
     // Só dispara quando o aparelho some: `stop()` não avisa.
@@ -253,6 +256,7 @@ export class MicPipeline {
         rnnoise = await this.ensureRnnoise();
       } catch (e) {
         console.warn("[audio] RNNoise indisponível, seguindo sem", e);
+        alerts.show("noise");
       }
     }
     let gate: NoiseGateWorkletNode | null = null;
@@ -261,6 +265,7 @@ export class MicPipeline {
         gate = await this.createGate(this.gate);
       } catch (e) {
         console.warn("[audio] corte de sons baixos indisponível, seguindo sem", e);
+        alerts.show("gate");
       }
     }
     // Outra montagem começou, ou o microfone sumiu, enquanto esta se preparava.

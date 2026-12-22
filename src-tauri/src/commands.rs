@@ -3,12 +3,20 @@
 //! Cada comando aqui tem uma função de mesmo nome em `src/lib/api/commands.ts`.
 //! Erros voltam como texto, já prontos pra mostrar na tela.
 
-use jambo_core::{config, GroupInfo, GroupView, MemberView, NetReport, NetStatus, ProfileView};
+use jambo_core::{
+    config, GroupInfo, GroupView, MemberView, NetReport, NetStatus, Problem, ProfileView,
+};
 use tauri::{Manager, State};
 
-use crate::state::AppState;
+use crate::{problems::Problems, processes::WindowSound, state::AppState};
 
 type Reply<T> = Result<T, String>;
+
+/// O que falhou neste PC desde a última vez que a página perguntou.
+#[tauri::command]
+pub fn problems_take(problems: State<'_, Problems>) -> Vec<Problem> {
+    problems.take()
+}
 
 /// O próprio perfil. `name` vem vazio antes da tela de entrada.
 #[tauri::command]
@@ -263,10 +271,34 @@ fn reveal(_path: &std::path::Path) -> std::io::Result<()> {
 #[tauri::command]
 pub async fn window_has_app_sound(window: i64) -> Reply<bool> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::processes::window_has_app_sound(window as isize)
+        crate::processes::sound_of_window(window as isize) == Some(WindowSound::App)
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Liga a captura do som da tela e volta quando ela abriu. `id` é um número da página,
+/// pra desligar a captura certa. `window` é o número da janela no Windows; sem ele, vai o
+/// som do PC inteiro menos o do app. O som chega em `sound`, no formato do `jambo-media`.
+#[tauri::command]
+pub async fn screen_sound_start(
+    id: u64,
+    window: Option<i64>,
+    sound: tauri::ipc::Channel<tauri::ipc::Response>,
+) -> Reply<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::screen_sound::start(id, window.map(|w| w as isize), sound)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Desliga a captura `id` do som da tela.
+#[tauri::command]
+pub async fn screen_sound_stop(id: u64) -> Reply<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::screen_sound::stop(id))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Abre uma página das Configurações do Windows. Só as desta lista.

@@ -16,6 +16,8 @@
  * padrão, com outra escolhida, o microfone devolveria a voz de todo mundo.
  */
 
+import { alerts } from "../alerts.svelte";
+
 let ctx: AudioContext | null = null;
 
 function context(): AudioContext {
@@ -129,5 +131,6 @@ export async function routeTo(el: HTMLMediaElement, deviceId: string | null): Pr
     // Fica onde estava. Esquece o pedido, pra um próximo tentar de verdade.
     if (asked.get(el) === target) asked.delete(el);
     console.warn("[audio] saída", e);
+    alerts.show("speaker");
   }
 }

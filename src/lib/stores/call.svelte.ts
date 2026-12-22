@@ -7,6 +7,7 @@
  * `toggleMute`, `toggleDeafen`, `toggleCam`, `toggleScreen`...). Quem
  * conversa com o WebRTC e com o Rust é este arquivo.
  */
+import { alerts } from "../alerts.svelte";
 import { commands, shortcut, type MemberView, type TouchSound } from "../api";
 import { logCall } from "../callLog";
 import { shortcutLabel } from "../keys";
@@ -14,6 +15,7 @@ import { micErrorText } from "../rtc/checks";
 import {
   applyPreset,
   CAM_PRESETS,
+  changedMind,
   getCamera,
   getMicrophone,
   getScreen,
@@ -60,9 +62,10 @@ const SILENCE_TEXT: Record<Silence, string> = {
   "sem-suporte":
     "Sua tela está indo sem som: o WebView2 deste PC não sabe mandar o som da tela inteira. Compartilhe só a janela do jogo ou programa, ou atualize o Windows.",
   "windows-10":
-    "Sua tela está indo sem som: por enquanto, mandar o som junto só funciona no Windows 11.",
+    "Sua tela está indo sem som: este PC, com Windows 10, não separou o som do jogo da voz da galera, e daria eco. No Windows 11 funciona.",
   "janela-do-app":
     "Essa janela está indo sem som: o som dela levaria a voz da galera junto. Escolha a janela do jogo ou programa.",
+  caiu: "O som da sua tela parou. Pare de compartilhar e comece de novo pra ele voltar.",
 };
 
 /** O que não deu pra aplicar em Ajustes, com o motivo. */
@@ -88,6 +91,8 @@ class CallStore {
   /** Sua câmera e sua tela, pra mostrar no seu quadro. */
   localCam = $state.raw<MediaStream | null>(null);
   localScreen = $state.raw<MediaStream | null>(null);
+  /** A sua tela está indo com som. */
+  screenHasSound = $state(false);
   /** Quem faz som agora, pelo id. */
   private loud = $state.raw<Record<string, boolean>>({});
   /** Quem está com a tecla do apertar pra falar apertada, pelo id. */
@@ -203,7 +208,10 @@ class CallStore {
       this.meter.watch(profile.id, voice);
       this.mesh = new Mesh(profile.id, group.iceServers, voice, {
         send: (to, payload) => {
-          commands.signalSend(to, payload).catch((e) => console.warn("[rtc] envio", e));
+          commands.signalSend(to, payload).catch((e) => {
+            console.warn("[rtc] envio", e);
+            alerts.show("signal");
+          });
         },
         onMedia: (id, kind, stream) => this.setRemote(id, kind, stream),
         onClosed: (id) => {
@@ -217,6 +225,7 @@ class CallStore {
           this.peerState = { ...this.peerState, [id]: state };
           if (state === "connected") this.setAttempts(id, 0);
         },
+        onStuck: () => alerts.show("media_out"),
         onRetry: (id, attempt) => this.setAttempts(id, attempt),
         onPulse: (id, { talking, viewing }) => {
           this.setHolding(id, talking);
@@ -245,7 +254,7 @@ class CallStore {
     } catch (e) {
       if (gaveUp()) return;
       console.warn("[call] entrar", e);
-      this.error = String(e);
+      this.error = `Não consegui entrar no canal: ${String(e).replace(/\.$/, "")}. Tente de novo. Se continuar, exporte o diagnóstico em Ajustes › Sobre.`;
       this.mic.release(null);
       await this.disconnect();
     } finally {
@@ -300,7 +309,13 @@ class CallStore {
     this.teardown();
     this.channel = null;
     void this.syncPtt();
-    await this.inOrder(() => commands.channelLeave()).catch((e) => console.warn("[call] sair", e));
+    await this.inOrder(() => commands.channelLeave()).then(
+      () => alerts.solved("leave"),
+      (e) => {
+        console.warn("[call] sair", e);
+        alerts.show("leave");
+      },
+    );
   }
 
   /** Com o áudio desligado, liga ele. Sem microfone, tenta abrir de novo. */
@@ -328,11 +343,12 @@ class CallStore {
       this.touch("desligou");
     } else {
       this.note("cam", null);
+      alerts.solved("camera_gone");
       const stream = await this.capture("cam", mesh, () => getCamera(settings.camId, this.camPreset()), () => {
         this.note("cam", "Não consegui abrir a câmera. Ela está conectada e liberada pro app?");
       });
       if (!stream) return;
-      this.localCam = stream;
+      this.useCam(stream);
       this.camOn = true;
       mesh.setVideoBitrate("cam", this.camPreset().maxBitrate);
       mesh.setVideo("cam", stream);
@@ -349,11 +365,13 @@ class CallStore {
       this.touch("desligou");
     } else {
       let silence: Silence | null = null;
-      // Sem aviso se falhar: é a pessoa que cancelou o seletor.
+      alerts.solved("screen");
       const stream = await this.capture("screen", mesh, async () => {
         const capture = await getScreen(SCREEN_PRESETS[settings.screenQuality]);
         silence = capture.silence;
         return capture.stream;
+      }, (e) => {
+        if (!changedMind(e)) alerts.show("screen");
       });
       if (!stream) return;
       this.localScreen = stream;
@@ -364,6 +382,16 @@ class CallStore {
           void this.publishMedia();
         }
       });
+      const sound = stream.getAudioTracks()[0];
+      sound?.addEventListener("ended", () => {
+        // Fechar a tela também encerra o som, e aí não há o que avisar.
+        if (this.localScreen !== stream || stream.getVideoTracks()[0]?.readyState !== "live") return;
+        stream.removeTrack(sound);
+        this.screenHasSound = false;
+        mesh.setVideo("screen", stream);
+        this.explainSilence("caiu");
+      });
+      this.screenHasSound = sound !== undefined;
       this.screenOn = true;
       mesh.setVideoBitrate("screen", SCREEN_PRESETS[settings.screenQuality].maxBitrate);
       mesh.setVideo("screen", stream);
@@ -396,7 +424,7 @@ class CallStore {
     kind: "cam" | "screen",
     mesh: Mesh,
     open: () => Promise<MediaStream>,
-    onFail?: () => void,
+    onFail: (e: unknown) => void,
   ): Promise<MediaStream | null> {
     if (this.opening.has(kind)) return null;
     this.opening.add(kind);
@@ -406,7 +434,7 @@ class CallStore {
       stopStream(stream);
     } catch (e) {
       console.warn("[call] captura", kind, e);
-      if (this.mesh === mesh) onFail?.();
+      if (this.mesh === mesh) onFail(e);
     } finally {
       this.opening.delete(kind);
     }
@@ -482,6 +510,17 @@ class CallStore {
     settings.micId = deviceId;
   }
 
+  /** Fica com esta câmera, e avisa se ela sumir. Desligar aqui não dispara o `ended`. */
+  private useCam(stream: MediaStream): void {
+    this.localCam = stream;
+    stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+      if (this.localCam !== stream) return;
+      this.stopCam();
+      alerts.show("camera_gone");
+      void this.publishMedia();
+    });
+  }
+
   /** Troca de câmera, inclusive com ela ligada. */
   private async setCam(deviceId: string | null): Promise<void> {
     const { mesh, localCam } = this;
@@ -489,7 +528,7 @@ class CallStore {
       const next = await getCamera(deviceId, this.camPreset());
       if (this.mesh === mesh && this.localCam === localCam) {
         stopStream(localCam);
-        this.localCam = next;
+        this.useCam(next);
         mesh.setVideo("cam", next);
       } else {
         stopStream(next); // Desligou a câmera ou saiu enquanto a nova abria.
@@ -726,12 +765,13 @@ class CallStore {
     await this.inOrder(() => {
       const mic = !this.muted && (this.mic.on || !this.mic.inCall);
       return commands.mediaStateSet(mic, this.camOn, this.screenOn);
-    }).catch((e) => console.warn("[call] avisar o canal", e));
-  }
-
-  /** A sua tela está indo com som. */
-  get screenHasSound(): boolean {
-    return (this.localScreen?.getAudioTracks().length ?? 0) > 0;
+    }).then(
+      () => alerts.solved("state_unsent"),
+      (e) => {
+        console.warn("[call] avisar o canal", e);
+        alerts.show("state_unsent");
+      },
+    );
   }
 
   private stopCam(): void {
@@ -746,6 +786,7 @@ class CallStore {
     stopStream(this.localScreen);
     this.localScreen = null;
     this.screenOn = false;
+    this.screenHasSound = false;
     this.audience.share(false);
     this.explainSilence(null);
   }
@@ -780,7 +821,12 @@ class CallStore {
     this.releasePtt = null;
     this.pttDown = false;
     this.applyMic();
-    if (release) await release().catch((e) => console.warn("[ptt] soltar", e));
+    if (release) {
+      await release().catch((e) => {
+        console.warn("[ptt] soltar", e);
+        alerts.show("ptt_stuck");
+      });
+    }
     if (!this.channel || settings.voiceMode !== "apertar") return null;
     try {
       this.releasePtt = await shortcut.hold(settings.pttKey, (down) => {

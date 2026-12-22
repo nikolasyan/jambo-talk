@@ -1,27 +1,19 @@
 <script lang="ts">
   /** Aba Sobre dos Ajustes: versão, atualização, diagnóstico e logs. */
+  import { alerts } from "../alerts.svelte";
   import { commands } from "../api";
-  import { exportDiagnostics } from "../diagnostics";
   import { ui } from "../stores/ui.svelte";
   import { updates } from "../stores/updates.svelte";
+  import ExportButton from "./ExportButton.svelte";
   import Icon from "./Icon.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
-  let exporting = $state(false);
-  let exported = $state<{ file?: string; error?: string }>({});
-
-  async function exportFile() {
-    exporting = true;
-    exported = {};
-    try {
-      exported = { file: await exportDiagnostics() };
-    } catch (e) {
-      console.warn("[diagnóstico] exportar", e);
-      exported = { error: String(e) };
-    } finally {
-      exporting = false;
-    }
+  function openLogs() {
+    commands.logsOpen().catch((e) => {
+      console.warn("[logs] abrir", e);
+      alerts.show("logs_folder");
+    });
   }
 </script>
 
@@ -68,7 +60,7 @@
     <Icon name="refresh" size={18} />
     Testar conexão
   </button>
-  <button class="ghost" onclick={() => commands.logsOpen().catch((e) => console.warn(e))}>
+  <button class="ghost" onclick={openLogs}>
     <Icon name="download" size={18} />
     Abrir pasta dos logs
   </button>
@@ -79,13 +71,5 @@
     Exporte o diagnóstico e mande o arquivo pra quem cuida do app. Vão os logs e os números das chamadas dos últimos
     7 dias, a versão do Windows, seus ajustes e o nome dos seus aparelhos. Não vão áudio, vídeo, IPs nem o código do grupo.
   </span>
-  <button class="ghost" onclick={exportFile} disabled={exporting}>
-    <Icon name="download" size={18} />
-    {exporting ? "Juntando…" : "Exportar diagnóstico"}
-  </button>
-  {#if exported.file}
-    <span class="help" role="status">Pronto: {exported.file}, na pasta Downloads.</span>
-  {:else if exported.error}
-    <span class="error" role="alert">{exported.error}</span>
-  {/if}
+  <ExportButton />
 </div>
