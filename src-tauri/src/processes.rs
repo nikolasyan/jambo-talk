@@ -5,27 +5,52 @@
 
 use std::collections::HashSet;
 
+/// Um processo do Windows: ele, quem o abriu e o nome do programa.
+struct Process {
+    pid: u32,
+    parent: u32,
+    exe: String,
+}
+
 /// Este processo e todos os que ele abriu, direta ou indiretamente.
 pub fn family() -> HashSet<u32> {
     descendants(std::process::id(), &snapshot())
 }
 
-/// O som capturado da janela `hwnd` levaria a voz da galera junto? O Windows
+/// O som capturado da janela `hwnd` levaria a voz da galera junto? O WebView2
 /// captura o som do programa dono da janela e de tudo o que ele abriu. É o caso da
 /// janela do próprio app e a do programa que abriu o app (o Explorador de Arquivos).
 pub fn window_has_app_sound(hwnd: isize) -> bool {
-    owner_of(hwnd).is_some_and(|pid| descendants(pid, &snapshot()).contains(&std::process::id()))
+    owner_of(hwnd).is_some_and(|pid| sound_of(pid, &snapshot()).contains(&std::process::id()))
 }
 
-/// `root` e quem descende dele, a partir de pares (processo, quem abriu).
-fn descendants(root: u32, parents: &[(u32, u32)]) -> HashSet<u32> {
+/// De que processos sai o som de uma janela de `pid`. O Chromium não começa nele, e sim
+/// no mais antigo dos que o abriram com o mesmo programa (`GetAppMainProcessId`).
+fn sound_of(pid: u32, processes: &[Process]) -> HashSet<u32> {
+    let find = |pid| processes.iter().find(|p| p.pid == pid);
+    let mut root = pid;
+    let mut seen = HashSet::from([root]);
+    while let Some(parent) = find(root)
+        .and_then(|p| find(p.parent).filter(|parent| parent.exe.eq_ignore_ascii_case(&p.exe)))
+    {
+        // O Windows reaproveita números: sem isto, um ciclo não acabaria.
+        if !seen.insert(parent.pid) {
+            break;
+        }
+        root = parent.pid;
+    }
+    descendants(root, processes)
+}
+
+/// `root` e quem descende dele.
+fn descendants(root: u32, processes: &[Process]) -> HashSet<u32> {
     let mut found = HashSet::from([root]);
     // Desce a árvore até não achar mais ninguém novo.
     loop {
         let before = found.len();
-        for (pid, parent) in parents {
-            if found.contains(parent) {
-                found.insert(*pid);
+        for p in processes {
+            if found.contains(&p.parent) {
+                found.insert(p.pid);
             }
         }
         if found.len() == before {
@@ -43,9 +68,9 @@ fn owner_of(hwnd: isize) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
-/// Todos os processos do Windows, cada um com quem o abriu.
+/// Todos os processos do Windows.
 #[cfg(windows)]
-fn snapshot() -> Vec<(u32, u32)> {
+fn snapshot() -> Vec<Process> {
     use windows::Win32::{
         Foundation::CloseHandle,
         System::Diagnostics::ToolHelp::{
@@ -53,10 +78,10 @@ fn snapshot() -> Vec<(u32, u32)> {
             TH32CS_SNAPPROCESS,
         },
     };
-    let mut parents = Vec::new();
+    let mut processes = Vec::new();
     unsafe {
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return parents;
+            return processes;
         };
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -64,7 +89,13 @@ fn snapshot() -> Vec<(u32, u32)> {
         };
         if Process32FirstW(snapshot, &mut entry).is_ok() {
             loop {
-                parents.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                let exe = &entry.szExeFile;
+                let end = exe.iter().position(|c| *c == 0).unwrap_or(exe.len());
+                processes.push(Process {
+                    pid: entry.th32ProcessID,
+                    parent: entry.th32ParentProcessID,
+                    exe: String::from_utf16_lossy(&exe[..end]),
+                });
                 if Process32NextW(snapshot, &mut entry).is_err() {
                     break;
                 }
@@ -72,7 +103,7 @@ fn snapshot() -> Vec<(u32, u32)> {
         }
         let _ = CloseHandle(snapshot);
     }
-    parents
+    processes
 }
 
 #[cfg(not(windows))]
@@ -81,7 +112,7 @@ fn owner_of(_hwnd: isize) -> Option<u32> {
 }
 
 #[cfg(not(windows))]
-fn snapshot() -> Vec<(u32, u32)> {
+fn snapshot() -> Vec<Process> {
     Vec::new()
 }
 
@@ -89,11 +120,39 @@ fn snapshot() -> Vec<(u32, u32)> {
 mod tests {
     use super::*;
 
+    fn tree(all: &[(u32, u32, &str)]) -> Vec<Process> {
+        all.iter()
+            .map(|&(pid, parent, exe)| Process {
+                pid,
+                parent,
+                exe: exe.into(),
+            })
+            .collect()
+    }
+
     #[test]
     fn a_familia_desce_a_arvore_em_qualquer_ordem() {
-        let parents = [(30, 20), (20, 10), (40, 99), (10, 1)];
-        assert_eq!(descendants(10, &parents), HashSet::from([10, 20, 30]));
-        assert!(!descendants(20, &parents).contains(&10));
+        let all = tree(&[(30, 20, "c"), (20, 10, "b"), (40, 99, "d"), (10, 1, "a")]);
+        assert_eq!(descendants(10, &all), HashSet::from([10, 20, 30]));
+        assert!(!descendants(20, &all).contains(&10));
+    }
+
+    #[test]
+    fn o_som_da_janela_sobe_ate_o_primeiro_do_mesmo_programa() {
+        // A pasta aberta (12) é filha do Explorador (10), que abriu o Jambo (20).
+        let all = tree(&[
+            (10, 1, "Explorer.EXE"),
+            (12, 10, "explorer.exe"),
+            (20, 10, "jambo-talk.exe"),
+            (21, 20, "msedgewebview2.exe"),
+            (30, 10, "jogo.exe"),
+        ]);
+        assert!(sound_of(12, &all).contains(&20));
+        assert_eq!(sound_of(20, &all), HashSet::from([20, 21]));
+        assert_eq!(sound_of(30, &all), HashSet::from([30]));
+        // Números reaproveitados podem formar um ciclo.
+        let cycle = tree(&[(1, 2, "a"), (2, 1, "a")]);
+        assert_eq!(sound_of(1, &cycle), HashSet::from([1, 2]));
     }
 
     #[test]

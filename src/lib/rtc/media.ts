@@ -183,9 +183,9 @@ function canLeaveOwnSoundOut(): boolean {
 }
 
 /**
- * No Windows 10 o WebView2 não manda som nem de janela nem de tela inteira: o
- * Chromium só liga a captura por processo a partir do Windows 11, que ele conta
- * como plataforma 13. Sem resposta, vale como 11.
+ * No Windows 10 a tela vai sempre sem som. O Chromium só separa os programas a
+ * partir do Windows 11 (que ele conta como plataforma 13); no 10, pedir o som de
+ * uma janela traz o do PC inteiro, com a voz da galera. Sem resposta, vale como 11.
  */
 async function isWindows10(): Promise<boolean> {
   type Hints = { getHighEntropyValues(names: string[]): Promise<{ platformVersion?: string }> };
@@ -218,10 +218,10 @@ function windowNumber(track: MediaStreamTrack | undefined): number | null {
 
 /** O som capturado traria a voz da galera de volta? Devolve o motivo. */
 async function echoRisk(video: MediaStreamTrack | undefined, sound: MediaStreamTrack): Promise<Silence | null> {
-  if (video?.getSettings().displaySurface === "monitor") {
-    const settings = sound.getSettings() as MediaTrackSettings & { restrictOwnAudio?: boolean };
-    return settings.restrictOwnAudio === true ? null : "protegido";
-  }
+  // Vale também pra janela: sem essa confirmação, o WebView2 não garante que o som é
+  // só dela, e poderia vir o do PC inteiro.
+  const settings = sound.getSettings() as MediaTrackSettings & { restrictOwnAudio?: boolean };
+  if (settings.restrictOwnAudio !== true) return "protegido";
   const window = windowNumber(video);
   if (window === null) return null;
   const ours = await commands.windowHasAppSound(window).catch((e) => {

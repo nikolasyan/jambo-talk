@@ -9,12 +9,13 @@ Os ajustes depois do primeiro teste com os amigos.
 
 - Eco: quem usa caixa de som e escolheu uma saída diferente da padrão do Windows podia
   devolver a voz de todo mundo. O cancelamento de eco escutava a saída errada.
-- Compartilhar a janela do próprio app, ou a do programa que o abriu, não manda mais a voz
-  da galera de volta: ela vai sem som.
+- Ouvir a própria voz dentro da tela de alguém: no Windows 10, compartilhar uma janela mandava o som
+  do PC inteiro, com a voz da galera. Agora ela vai sem som, com aviso. O mesmo vale pra janela do próprio
+  app e pra do programa que o abriu, em qualquer Windows.
 - A opção de áudio já vem ligada na janela em que se escolhe a tela. Antes vinha desligada, e era
   fácil compartilhar sem som sem perceber.
 - Tela sem som agora avisa quem compartilha e diz o motivo: a opção de áudio ficou desligada,
-  o PC está no Windows 10 (o WebView2 só manda som de tela e de janela no 11) ou o Windows não
+  o PC está no Windows 10 (o WebView2 só separa o som dos programas no 11) ou o Windows não
   separou o som.
 - O volume da tela de cada pessoa fica sempre à vista no quadro dela e vai até 400%; antes a barra
   só aparecia ao passar o mouse e parava em 200%. Uma tela que chega sem som mostra "Sem som".
