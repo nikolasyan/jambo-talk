@@ -115,10 +115,13 @@ const REDIAL_EVERY: Duration = Duration::from_secs(3);
 const REFRESH: Duration = Duration::from_secs(3);
 const MAX_REFRESH: u32 = 2;
 
-/// Quem já falou direto e foi parar no intermediário tenta voltar: a primeira vez depois disto,
-/// e cada nova espera dobra. O iroh só procura o caminho direto na hora numa conexão nova.
+/// Conversa no intermediário procura o caminho direto: a primeira vez depois disto, e cada nova
+/// espera dobra. O iroh procura quando nasce uma conexão ou muda um endereço; fora isso, só uma vez
+/// por minuto.
 const DETOUR: Duration = Duration::from_secs(5);
 const MAX_DETOURS: u32 = 6;
+/// Quanto dura cada procura: o iroh insiste por uns 6 s.
+const SEEKING: Duration = Duration::from_secs(7);
 
 /// Tarefa que para quando ninguém mais cuida dela.
 #[derive(Debug)]
@@ -1231,8 +1234,8 @@ async fn attend(
     let mut redialed: Option<Instant> = None;
     // Quantas vezes já refiz a ligação só pra ter reserva.
     let mut refreshed = 0;
-    // Quantas vezes já tentei voltar pro direto. `None`: ainda não foi direto com esta pessoa.
-    let mut detours: Option<u32> = None;
+    // Quantas vezes já procurei o caminho direto.
+    let mut detours = 0;
     // O outro lado trocou de conexão: o aviso de qual vale chega logo depois.
     let mut swapping: Option<(tokio::time::Instant, Down)> = None;
 
@@ -1259,11 +1262,8 @@ async fn attend(
                 let call = dial(shared.clone(), key, decides);
                 dialing = Some(talks.spawn(async move { (true, call.await) }));
             }
-            _ = on_detour(&shared, detoured, decides, &mut detours), if dialing.is_none() => {
-                tracing::info!(com = %short_id(&who), "refazendo a ligação pra voltar ao caminho direto");
-                let call = dial(shared.clone(), key, decides);
-                dialing = Some(talks.spawn(async move { (true, call.await) }));
-            }
+            // Não acaba nunca: procura o caminho direto ao lado da conversa, sem mexer nela.
+            _ = seek_direct(&shared, detoured, decides, &mut detours) => {}
             Some(conn) = calls.recv() => {
                 let blocked = banned.is_some_and(|at| at.elapsed() < timing.banned);
                 if blocked || talks.len() >= 4 {
@@ -1419,35 +1419,68 @@ async fn unprotected(shared: &Shared, live: Option<Arc<Link>>, decides: bool, tr
     }
 }
 
-/// Espera uma conversa que já foi direta passar um tempo no intermediário.
-async fn on_detour(
-    shared: &Shared,
-    live: Option<Arc<Link>>,
-    decides: bool,
-    tried: &mut Option<u32>,
-) {
+/// Enquanto a conversa passa pelo intermediário, procura o caminho direto de tempos em tempos.
+async fn seek_direct(shared: &Shared, live: Option<Arc<Link>>, decides: bool, tried: &mut u32) {
     let Some(link) = live.filter(|_| decides) else {
         return std::future::pending().await;
     };
-    let mut since = Instant::now();
+    let (mut direct, mut relayed) = (Instant::now(), Instant::now());
     loop {
         tokio::time::sleep(TICK).await;
-        let well = link.silent(shared.now_us()) < shared.timing.quiet;
-        match tried {
-            _ if !well => since = Instant::now(),
-            _ if !link.numbers().relayed => {
-                // Um direto que cai logo de novo não zera a espera.
-                if tried.is_none() || since.elapsed() >= DETOUR * 6 {
-                    *tried = Some(0);
-                }
+        if link.silent(shared.now_us()) >= shared.timing.quiet {
+            (direct, relayed) = (Instant::now(), Instant::now());
+        } else if !link.numbers().relayed {
+            relayed = Instant::now();
+            // Um direto que cai logo de novo não zera a espera.
+            if direct.elapsed() >= DETOUR * 6 {
+                *tried = 0;
             }
-            Some(n) if *n < MAX_DETOURS && since.elapsed() >= DETOUR * 2u32.pow(*n) => {
-                *n += 1;
-                return;
+        } else {
+            direct = Instant::now();
+            if *tried < MAX_DETOURS && relayed.elapsed() >= DETOUR * 2u32.pow(*tried) {
+                *tried += 1;
+                knock(shared, &link, *tried).await;
             }
-            _ => {}
         }
     }
+}
+
+/// Abre uma conexão à toa e fecha: é o que faz o iroh procurar o caminho direto na hora, pra todas
+/// as que já existem com essa pessoa. Do outro lado ninguém se apresenta nela, e a conversa segue
+/// na de sempre.
+async fn knock(shared: &Shared, link: &Link, time: u32) {
+    let Ok(key) = PublicKey::from_bytes(&link.key()) else {
+        return;
+    };
+    if shared.is_cut(key.as_bytes()) {
+        return;
+    }
+    let start = Instant::now();
+    let call = shared.endpoint.connect(key, ALPN);
+    let conn = match tokio::time::timeout(shared.timing.dial, call).await {
+        Ok(Ok(conn)) => conn,
+        _ => {
+            tracing::info!(com = %short_id(&link.who), vez = time, "não consegui procurar o caminho direto");
+            return;
+        }
+    };
+    let opened = Instant::now();
+    while link.numbers().relayed && opened.elapsed() < SEEKING && conn.close_reason().is_none() {
+        tokio::time::sleep(TICK).await;
+    }
+    conn.close(code::DUPLICATE.into(), b"");
+    let (v4, v6) = link::public_addresses(&shared.endpoint);
+    tracing::info!(
+        com = %short_id(&link.who),
+        vez = time,
+        achou = !link.numbers().relayed,
+        ms = start.elapsed().as_millis() as u64,
+        // O que este PC tem pra oferecer, sem dizer qual é.
+        publicos_ipv4 = v4,
+        publicos_ipv6 = v6,
+        procuras_do_iroh = shared.endpoint.metrics().socket.holepunch_attempts.get(),
+        "procurei o caminho direto"
+    );
 }
 
 /// Espera a conexão emudecer com outro caminho aberto. Quem decide tenta primeiro.

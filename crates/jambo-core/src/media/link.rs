@@ -1033,9 +1033,13 @@ async fn read_data(
 async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let since = Instant::now();
     let mut turn: u32 = 0;
     let mut packets = (0, 0);
     let mut path_now = None;
+    let mut route = None;
+    let mut last_address = None;
+    let mut same_address = false;
     let mut was_stuck = false;
     loop {
         ticker.tick().await;
@@ -1064,6 +1068,9 @@ async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
                 moved = path_now
                     .replace(path.id())
                     .is_some_and(|old| Some(old) != id);
+                let at = Some(path.remote_addr().clone());
+                same_address = last_address == at;
+                last_address = at;
             }
             let sent = stats.sent_packets.saturating_sub(packets.0);
             let lost = stats.lost_packets.saturating_sub(packets.1);
@@ -1075,8 +1082,26 @@ async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
                 0.0
             };
         }
+        if calm_turn {
+            let now = link.numbers();
+            let next = (now.relayed, now.nearby);
+            // O iroh refaz o mesmo caminho de minuto em minuto: só conta quando muda de verdade.
+            if now.rtt.is_some() && route.replace(next) != Some(next) {
+                tracing::info!(
+                    com = %short_id(&link.who),
+                    por = match next {
+                        (true, _) => "servidor de reserva",
+                        (_, true) => "rede de casa",
+                        _ => "direto",
+                    },
+                    ms = now.rtt.map(|rtt| rtt.as_millis() as u64),
+                    segundos = since.elapsed().as_secs(),
+                    "por onde passa a conversa"
+                );
+            }
+        }
         if moved {
-            tracing::info!(com = %short_id(&link.who), "o caminho mudou");
+            tracing::debug!(com = %short_id(&link.who), mesmo_endereco = same_address, "o caminho mudou");
             link.new_path(shared.now_us());
         }
 
@@ -1155,6 +1180,16 @@ fn is_nearby(ip: IpAddr, endpoint: &Endpoint) -> bool {
         }
         ip => is_private(ip),
     }
+}
+
+/// Quantos endereços públicos, IPv4 e IPv6, este PC conhece de si mesmo.
+pub(super) fn public_addresses(endpoint: &Endpoint) -> (usize, usize) {
+    let addr = endpoint.addr();
+    let public = addr.ip_addrs().map(|at| at.ip().to_canonical());
+    let (v4, v6): (Vec<_>, Vec<_>) = public
+        .filter(|ip| !is_private(*ip))
+        .partition(IpAddr::is_ipv4);
+    (v4.len(), v6.len())
 }
 
 fn is_private(ip: IpAddr) -> bool {

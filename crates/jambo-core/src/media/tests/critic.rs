@@ -876,3 +876,144 @@ async fn bancada_da_volta_pro_direto() {
         );
     }
 }
+
+/// Dois no intermediário, com firewall dos dois lados e o caminho direto mudo até `net` abrir.
+async fn behind_walls(limits: Limits, config: [QuicTransportConfig; 2]) -> (Pc, Pc, Net, Relay) {
+    let relay = Relay::open(limits);
+    let [a, b] = keys();
+    let [ours, theirs] = config;
+    let timing = Timing::default();
+    let ana = Pc::open_with(a, V4, timing, ours, Some(&relay)).await;
+    let beto = Pc::open_with(b, V6, timing, theirs, Some(&relay)).await;
+    ana.endpoint.online().await;
+    beto.endpoint.online().await;
+    let net = Net::open(ana.addr(), beto.addr(), Road::GOOD, Road::GOOD);
+    net.raise_walls();
+    for (me, other, at) in [(&ana, &beto, net.for_v4), (&beto, &ana, net.for_v6)] {
+        // Como na internet: a busca pelo id só conta o intermediário.
+        let addr = EndpointAddr::new(other.endpoint.id()).with_relay_url(relay.url());
+        me.lookup.add_endpoint_info(addr);
+        other.endpoint.add_external_addr(at).await;
+    }
+    (ana, beto, net, relay)
+}
+
+/// Com o intermediário longe, em quanto tempo o iroh acha o caminho direto, com a nossa
+/// configuração e com a que vem nele.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_de_furar_o_firewall() {
+    let far = Limits {
+        bps: 2_000_000,
+        delay: Duration::from_millis(145),
+    };
+    for loss in [0.0, 0.1, 0.3] {
+        for (name, config) in [
+            ("nossa", transport_config()),
+            ("do iroh", QuicTransportConfig::default()),
+        ] {
+            let mut took = Vec::new();
+            for _ in 0..4 {
+                let (ana, beto, net, _relay) =
+                    behind_walls(far, [config.clone(), config.clone()]).await;
+                net.both(|road| road.loss = loss);
+                net.both(|road| road.delay = Duration::from_millis(20));
+                together(&ana, &beto).await;
+                let start = Instant::now();
+                let direct = || state(&ana, &beto) == Some(LinkState::Direct);
+                while !direct() && start.elapsed() < Duration::from_secs(12) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                took.push(direct().then(|| start.elapsed().as_millis()));
+            }
+            println!("| perda {loss} | configuração {name} | ms até o direto {took:?} |");
+        }
+    }
+}
+
+/// O caminho direto só passa a existir depois que a primeira tentativa do iroh já falhou, como
+/// nas chamadas de 24/12/2026. Ele só tentaria de novo uma vez por minuto.
+#[tokio::test(flavor = "multi_thread")]
+async fn quem_nunca_foi_direto_tambem_continua_tentando() {
+    let config = [transport_config(), transport_config()];
+    let (ana, beto, net, _relay) = behind_walls(FREE, config).await;
+    net.both(|road| road.cut = true);
+    together(&ana, &beto).await;
+    both_hear(&ana, &beto).await;
+    let link = ana.link_now(&beto);
+    // Nesse meio tempo o app já procurou duas vezes, e a voz nem sente.
+    let (sent, heard) = chat(&ana, &beto, 14).await;
+    println!("pelo intermediário, de {sent} pacotes de voz chegaram {heard:?}");
+    assert!(
+        heard.iter().all(|n| *n + sent / 100 >= sent),
+        "{heard:?} de {sent}"
+    );
+    assert_eq!(state(&ana, &beto), Some(LinkState::Relayed));
+    net.both(|road| road.cut = false);
+    let start = Instant::now();
+    wait("ir pro direto", Duration::from_secs(20), || {
+        state(&ana, &beto) == Some(LinkState::Direct)
+            && state(&beto, &ana) == Some(LinkState::Direct)
+    })
+    .await;
+    println!(
+        "o caminho abriu e a conversa foi direta em {:?}",
+        start.elapsed()
+    );
+    both_hear(&ana, &beto).await;
+    assert!(
+        Arc::ptr_eq(&link, &ana.link_now(&beto)),
+        "a conversa trocou de conexão"
+    );
+    assert!(ana.downs().is_empty() && beto.downs().is_empty());
+}
+
+/// Sem ajuda, em quanto tempo o iroh volta a procurar, conforme o caminho demora a existir.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_do_caminho_que_abre_depois() {
+    let runs = [4, 8, 14, 25].map(|secs| async move {
+        let config = [transport_config(), transport_config()];
+        let (ana, beto, net, _relay) = behind_walls(FREE, config).await;
+        net.both(|road| road.cut = true);
+        together(&ana, &beto).await;
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        net.both(|road| road.cut = false);
+        let start = Instant::now();
+        let direct = || state(&ana, &beto) == Some(LinkState::Direct);
+        while !direct() && start.elapsed() < Duration::from_secs(90) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let tries = ana.endpoint.metrics().socket.holepunch_attempts.get();
+        println!(
+            "| abriu aos {secs} s | direto {:?} depois: {} | procuras do iroh {tries} |",
+            start.elapsed(),
+            direct()
+        );
+    });
+    let mut all = tokio::task::JoinSet::new();
+    for run in runs {
+        all.spawn(run);
+    }
+    while let Some(done) = all.join_next().await {
+        done.unwrap();
+    }
+}
+
+/// Os dois falam o tempo todo. Devolve quantos pacotes cada um mandou e quantos cada um ouviu.
+async fn chat(ana: &Pc, beto: &Pc, secs: u64) -> (usize, [usize; 2]) {
+    let start = Instant::now();
+    let (mut sent, mut heard) = (0, [0, 0]);
+    while start.elapsed() < Duration::from_secs(secs) {
+        ana.say("oi");
+        beto.say("oi");
+        sent += 1;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        heard[0] += ana.hear().len();
+        heard[1] += beto.hear().len();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    heard[0] += ana.hear().len();
+    heard[1] += beto.hear().len();
+    (sent, heard)
+}

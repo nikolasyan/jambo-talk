@@ -48,6 +48,12 @@ type Packet = (Instant, u64, Vec<u8>);
 /// Quando o fio fica livre. Dois caminhos com o mesmo dividem a internet.
 type Wire = Arc<Mutex<Instant>>;
 
+/// Quanto o roteador ou o firewall deixa a porta aberta depois do último pacote que saiu.
+const DOOR_OPEN: Duration = Duration::from_secs(30);
+
+/// Quando um lado mandou algo pela última vez.
+type Door = Arc<Mutex<Option<Instant>>>;
+
 struct Way {
     road: Mutex<Road>,
     wire: Mutex<Wire>,
@@ -56,6 +62,10 @@ struct Way {
     /// Quem manda por aqui e quem recebe. Aprendidos pelo que chega.
     source: Arc<Mutex<Option<SocketAddr>>>,
     target: Arc<Mutex<Option<SocketAddr>>>,
+    /// A porta de quem manda, que se abre ao mandar, e a de quem recebe.
+    mine: Door,
+    theirs: Door,
+    walls: Arc<AtomicBool>,
     passed: AtomicU64,
     stop: Arc<AtomicBool>,
 }
@@ -67,6 +77,7 @@ pub(super) struct Net {
     /// Endereço em que o lado IPv4 acha o outro.
     pub(super) for_v4: SocketAddr,
     pub(super) for_v6: SocketAddr,
+    walls: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
@@ -76,6 +87,8 @@ impl Net {
         let six = UdpSocket::bind("[::1]:0").unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let ends = [v4, v6].map(|addr| Arc::new(Mutex::new(Some(addr))));
+        let doors = [Door::default(), Door::default()];
+        let walls = Arc::new(AtomicBool::new(false));
         let way = |from: &UdpSocket, to: &UdpSocket, a: usize, b: usize, road| {
             Arc::new(Way {
                 road: Mutex::new(road),
@@ -84,6 +97,9 @@ impl Net {
                 to: to.try_clone().unwrap(),
                 source: ends[a].clone(),
                 target: ends[b].clone(),
+                mine: doors[a].clone(),
+                theirs: doors[b].clone(),
+                walls: walls.clone(),
                 passed: AtomicU64::new(0),
                 stop: stop.clone(),
             })
@@ -93,6 +109,7 @@ impl Net {
             back: way(&six, &four, 1, 0, back),
             for_v4: four.local_addr().unwrap(),
             for_v6: six.local_addr().unwrap(),
+            walls: walls.clone(),
             stop: stop.clone(),
         };
         for way in [&net.there, &net.back] {
@@ -108,6 +125,11 @@ impl Net {
     pub(super) fn share_upload(&self, with: &Self) {
         let wire = with.there.wire.lock().unwrap().clone();
         *self.there.wire.lock().unwrap() = wire;
+    }
+
+    /// Como em casa e no 4G: só entra algo por onde já saiu algo.
+    pub(super) fn raise_walls(&self) {
+        self.walls.store(true, Ordering::Relaxed);
     }
 
     pub(super) fn both(&self, change: impl Fn(&mut Road)) {
@@ -145,6 +167,7 @@ fn read(way: &Way, out: &Sender<Packet>) {
             continue;
         };
         *way.source.lock().unwrap() = Some(from);
+        *way.mine.lock().unwrap() = Some(Instant::now());
         let road = *way.road.lock().unwrap();
         let wire = way.wire.lock().unwrap().clone();
         let mut free_at = wire.lock().unwrap();
@@ -191,6 +214,12 @@ fn write(way: &Way, inbox: &Receiver<Packet>) {
             let Some(Reverse((_, _, bytes))) = line.pop() else {
                 break;
             };
+            let open = way.theirs.lock().unwrap();
+            let shut = open.is_none_or(|at| at.elapsed() > DOOR_OPEN);
+            drop(open);
+            if shut && way.walls.load(Ordering::Relaxed) {
+                continue;
+            }
             let target = *way.target.lock().unwrap();
             if let Some(target) = target {
                 way.passed.fetch_add(bytes.len() as u64, Ordering::Relaxed);
