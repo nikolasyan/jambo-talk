@@ -1,0 +1,542 @@
+//! O som: microfone e saída da chamada, o microfone em teste, os sons curtos e a lista de
+//! aparelhos. Os pedidos vão direto pro `jambo-media`, que não prende quem chama; o que ele
+//! avisa vira `Event`.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+    },
+    time::Duration,
+};
+
+use jambo_app::{
+    problems::ProblemId,
+    settings::{Device, Echo},
+    DeviceError, DeviceEvent, Event, MicTune, OpenedBy, Silence, Sound as Tone, SoundOf, Ticket,
+};
+use jambo_media::{
+    apart::{MicTest, OneShot},
+    call::{self, Parts, Sound, Why},
+    clock::Clock,
+    codec::Codec,
+    device::{self, Choice, DeviceId, Devices, Direction},
+    mic::{EchoMode, MicControl, Steps},
+};
+
+use crate::{jobs::aside, mail::Mail, net::Net, tones};
+
+/// De quanto em quanto o teste de microfone conta o nível.
+const LEVEL_EVERY: Duration = Duration::from_millis(50);
+
+/// O que muda entre o programa de verdade e os testes.
+#[derive(Clone)]
+pub struct Kit {
+    pub devices: Arc<dyn Devices>,
+    pub codec: Arc<dyn Codec>,
+    pub clock: Arc<dyn Clock>,
+    /// O tratamento da voz: um pra chamada, outro pra cada teste.
+    pub steps: fn() -> Steps,
+}
+
+/// O de verdade.
+#[cfg(windows)]
+pub fn windows() -> Kit {
+    Kit {
+        devices: Arc::new(jambo_media::wasapi::Wasapi),
+        codec: Arc::new(jambo_media::opus::Opus),
+        clock: Arc::new(jambo_media::clock::SystemClock),
+        steps: jambo_media::clean::steps,
+    }
+}
+
+pub struct Audio {
+    kit: Kit,
+    sound: Arc<Sound>,
+    desk: Arc<Desk>,
+    test: Mutex<Option<Testing>>,
+    /// Há microfone ou saída da chamada pedidos.
+    asked: [AtomicBool; 2],
+}
+
+/// O microfone em teste agora.
+struct Testing {
+    ticket: Ticket,
+    control: Arc<MicControl>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Testing {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Audio {
+    /// Liga as threads da voz. Aparelho nenhum abre ainda.
+    pub fn start(kit: Kit, net: Net, mail: Mail) -> Result<Self, String> {
+        let desk = Arc::new(Desk {
+            mail,
+            devices: kit.devices.clone(),
+            speaker: Mutex::default(),
+            playing: Mutex::default(),
+            ready: Mutex::default(),
+            on_silenced: OnceLock::new(),
+        });
+        let parts = Parts {
+            devices: kit.devices.clone(),
+            codec: kit.codec.clone(),
+            clock: kit.clock.clone(),
+            steps: (kit.steps)(),
+        };
+        let mic = Arc::new(OnceLock::<Arc<MicControl>>::new());
+        let level = mic.clone();
+        let theirs = desk.clone();
+        let sound = Sound::start(
+            parts,
+            move |packet| {
+                let level = level.get().map_or(0.0, |mic| mic.level());
+                net.sound(SoundOf::Voice, packet.time, level, packet.last, packet.data);
+            },
+            move |event| theirs.heard(event),
+        )
+        .map_err(|e| e.to_string())?;
+        let _ = mic.set(sound.mic().clone());
+        Ok(Self {
+            kit,
+            sound: Arc::new(sound),
+            desk,
+            test: Mutex::default(),
+            asked: Default::default(),
+        })
+    }
+
+    /// Pra quem põe gente na mistura e pra quem manda o som da tela.
+    pub fn sound(&self) -> &Arc<Sound> {
+        &self.sound
+    }
+
+    /// O som desta tela não sai mais: quem segura ele tem que soltar.
+    pub fn on_screen_silenced(&self, act: impl Fn(Ticket, Silence) + Send + Sync + 'static) {
+        let _ = self.desk.on_silenced.set(Box::new(act));
+    }
+
+    /// Há chamada: vale contar a altura das vozes.
+    pub fn is_on(&self) -> bool {
+        self.asked.iter().any(|asked| asked.load(Ordering::Relaxed))
+    }
+
+    /// A altura do seu microfone já limpo, em dB.
+    pub fn level(&self) -> f32 {
+        self.sound.mic().level()
+    }
+
+    pub fn open_mic(&self, device: Option<String>, ask: u32) {
+        self.asked[0].store(true, Ordering::Relaxed);
+        self.sound.set_input(Some(choice(device)), ask);
+    }
+
+    pub fn close_mic(&self, ask: u32) {
+        self.asked[0].store(false, Ordering::Relaxed);
+        self.sound.set_input(None, ask);
+    }
+
+    pub fn tune_mic(&self, tune: MicTune) {
+        apply(self.sound.mic(), tune);
+    }
+
+    pub fn transmit(&self, on: bool) {
+        self.sound.mic().set_muted(!on);
+    }
+
+    pub fn resume_mic(&self) {
+        self.sound.mic().resume();
+    }
+
+    pub fn open_speaker(&self, device: Option<String>, ask: u32) {
+        self.asked[1].store(true, Ordering::Relaxed);
+        lock(&self.desk.speaker).asked = device.clone();
+        self.sound.set_output(Some(choice(device)), ask);
+    }
+
+    pub fn close_speaker(&self, ask: u32) {
+        self.asked[1].store(false, Ordering::Relaxed);
+        lock(&self.desk.speaker).open = None;
+        self.sound.set_output(None, ask);
+    }
+
+    pub fn silence(&self, on: bool) {
+        self.sound.set_silenced(on);
+    }
+
+    /// Só há um microfone em teste: abrir outro fecha o de antes.
+    pub fn open_test(&self, ticket: Ticket, device: Option<String>, tune: MicTune) {
+        let testing = Testing {
+            ticket,
+            control: Arc::new(MicControl::default()),
+            stop: Arc::default(),
+        };
+        apply(&testing.control, tune);
+        let (kit, mail) = (self.kit.clone(), self.desk.mail.clone());
+        let (control, stop) = (testing.control.clone(), testing.stop.clone());
+        *lock(&self.test) = Some(testing);
+        let started = aside("teste-do-microfone", move || {
+            test(&kit, &mail, ticket, device, control, &stop);
+        });
+        if let Err(err) = started {
+            self.desk.mail.event(Event::MicTestOpened {
+                ticket,
+                result: Err(DeviceError::Other(err)),
+            });
+        }
+    }
+
+    pub fn tune_test(&self, ticket: Ticket, tune: MicTune) {
+        if let Some(test) = lock(&self.test).as_ref().filter(|t| t.ticket == ticket) {
+            apply(&test.control, tune);
+        }
+    }
+
+    pub fn close_test(&self, ticket: Ticket) {
+        lock(&self.test).take_if(|test| test.ticket == ticket);
+    }
+
+    pub fn play(&self, ticket: Ticket, tone: Tone, speaker: Option<String>) {
+        let samples = self.desk.samples(tone);
+        let number = ticket as u32;
+        let in_call = lock(&self.desk.speaker).suits(tone, speaker.as_deref());
+        // Um corta o outro do mesmo grupo. Fora da lista, o fim dele não toca por fora.
+        let group = tones::group(tone);
+        let cut: Vec<_> = {
+            let mut playing = lock(&self.desk.playing);
+            let cut = playing.extract_if(|_, old| tones::group(old.tone) == group);
+            let cut = cut.collect();
+            let new = Playing {
+                ticket,
+                tone,
+                speaker: speaker.clone(),
+                samples: samples.clone(),
+                _hand: None,
+            };
+            playing.insert(number, new);
+            cut
+        };
+        for (number, old) in cut {
+            self.sound.cut(number);
+            self.desk.done(old.ticket, Ok(()));
+        }
+        if !in_call || !self.sound.play(number, samples) {
+            self.desk.play_apart(number);
+        }
+    }
+}
+
+/// Os microfones ou as saídas de som. `None` se não deu pra listar.
+pub fn list(devices: &dyn Devices, direction: Direction) -> Option<Vec<Device>> {
+    let found = devices.list(direction).map_err(|err| {
+        tracing::warn!("não consegui listar os aparelhos ({direction:?}): {err}");
+    });
+    let found = found.ok()?.into_iter().map(|d| Device {
+        id: d.id.0,
+        name: d.name,
+    });
+    Some(found.collect())
+}
+
+fn choice(id: Option<String>) -> Choice {
+    id.map_or(Choice::Default, |id| Choice::Only(DeviceId(id)))
+}
+
+fn apply(mic: &MicControl, tune: MicTune) {
+    mic.set_volume(tune.volume);
+    mic.set_noise_suppression(tune.noise);
+    mic.set_gate(tune.gate);
+    mic.set_echo(match tune.echo {
+        Echo::Automatico => EchoMode::Auto,
+        Echo::Sempre => EchoMode::Always,
+        Echo::Nunca => EchoMode::Never,
+    });
+}
+
+fn error(error: device::DeviceError) -> DeviceError {
+    use device::DeviceError as Theirs;
+    match error {
+        Theirs::NoDevice => DeviceError::NoDevice,
+        Theirs::Gone => DeviceError::Gone,
+        Theirs::Busy => DeviceError::Busy,
+        Theirs::Blocked => DeviceError::Blocked,
+        Theirs::ServiceStopped => DeviceError::ServiceStopped,
+        Theirs::NoAnswer => DeviceError::NoAnswer,
+        Theirs::Other(text) => DeviceError::Other(text),
+    }
+}
+
+fn opened_by(why: Why) -> OpenedBy {
+    match why {
+        Why::Asked => OpenedBy::Asked,
+        Why::Fallback => OpenedBy::Fallback,
+        Why::Back => OpenedBy::Back,
+        Why::DefaultMoved => OpenedBy::DefaultMoved,
+        Why::Recovered => OpenedBy::Recovered,
+    }
+}
+
+/// A vida inteira de um teste de microfone, na thread dele.
+fn test(
+    kit: &Kit,
+    mail: &Mail,
+    ticket: Ticket,
+    device: Option<String>,
+    control: Arc<MicControl>,
+    stop: &AtomicBool,
+) {
+    let device = device.map(DeviceId);
+    let steps = (kit.steps)();
+    let clock = kit.clock.clone();
+    let opened = MicTest::open(&*kit.devices, clock, steps, control, device.as_ref());
+    // Responde mesmo se já desistiram: o número diz de quem é.
+    let test = match opened {
+        Ok(test) => {
+            let result = Ok(test.device().name.clone());
+            mail.event(Event::MicTestOpened { ticket, result });
+            test
+        }
+        Err(err) => {
+            let result = Err(error(err));
+            return mail.event(Event::MicTestOpened { ticket, result });
+        }
+    };
+    while !stop.load(Ordering::Relaxed) {
+        if let Some(err) = test.failure() {
+            let error = error(err);
+            return mail.event(Event::MicTestLost { ticket, error });
+        }
+        mail.event(Event::MicTestLevel(test.level()));
+        std::thread::sleep(LEVEL_EVERY);
+    }
+}
+
+/// A saída da chamada.
+#[derive(Default)]
+struct Speaker {
+    asked: Option<String>,
+    open: Option<String>,
+}
+
+impl Speaker {
+    /// Dá pra tocar por ela? O teste só vale na saída que a pessoa quer testar.
+    fn suits(&self, tone: Tone, wanted: Option<&str>) -> bool {
+        match (&self.open, wanted) {
+            (None, _) => false,
+            (Some(_), _) if tone != Tone::Test => true,
+            (Some(open), Some(wanted)) => open == wanted,
+            (Some(_), None) => self.asked.is_none(),
+        }
+    }
+}
+
+/// Um som curto que ainda não acabou.
+struct Playing {
+    ticket: Ticket,
+    tone: Tone,
+    speaker: Option<String>,
+    samples: Arc<[f32]>,
+    /// Só fora da chamada. Soltar corta.
+    _hand: Option<OneShot>,
+}
+
+/// O que os avisos do `jambo-media` mexem, de qualquer thread.
+struct Desk {
+    mail: Mail,
+    devices: Arc<dyn Devices>,
+    speaker: Mutex<Speaker>,
+    playing: Mutex<HashMap<u32, Playing>>,
+    /// Os sons já desenhados.
+    ready: Mutex<Vec<(Tone, Arc<[f32]>)>>,
+    on_silenced: OnceLock<Box<dyn Fn(Ticket, Silence) + Send + Sync>>,
+}
+
+impl Desk {
+    fn samples(&self, tone: Tone) -> Arc<[f32]> {
+        let mut ready = lock(&self.ready);
+        if let Some((_, samples)) = ready.iter().find(|(t, _)| *t == tone) {
+            return samples.clone();
+        }
+        let samples = tones::render(tone);
+        ready.push((tone, samples.clone()));
+        samples
+    }
+
+    fn done(&self, ticket: Ticket, result: Result<(), String>) {
+        self.mail.event(Event::SoundDone { ticket, result });
+    }
+
+    fn finish(&self, number: u32, result: Result<(), String>) {
+        // Sem ele na lista, outro já o cortou, e a resposta já foi.
+        let ended = lock(&self.playing).remove(&number);
+        if let Some(ended) = ended {
+            self.done(ended.ticket, result);
+        }
+    }
+
+    /// Fora da chamada: numa saída aberta só pra isto.
+    fn play_apart(self: &Arc<Self>, number: u32) {
+        let speaker = match lock(&self.playing).get(&number) {
+            Some(playing) => playing.speaker.clone(),
+            None => return,
+        };
+        self.shoot(number, choice(speaker));
+    }
+
+    fn shoot(self: &Arc<Self>, number: u32, at: Choice) {
+        let Some((samples, tone)) =
+            (lock(&self.playing).get(&number)).map(|p| (p.samples.clone(), p.tone))
+        else {
+            return;
+        };
+        let desk = self.clone();
+        let chosen = matches!(at, Choice::Only(_));
+        let shot = OneShot::play(self.devices.clone(), at, samples, move |result| {
+            match result {
+                // A escolhida não está ligada: vai na padrão. No teste, isso é a resposta.
+                Err(device::DeviceError::Gone) if chosen && tone != Tone::Test => {
+                    desk.shoot(number, Choice::Default);
+                }
+                result => desk.finish(number, result.map_err(|e| e.to_string())),
+            }
+        });
+        match shot {
+            // Se já acabou ou foi cortado, a mão cai aqui mesmo.
+            Ok(hand) => {
+                if let Some(playing) = lock(&self.playing).get_mut(&number) {
+                    playing._hand = Some(hand);
+                }
+            }
+            Err(err) => self.finish(number, Err(err)),
+        }
+    }
+
+    fn device(&self, direction: Direction, event: DeviceEvent) {
+        self.mail.event(match direction {
+            Direction::Input => Event::Mic(event),
+            Direction::Output => Event::Speaker(event),
+        });
+    }
+
+    fn speaker_open(&self, direction: Direction, open: Option<String>) {
+        if direction == Direction::Output {
+            lock(&self.speaker).open = open;
+        }
+    }
+
+    fn silenced(&self, share: u32, why: Silence) {
+        let ticket = Ticket::from(share);
+        if let Some(act) = self.on_silenced.get() {
+            act(ticket, why);
+        }
+        self.mail.event(Event::ScreenSilenced { ticket, why });
+    }
+
+    fn heard(self: &Arc<Self>, event: call::Event) {
+        use call::Event as Heard;
+        match event {
+            Heard::Opened {
+                direction,
+                ask,
+                device,
+                why,
+            } => {
+                self.speaker_open(direction, Some(device.id.0));
+                let (name, by) = (device.name, opened_by(why));
+                self.device(direction, DeviceEvent::Opened { ask, name, by });
+            }
+            Heard::Refused {
+                direction,
+                ask,
+                why,
+                error: err,
+            } => {
+                let (by, error) = (opened_by(why), error(err));
+                self.device(direction, DeviceEvent::Refused { ask, by, error });
+            }
+            Heard::Lost {
+                direction,
+                ask,
+                device,
+                error: err,
+            } => {
+                self.speaker_open(direction, None);
+                let (name, error) = (device.name, error(err));
+                self.device(direction, DeviceEvent::Lost { ask, name, error });
+            }
+            Heard::Missing {
+                direction,
+                ask,
+                error: err,
+            } => {
+                self.speaker_open(direction, None);
+                let error = error(err);
+                self.device(direction, DeviceEvent::Missing { ask, error });
+            }
+            Heard::Blind { direction, error } => {
+                tracing::warn!("não dá pra saber se os aparelhos mudaram: {error}");
+                self.device(direction, DeviceEvent::Blind);
+            }
+            Heard::PartialEcho(err) => {
+                tracing::warn!("o eco só tira o som do app: {err}");
+                self.mail.event(Event::Problem(ProblemId::PartialEcho));
+            }
+            Heard::FullEcho => self.mail.event(Event::Solved(ProblemId::PartialEcho)),
+            Heard::EncodeFailed(err) => {
+                tracing::error!("a voz não está saindo: {err}");
+                self.mail.event(Event::Problem(ProblemId::VoiceOut));
+            }
+            Heard::EncodeBack => self.mail.event(Event::Solved(ProblemId::VoiceOut)),
+            Heard::Played {
+                number,
+                whole: true,
+            } => self.finish(number, Ok(())),
+            // A saída da chamada fechou no meio: toca de novo, por fora.
+            Heard::Played {
+                number,
+                whole: false,
+            } => self.play_apart(number),
+            Heard::ScreenLeak { share, leak } => {
+                tracing::warn!("a voz da galera estava no som da tela: {leak:?}");
+                self.silenced(share, Silence::Leaking);
+            }
+            Heard::ScreenLost { share } => self.silenced(share, Silence::Stopped),
+            Heard::ScreenEncodeFailed { share, error } => {
+                tracing::error!("o som da tela não está saindo: {error}");
+                self.silenced(share, Silence::Stopped);
+            }
+            // Já foi dado como parado.
+            Heard::ScreenEncodeBack { .. } => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn na_chamada_o_teste_so_vale_na_saida_pedida() {
+        let speaker = |asked: Option<&str>, open: Option<&str>| Speaker {
+            asked: asked.map(Into::into),
+            open: open.map(Into::into),
+        };
+        let fallback = speaker(Some("fone"), Some("caixa"));
+        assert!(fallback.suits(Tone::Entered, Some("fone")));
+        assert!(!fallback.suits(Tone::Test, Some("fone")));
+        assert!(!fallback.suits(Tone::Test, None));
+        assert!(fallback.suits(Tone::Test, Some("caixa")));
+        assert!(speaker(None, Some("caixa")).suits(Tone::Test, None));
+        assert!(!speaker(None, None).suits(Tone::Entered, None));
+    }
+}

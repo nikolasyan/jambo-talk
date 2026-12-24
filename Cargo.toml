@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/jambo-app", "crates/jambo-core", "crates/jambo-media", "crates/jambo-video", "src-tauri"]
+members = ["crates/jambo-app", "crates/jambo-core", "crates/jambo-desktop", "crates/jambo-media", "crates/jambo-pc", "crates/jambo-ui", "crates/jambo-video", "src-tauri"]
 
 [workspace.package]
 version = "0.1.3"
@@ -22,3 +22,57 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Contas de som pesadas: sempre otimizadas, até nos testes.
+[profile.dev.package.jambo-media]
+opt-level = 2
+[profile.dev.package.ropus]
+opt-level = 3
+[profile.dev.package.sonora]
+opt-level = 3
+[profile.dev.package.sonora-aec3]
+opt-level = 3
+[profile.dev.package.sonora-agc2]
+opt-level = 3
+[profile.dev.package.sonora-common-audio]
+opt-level = 3
+[profile.dev.package.sonora-fft]
+opt-level = 3
+[profile.dev.package.sonora-ns]
+opt-level = 3
+[profile.dev.package.sonora-simd]
+opt-level = 3
+[profile.dev.package.nnnoiseless]
+opt-level = 3
+[profile.dev.package.easyfft]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.realfft]
+opt-level = 3
+
+# E no app final, velocidade em vez de tamanho.
+[profile.release.package.ropus]
+opt-level = 3
+[profile.release.package.sonora]
+opt-level = 3
+[profile.release.package.sonora-aec3]
+opt-level = 3
+[profile.release.package.sonora-agc2]
+opt-level = 3
+[profile.release.package.sonora-common-audio]
+opt-level = 3
+[profile.release.package.sonora-fft]
+opt-level = 3
+[profile.release.package.sonora-ns]
+opt-level = 3
+[profile.release.package.sonora-simd]
+opt-level = 3
+[profile.release.package.nnnoiseless]
+opt-level = 3
+[profile.release.package.easyfft]
+opt-level = 3
+[profile.release.package.rustfft]
+opt-level = 3
+[profile.release.package.realfft]
+opt-level = 3
