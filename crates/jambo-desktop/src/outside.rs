@@ -3,6 +3,7 @@
 
 use std::{
     ffi::OsString,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::atomic::{AtomicIsize, Ordering::Relaxed},
     time::SystemTime,
@@ -238,6 +239,22 @@ fn apart_here() -> Result<Option<PathBuf>, ()> {
     apart(asked_dir(), TEST.is_some(), || std::env::current_exe().ok())
 }
 
+/// A trava de um app só. A do app de teste é de cada pasta: abrir um novo não mostra a janela de um
+/// antigo que ficou na bandeja, nem a do instalado.
+pub fn lock(id: &str, data_dir: &Path) -> String {
+    lock_of(id, TEST.is_some(), data_dir)
+}
+
+fn lock_of(id: &str, test: bool, data_dir: &Path) -> String {
+    if !test {
+        return id.to_owned();
+    }
+    // A mesma pasta pode vir em maiúsculas ou minúsculas. O nome da trava não aceita barras.
+    let mut hash = DefaultHasher::new();
+    data_dir.to_string_lossy().to_lowercase().hash(&mut hash);
+    format!("{id}.teste.{:016x}", hash.finish())
+}
+
 /// A pasta onde ficam os ajustes, a chave e os logs: a mesma da v0.1.3.
 pub fn data_dir(id: &str) -> Option<PathBuf> {
     match apart_here().ok()? {
@@ -294,6 +311,19 @@ mod tests {
         // O instalado não muda: a pasta de verdade, ou a que pedirem.
         assert_eq!(apart(None, false, exe), Ok(None));
         assert_eq!(apart(asked, false, exe), there);
+    }
+
+    #[test]
+    fn a_trava_do_app_de_teste_e_de_cada_pasta() {
+        let id = "com.exemplo.app";
+        let lock = |test, dir: &str| lock_of(id, test, Path::new(dir));
+        let old = lock(true, r"D:\antiga\dados");
+        assert_ne!(old, lock(true, r"D:\nova\dados"));
+        assert_eq!(old, lock(true, r"d:\Antiga\dados"));
+        assert!(old.starts_with(id) && old != id && !old.contains('\\'));
+        // O instalado não muda: um só por PC.
+        assert_eq!(lock(false, r"D:\antiga\dados"), id);
+        assert_eq!(lock(false, r"D:\nova\dados"), id);
     }
 
     #[test]

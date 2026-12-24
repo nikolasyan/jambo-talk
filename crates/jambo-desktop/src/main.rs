@@ -25,11 +25,6 @@ use jambo_video::{Engine, Graphics};
 
 /// O mesmo desde a v0.1: dele saem a pasta de dados e a trava de um app só.
 const ID: &str = "com.nikolasyan.jambotalk";
-/// A trava do app de teste é outra: abrir ele não mostra a janela do instalado, nem o contrário.
-const LOCK: &str = match TEST {
-    Some(_) => "com.nikolasyan.jambotalk.teste",
-    None => ID,
-};
 
 const NOTICE: &str =
     "https://github.com/nikolasyan/jambo-talk/releases/latest/download/latest.json";
@@ -64,7 +59,8 @@ fn main() {
     // Com `JAMBO_DATA_DIR`, nos testes com dois apps no mesmo PC, a trava fica desligada.
     let alone = outside::asked_dir().is_none();
     let again = mail.clone();
-    let entry = alone.then(|| alone::enter(LOCK, move || again.send(Note::Show), alone::PATIENCE));
+    let lock = outside::lock(ID, &data_dir);
+    let entry = alone.then(|| alone::enter(&lock, move || again.send(Note::Show), alone::PATIENCE));
     let (door, _here, unlocked) = match entry {
         None => (None, None, None),
         Some(Ok(Entry::Mine(door, here))) => (Some(door), here, None),
