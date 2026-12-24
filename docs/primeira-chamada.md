@@ -10,11 +10,10 @@ que aparecer na chamada entra aqui e só sai quando for consertado e testado.
 - [x] A tela aparece, com o som dela (janela e tela inteira)
 - [x] O volume da tela sobe e desce
 - [ ] A câmera aparece no outro PC (falhou nos dois; ver o item 7)
-- [x] Sem ouvir a própria voz no som da tela (o computador compartilhando um jogo). No registro, o
-  microfone do notebook ficou ligado por menos de 20 s com a tela no ar: repetir por mais tempo
+- [x] Sem ouvir a própria voz no som da tela (o computador compartilhando um jogo). Repetir por mais
+  tempo com o microfone de quem assiste ligado: o registro só pegou ele ligado uma vez
 - [ ] O notebook compartilhando a tela e o computador assistindo (só o contrário foi testado)
-- [ ] Tecla de falar com um jogo aberto. Às 11h o computador compartilhou o jogo com som e falou: a voz
-  chegou no notebook só no começo (-28 dB, depois silêncio). Falta saber se a tecla estava segurada
+- [x] Tecla de falar com um jogo aberto, por um botão do mouse, com a tela no ar
 - [ ] Tela e câmera juntas
 - [x] Sair do canal desliga microfone e tela (a câmera, só com o pacote novo)
 - [x] Fechar no X e voltar pelo ícone
@@ -59,6 +58,12 @@ direto (38 ms).
 
 ### 6. O registro vem cheio de código da placa de vídeo
 - Mais de mil linhas de `wgpu_hal`/`naga` só pra abrir, e o que importa some no meio.
+- A altura da voz é de meio segundo a cada 10 s: não serve pra dizer se alguém falou.
+
+### 9. Tecla de falar no mouse: dois riscos ainda sem teste
+- O Windows pode soltar o gancho do mouse sem avisar se o PC engasgar, e a tecla ficaria muda.
+- Com um jogo aberto como administrador, a tecla pode não chegar ao app.
+- **Onde:** `crates/jambo-pc/src/keys.rs`.
 
 ## Consertado, esperando nova chamada
 
