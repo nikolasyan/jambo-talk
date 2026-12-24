@@ -809,7 +809,7 @@ fn about(app: &App) -> El<'_> {
         help(updates.status_text())
     ]
     .push(updates.error.as_deref().map(|e| error_text(e, 12.0)))
-    .push(button)
+    .push((!updates.off).then_some(button))
     .spacing(8);
     let actions = row![
         ghost_icon(Icon::Refresh, "Testar conexão")
