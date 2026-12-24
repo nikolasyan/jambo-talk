@@ -46,6 +46,7 @@ struct Pc {
     endpoint: Endpoint,
     lookup: MemoryLookup,
     media: Media,
+    leftovers: crate::door::Leftovers,
     _router: Router,
     events: Arc<Mutex<Vec<MediaEvent>>>,
     /// O que este PC vê dos outros: `(online, canal)`.
@@ -108,7 +109,9 @@ impl Pc {
     ) -> Self {
         let (endpoint, lookup) = endpoint(key, bind, config, relay).await;
         let media = Media::new(endpoint.clone(), timing);
+        let leftovers = crate::door::Leftovers::default();
         let router = Router::builder(endpoint.clone())
+            .incoming_filter(leftovers.filter())
             .accept(ALPN, media.protocol())
             .spawn();
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -123,6 +126,7 @@ impl Pc {
             endpoint,
             lookup,
             media,
+            leftovers,
             _router: router,
             events,
             sees: Mutex::default(),

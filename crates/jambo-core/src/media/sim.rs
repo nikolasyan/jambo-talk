@@ -137,6 +137,12 @@ impl Net {
         change(&mut self.back.road.lock().unwrap());
     }
 
+    /// Corta (ou religa) cada sentido: do lado IPv4 pro IPv6, e a volta.
+    pub(super) fn cut_ways(&self, there: bool, back: bool) {
+        self.there.road.lock().unwrap().cut = there;
+        self.back.road.lock().unwrap().cut = back;
+    }
+
     /// Bytes que passaram no sentido IPv4 → IPv6.
     pub(super) fn passed(&self) -> u64 {
         self.there.passed.load(Ordering::Relaxed)

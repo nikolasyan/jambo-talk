@@ -27,6 +27,7 @@
 pub mod channels;
 pub mod clock;
 pub mod config;
+mod door;
 pub mod error;
 mod files;
 pub mod identity;

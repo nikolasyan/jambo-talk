@@ -1017,3 +1017,128 @@ async fn chat(ana: &Pc, beto: &Pc, secs: u64) -> (usize, [usize; 2]) {
     heard[1] += beto.hear().len();
     (sent, heard)
 }
+
+/// Liga 40 vezes pra alguém que demora a responder e desiste. As respostas chegam depois de a
+/// ligação já ter sido esquecida. É o que o iroh faz com os servidores de reserva lentos.
+async fn give_up_on_slow_calls(me: &Endpoint) -> (Net, Endpoint) {
+    let [key] = keys();
+    let (slow, _) = endpoint(key, V6, transport_config(), None).await;
+    slow.set_alpns(vec![ALPN.to_vec()]);
+    let answers = slow.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = answers.accept().await {
+            tokio::spawn(async move { incoming.await.map(drop) });
+        }
+    });
+    let net = Net::open(
+        me.bound_sockets()[0],
+        slow.bound_sockets()[0],
+        Road::GOOD,
+        Road::GOOD,
+    );
+    // Ele ouve; a resposta não chega.
+    net.cut_ways(false, true);
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        for _ in 0..10 {
+            let (me, at) = (
+                me.clone(),
+                EndpointAddr::new(slow.id()).with_ip_addr(net.for_v4),
+            );
+            calls.spawn(async move { me.connect(at, ALPN).await.map(drop) });
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    // Desiste sem ele saber, e daí em diante as respostas repetidas chegam.
+    net.cut_ways(true, false);
+    calls.shutdown().await;
+    (net, slow)
+}
+
+/// Prova de onde vem o "authentication failed" do registro.
+#[tokio::test(flavor = "multi_thread")]
+async fn resposta_que_chega_tarde_e_o_que_a_biblioteca_chama_de_authentication_failed() {
+    let [key] = keys();
+    let (me, _) = endpoint(key, V4, transport_config(), None).await;
+    me.set_alpns(vec![ALPN.to_vec()]);
+    let _slow = give_up_on_slow_calls(&me).await;
+    let start = Instant::now();
+    let mut seen = 0;
+    while seen < 3 && start.elapsed() < Duration::from_secs(25) {
+        let incoming = tokio::time::timeout(Duration::from_secs(1), me.accept()).await;
+        let Ok(Some(incoming)) = incoming else {
+            continue;
+        };
+        assert!(incoming.decrypt().is_none(), "ninguém ligou pra mim");
+        let error = format!("{:#}", incoming.accept().unwrap_err());
+        assert!(error.contains("authentication failed"), "{error}");
+        seen += 1;
+        println!("{:?}: {error}", start.elapsed());
+    }
+    assert!(seen > 0, "nenhuma resposta tardia chegou");
+}
+
+/// E que ela não atrapalha a voz de quem está conversando.
+#[tokio::test(flavor = "multi_thread")]
+async fn restos_de_ligacoes_nao_atrapalham_a_voz() {
+    let (ana, beto) = pair(quick()).await;
+    let _slow = give_up_on_slow_calls(&ana.endpoint).await;
+    both_hear(&ana, &beto).await;
+    let (sent, heard) = chat(&ana, &beto, 16).await;
+    let leftovers = ana.leftovers.count(crate::door::From::Direct);
+    println!("{leftovers} restos; de {sent} pacotes de voz, chegaram {heard:?}");
+    assert!(leftovers > 0, "nenhuma resposta tardia chegou");
+    assert!(
+        heard.iter().all(|n| *n + sent / 100 >= sent),
+        "{heard:?} de {sent}"
+    );
+    assert!(ana.downs().is_empty() && beto.downs().is_empty());
+}
+
+/// Na internet de verdade: um nó descartável, com chave nova e fora de qualquer grupo, conta de
+/// onde vêm os restos.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "usa a internet"]
+async fn de_onde_vem_os_restos_nesta_rede() {
+    let me = Endpoint::builder(presets::N0)
+        .clear_address_lookup()
+        .transport_config(transport_config())
+        .secret_key(SecretKey::generate())
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let mut servers = Vec::new();
+    for relay in iroh::defaults::prod::default_relay_map().urls::<Vec<_>>() {
+        let host = relay.host_str().unwrap().to_owned();
+        servers.extend(
+            tokio::net::lookup_host((host, 0))
+                .await
+                .into_iter()
+                .flatten()
+                .map(|at| at.ip()),
+        );
+    }
+    println!("{} endereços de servidores de reserva", servers.len());
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(100) {
+        let incoming = tokio::time::timeout(Duration::from_secs(1), me.accept()).await;
+        let Ok(Some(incoming)) = incoming else {
+            continue;
+        };
+        let from = crate::door::origin(&incoming);
+        let known = match incoming.remote_addr() {
+            iroh::endpoint::IncomingAddr::Ip(at) => servers.contains(&at.ip().to_canonical()),
+            _ => false,
+        };
+        let error = incoming.accept().err().map(|error| format!("{error:#}"));
+        println!(
+            "{:>5.1} s | {from:?} | é um servidor de reserva: {known} | {error:?}",
+            start.elapsed().as_secs_f32()
+        );
+    }
+    let relay = me.addr().relay_urls().next().is_some();
+    println!("servidor de reserva pronto: {relay}");
+    me.close().await;
+}
