@@ -443,6 +443,7 @@ fn perda_corta_mesmo_sem_fila() {
     let expected = Plan {
         cut: Some(CutReason::Internet),
         stopped: true,
+        visible: true,
         ..Plan::default()
     };
     assert_eq!(last, expected);

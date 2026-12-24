@@ -1,5 +1,7 @@
 //! Os casos de `call.test.ts`, um por um, com o mesmo nome quando dá.
 
+use std::time::Duration;
+
 use jambo_core::{CoreEvent, MemberView};
 
 use super::world::*;
@@ -1093,6 +1095,307 @@ fn a_saida_fica_aberta_ate_o_fim_do_aviso_de_saida() {
 
 // ——— Sons de interação e registro ———
 
+/// No canal com essa gente, todos com a tela ligada e a imagem chegando.
+fn seeing(ids: &[&str], prefs: Prefs) -> World {
+    let mut w = World::with(prefs);
+    w.enter();
+    w.presence(ids.iter().map(|id| live(id)).collect());
+    w.up(ids);
+    for id in ids {
+        picture(&mut w, id, true);
+    }
+    w.run(2000);
+    w.forget();
+    w
+}
+
+fn picture(w: &mut World, id: &str, on: bool) {
+    w.on(Event::Video {
+        id: id.into(),
+        kind: Video::Screen,
+        on,
+    });
+}
+
+/// A pessoa desligou a tela: a imagem para, e a lista do canal conta logo depois.
+fn ends(w: &mut World, id: &str, others: Vec<MemberView>) {
+    picture(w, id, false);
+    w.run(100);
+    w.presence(others);
+}
+
+fn watch_screen(id: &str, on: bool) -> Action {
+    Action::Watch {
+        id: id.into(),
+        kind: Video::Screen,
+        on,
+    }
+}
+
+#[test]
+fn a_tela_que_eu_via_acabou_toca_um_som_so_mesmo_se_forem_varias() {
+    let mut w = seeing(&["ana"], Prefs::default());
+    ends(&mut w, "ana", vec![here("ana")]);
+    w.run(3000);
+    assert_eq!(w.touches, [Sound::ScreenEnded]);
+    w.run(60_000);
+    assert_eq!(w.touches.len(), 1, "não repete");
+
+    let mut w = seeing(&["ana", "bia", "caio"], Prefs::default());
+    ends(&mut w, "ana", vec![here("ana"), live("bia"), live("caio")]);
+    w.run(300);
+    ends(&mut w, "bia", vec![here("ana"), here("bia"), live("caio")]);
+    w.run(3000);
+    assert_eq!(w.touches, [Sound::ScreenEnded]);
+    // A que sobrou, depois, toca a vez dela.
+    ends(&mut w, "caio", vec![here("ana"), here("bia"), here("caio")]);
+    w.run(3000);
+    assert_eq!(w.touches, [Sound::ScreenEnded; 2]);
+}
+
+#[test]
+fn a_tela_que_eu_nao_via_acaba_calada() {
+    let all = || vec![here("ana")];
+    // Parei de ver.
+    let mut w = seeing(&["ana"], Prefs::default());
+    w.act(watch_screen("ana", false));
+    ends(&mut w, "ana", all());
+    w.run(3000);
+    assert_eq!(w.touches, [Sound::Off], "só o clique");
+    // Nunca abri.
+    let on_click = Prefs {
+        video_on_click: true,
+        ..Prefs::default()
+    };
+    let mut w = seeing(&["ana"], on_click.clone());
+    ends(&mut w, "ana", all());
+    w.run(3000);
+    assert!(w.touches.is_empty());
+    // Abri, e aí vale.
+    let mut w = seeing(&["ana"], on_click);
+    w.act(watch_screen("ana", true));
+    ends(&mut w, "ana", all());
+    w.run(3000);
+    assert_eq!(w.touches, [Sound::Watch, Sound::ScreenEnded]);
+    // A imagem nunca chegou.
+    let mut w = World::new();
+    w.enter();
+    w.presence(vec![live("ana")]);
+    w.up(&["ana"]);
+    w.run(2000);
+    w.presence(all());
+    w.run(3000);
+    assert!(w.touches.is_empty());
+}
+
+#[test]
+fn a_camera_que_acaba_nao_toca() {
+    let mut w = World::new();
+    w.enter();
+    let with_cam = MemberView {
+        cam: true,
+        ..here("ana")
+    };
+    w.presence(vec![with_cam]);
+    w.up(&["ana"]);
+    for on in [true, false] {
+        w.on(Event::Video {
+            id: "ana".into(),
+            kind: Video::Cam,
+            on,
+        });
+        w.run(1000);
+    }
+    w.presence(vec![here("ana")]);
+    w.run(3000);
+    assert!(w.touches.is_empty());
+}
+
+#[test]
+fn quem_sai_do_canal_ou_cai_com_a_tela_ligada_toca_so_a_saida() {
+    let elsewhere = || person("ana", None);
+    // Sai de uma vez; desliga a tela e sai logo em seguida; cai, e a ligação some.
+    for how in 0..3 {
+        let mut w = seeing(&["ana"], Prefs::default());
+        match how {
+            0 => ends(&mut w, "ana", vec![elsewhere()]),
+            1 => {
+                ends(&mut w, "ana", vec![here("ana")]);
+                w.run(500);
+                w.presence(vec![elsewhere()]);
+            }
+            _ => {
+                w.link("ana", LinkState::Reconnecting);
+                picture(&mut w, "ana", false);
+                w.presence(vec![offline("ana")]);
+                w.run(8000);
+                assert!(w.touches.is_empty(), "ainda pode voltar");
+                w.on(Event::LinkGone("ana".into()));
+            }
+        }
+        w.run(5000);
+        assert!(w.touches.is_empty(), "{how}: {:?}", w.touches);
+        assert_eq!(w.logged("toca"), ["toca Left"], "{how}");
+    }
+}
+
+#[test]
+fn quando_sou_eu_que_saio_ou_troco_de_canal_a_tela_nao_toca() {
+    let mut w = seeing(&["ana"], Prefs::default());
+    w.act(Action::Leave);
+    picture(&mut w, "ana", false);
+    w.run(5000);
+    w.presence(vec![here("ana")]);
+    w.run(5000);
+    assert!(w.touches.is_empty());
+
+    let mut w = seeing(&["ana"], Prefs::default());
+    w.act(Action::Join("jogos".into()));
+    w.run(5000);
+    w.presence(vec![here("ana")]);
+    w.run(5000);
+    assert_eq!(w.app.call.channel.as_deref(), Some("jogos"));
+    assert!(w.touches.is_empty());
+    // Acabou, e saí antes de o som tocar.
+    let mut w = seeing(&["ana"], Prefs::default());
+    ends(&mut w, "ana", vec![here("ana")]);
+    w.act(Action::Leave);
+    w.run(5000);
+    assert!(w.touches.is_empty());
+}
+
+#[test]
+fn queda_curta_em_que_a_tela_volta_nao_toca() {
+    // A ligação cai e volta, com a presença certa o tempo todo, e com ela falhando junto.
+    for offline_too in [false, true] {
+        let mut w = seeing(&["ana"], Prefs::default());
+        let sending = |screen| Event::Sending {
+            id: "ana".into(),
+            sending: Sending {
+                screen,
+                ..Sending::default()
+            },
+        };
+        w.on(sending(true));
+        w.link("ana", LinkState::Reconnecting);
+        picture(&mut w, "ana", false);
+        if offline_too {
+            w.presence(vec![offline("ana")]);
+        }
+        w.run(7000);
+        // Do outro lado ela começa do zero: conta que não manda nada, e logo depois que manda.
+        w.up(&["ana"]);
+        w.on(sending(false));
+        w.run(200);
+        w.on(sending(true));
+        picture(&mut w, "ana", true);
+        w.run(500);
+        w.presence(vec![live("ana")]);
+        w.run(5000);
+        assert!(w.touches.is_empty(), "{offline_too}");
+        // E continua valendo pra quando acabar de verdade.
+        ends(&mut w, "ana", vec![here("ana")]);
+        w.run(3000);
+        assert_eq!(w.touches, [Sound::ScreenEnded], "{offline_too}");
+    }
+    // Trocou de janela: parou e voltou logo.
+    let mut w = seeing(&["ana"], Prefs::default());
+    ends(&mut w, "ana", vec![here("ana")]);
+    w.run(600);
+    w.presence(vec![live("ana")]);
+    picture(&mut w, "ana", true);
+    w.run(5000);
+    assert!(w.touches.is_empty());
+}
+
+#[test]
+fn a_saida_ganha_do_som_da_tela_nunca_os_dois_juntos() {
+    // A tela da Ana acaba, e a Bia sai um pouco antes ou na hora em que o som tocaria.
+    for wait in [100, 500, 900, 1000] {
+        let mut w = seeing(&["ana", "bia"], Prefs::default());
+        ends(&mut w, "ana", vec![here("ana"), live("bia")]);
+        w.run(wait - 1);
+        w.presence(vec![here("ana")]);
+        w.run(5000);
+        assert_eq!(w.logged("toca"), ["toca Left"], "{wait}");
+        assert!(w.touches.is_empty(), "{wait}: {:?}", w.touches);
+    }
+    // Bem depois, cada um tem a sua vez.
+    let mut w = seeing(&["ana", "bia"], Prefs::default());
+    w.presence(vec![live("ana")]);
+    w.run(2000);
+    ends(&mut w, "ana", vec![here("ana")]);
+    w.run(3000);
+    assert_eq!(w.touches, [Sound::ScreenEnded]);
+}
+
+#[test]
+fn sair_e_entrar_de_novo_nao_traz_o_som_de_uma_tela_de_antes() {
+    // Via a tela; ou ela acabou de acabar.
+    for over in [false, true] {
+        let mut w = seeing(&["ana"], Prefs::default());
+        if over {
+            ends(&mut w, "ana", vec![here("ana")]);
+        }
+        w.act(Action::Leave);
+        w.presence(vec![here("ana")]);
+        w.act(Action::Join("geral".into()));
+        w.run(8000);
+        assert_eq!(w.app.call.channel.as_deref(), Some("geral"));
+        assert!(w.touches.is_empty(), "{over}: {:?}", w.touches);
+    }
+}
+
+#[test]
+fn com_o_volume_do_microfone_no_zero_o_registro_fica_vazio() {
+    let mut w = World::with(Prefs {
+        mic_volume: 0.0,
+        ..Prefs::default()
+    });
+    w.enter();
+    for _ in 0..150 {
+        w.on(Event::Levels(vec![("eu".into(), -10.0)]));
+        w.run(100);
+    }
+    assert!(w.is_logged("registro Measure"));
+    assert!(!w.app.call.talks.contains_key("eu"));
+}
+
+#[test]
+fn o_que_se_ouviu_numa_chamada_nao_entra_na_seguinte() {
+    let mut w = World::new();
+    w.enter();
+    for _ in 0..20 {
+        w.on(Event::Levels(vec![("eu".into(), -10.0)]));
+        w.run(100);
+    }
+    w.act(Action::Leave);
+    assert_eq!(w.app.call.talks["eu"].peak, -10.0, "a linha da saída conta");
+    w.run(3000);
+    w.act(Action::Join("geral".into()));
+    w.run(3000);
+    assert!(w.app.call.talks.is_empty());
+}
+
+#[test]
+fn o_som_da_tela_que_acaba_segue_os_sons_de_interacao_e_o_audio_desligado() {
+    let quiet = Prefs {
+        touch_sounds: false,
+        ..Prefs::default()
+    };
+    let mut w = seeing(&["ana"], quiet);
+    ends(&mut w, "ana", vec![here("ana")]);
+    w.run(3000);
+    assert!(w.touches.is_empty());
+
+    let mut w = seeing(&["ana"], Prefs::default());
+    w.act(Action::ToggleDeafen);
+    w.forget();
+    ends(&mut w, "ana", vec![here("ana")]);
+    w.run(3000);
+    assert!(w.touches.is_empty());
+}
+
 #[test]
 fn ligar_e_desligar_tocam_menos_desligados_ou_com_o_audio_desligado() {
     let mut w = World::new();
@@ -1123,6 +1426,50 @@ fn uma_linha_ao_entrar_uma_a_cada_10_s_e_uma_ao_sair() {
     w.run(30_000);
     let expected = ["Joined", "Measure", "Measure", "Left"].map(|m| format!("registro {m}"));
     assert_eq!(w.logged("registro"), expected);
+}
+
+#[test]
+fn a_linha_do_registro_diz_quem_falou_no_trecho_inteiro() {
+    let mut w = World::new();
+    w.enter();
+    w.presence(vec![here("ana"), here("bia")]);
+    w.up(&["ana", "bia"]);
+    let hear = |w: &mut World, ana: f32, me: f32, tenths: u32| {
+        for _ in 0..tenths {
+            let levels = [("ana", ana), ("bia", -80.0), ("eu", me)];
+            let levels = levels.map(|(id, level)| (id.to_owned(), level)).to_vec();
+            w.on(Event::Levels(levels));
+            w.run(100);
+        }
+    };
+    let lines = |w: &World| w.logged("registro Measure").len();
+    // Até a primeira linha, e daí um trecho inteiro.
+    while lines(&w) == 0 {
+        hear(&mut w, -80.0, -80.0, 1);
+    }
+    hear(&mut w, -80.0, -80.0, 10);
+    hear(&mut w, -12.0, -20.0, 20);
+    w.act(Action::ToggleMute);
+    hear(&mut w, -25.0, -5.0, 10);
+    // Cala bem antes da linha: a média daquela hora não diria nada.
+    hear(&mut w, -80.0, -80.0, 70);
+    assert_eq!(lines(&w), 2);
+    let talks = &w.app.call.talks;
+    let secs = |id: &str| talks[id].time.as_secs_f32();
+    assert_eq!(talks["ana"].peak, -12.0);
+    assert!((3.0..3.6).contains(&secs("ana")), "{}", secs("ana"));
+    assert_eq!((talks["bia"].peak, secs("bia")), (-80.0, 0.0));
+    // O que falei no mudo ninguém ouviu.
+    assert_eq!(talks["eu"].peak, -20.0);
+    assert!((1.9..2.6).contains(&secs("eu")), "{}", secs("eu"));
+    // Um PC que dormiu não falou esse tempo todo.
+    hear(&mut w, -12.0, -80.0, 1);
+    w.run(5000);
+    hear(&mut w, -12.0, -80.0, 1);
+    while lines(&w) == 2 {
+        w.run(100);
+    }
+    assert!(w.app.call.talks["ana"].time < Duration::from_secs(1));
 }
 
 // ——— Tudo cruzado ———

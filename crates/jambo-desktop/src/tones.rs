@@ -1,4 +1,5 @@
-//! Os sons curtos do app: canal, mudo, assistir. Os mesmos da v0.1.3, calculados na hora.
+//! Os sons curtos do app: canal, mudo, assistir. Os mesmos da v0.1.3, calculados na hora, e
+//! mais um: a tela que acabou.
 
 use std::{f32::consts::TAU, sync::Arc};
 
@@ -24,18 +25,27 @@ const fn note(hz: f32, at: f32, secs: f32) -> Note {
 
 /// Avisos e toques. Um aviso só é cortado por outro aviso; um toque, só por outro toque.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Group {
+enum Group {
     Notice,
     Touch,
 }
 
-pub fn group(sound: Sound) -> Group {
+fn group(sound: Sound) -> Group {
     match sound {
         Sound::Entered | Sound::Left | Sound::Test => Group::Notice,
-        Sound::On | Sound::Off | Sound::Watch | Sound::ViewerCame | Sound::ViewerLeft => {
-            Group::Touch
-        }
+        Sound::On
+        | Sound::Off
+        | Sound::Watch
+        | Sound::ViewerCame
+        | Sound::ViewerLeft
+        | Sound::ScreenEnded => Group::Touch,
     }
+}
+
+/// O som novo cala um que ainda toca? A saída cala também o da tela que acabou: quem desliga a tela
+/// e sai logo depois não pode soar duas vezes.
+pub fn cuts(new: Sound, old: Sound) -> bool {
+    group(new) == group(old) || (new, old) == (Sound::Left, Sound::ScreenEnded)
 }
 
 // Quem entra sobe e quem sai desce, pra não confundir. Nada abaixo de uns 500 Hz: caixinha de
@@ -58,6 +68,13 @@ const WATCH: &[Note] = &[note(698.0, 0.0, 0.12), note(1047.0, 0.08, 0.22)];
 const VIEWER_IN: &[Note] = &[note(1175.0, 0.0, 0.1), note(1568.0, 0.08, 0.2)];
 const VIEWER_OUT: &[Note] = &[note(1175.0, 0.0, 0.1), note(784.0, 0.08, 0.2)];
 
+/// O de abrir uma tela, ao contrário, com um degrau no meio: três notas, e não as duas de quem sai.
+const SCREEN_END: &[Note] = &[
+    note(1047.0, 0.0, 0.1),
+    note(880.0, 0.08, 0.1),
+    note(698.0, 0.16, 0.24),
+];
+
 /// O som inteiro, em estéreo.
 pub fn render(sound: Sound) -> Arc<[f32]> {
     let (notes, volume) = match sound {
@@ -69,6 +86,7 @@ pub fn render(sound: Sound) -> Arc<[f32]> {
         Sound::Watch => (WATCH, 0.11),
         Sound::ViewerCame => (VIEWER_IN, 0.1),
         Sound::ViewerLeft => (VIEWER_OUT, 0.1),
+        Sound::ScreenEnded => (SCREEN_END, 0.1),
     };
     let end = notes.iter().map(|n| n.at + n.secs).fold(0.0, f32::max);
     let rate = RATE as f32;
@@ -97,6 +115,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_saida_cala_o_da_tela_e_nao_o_contrario() {
+        assert!(cuts(Sound::Left, Sound::ScreenEnded));
+        assert!(!cuts(Sound::ScreenEnded, Sound::Left));
+        // O resto segue como era: cada grupo só cala o seu.
+        assert!(!cuts(Sound::Left, Sound::Off) && !cuts(Sound::Entered, Sound::ScreenEnded));
+        assert!(cuts(Sound::On, Sound::Off) && cuts(Sound::Left, Sound::Entered));
+    }
+
+    #[test]
     fn todos_comecam_e_acabam_em_silencio_e_no_volume_certo() {
         let sounds = [
             (Sound::Entered, 0.2),
@@ -107,6 +134,7 @@ mod tests {
             (Sound::Watch, 0.11),
             (Sound::ViewerCame, 0.1),
             (Sound::ViewerLeft, 0.1),
+            (Sound::ScreenEnded, 0.1),
         ];
         for (sound, volume) in sounds {
             let out = render(sound);

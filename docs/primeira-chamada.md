@@ -33,17 +33,6 @@ direto (38 ms).
 - **O que houve:** 16 recusas no notebook entre 10h38 e 10h43, com o computador conectado.
 - **Causa e efeito:** desconhecidos. Descobrir quem está tentando e se isso atrapalha a voz.
 
-### 4. O app de teste se apresenta como 0.1.3
-- Não dá pra diferenciar do app instalado. A versão nova precisa de outro número.
-
-### 5. Abrir o `jambo-teste.exe` direto usa os dados do app de verdade
-- **O que houve:** no notebook, ele abriu com o perfil antigo; só pelo "Abrir o teste" começou do
-  zero. O pacote precisa se proteger disso sozinho.
-
-### 6. O registro vem cheio de código da placa de vídeo
-- Mais de mil linhas de `wgpu_hal`/`naga` só pra abrir, e o que importa some no meio.
-- A altura da voz é de meio segundo a cada 10 s: não serve pra dizer se alguém falou.
-
 ### 9. Tecla de falar no mouse: um risco ainda sem teste
 - O Windows pode soltar o gancho do mouse sem avisar se o PC engasgar, e a tecla ficaria muda.
 - O outro risco, um programa aberto como administrador na frente, foi testado em 24/12 e funcionou.
@@ -55,23 +44,11 @@ direto (38 ms).
   minutos (11h38). Sozinho, compartilhando, ficou parado por 11 minutos (340 → 342 MB). Pode ser um
   vazamento: medir numa chamada longa e achar o que acumula.
 
-### 11. O aviso "Seu vídeo está indo com menos qualidade" repete demais
-- Cinco vezes em 4 minutos, inclusive no Wi-Fi, com a tela seguindo a 30 quadros por segundo. Rever
-  quando ele aparece: só se a pessoa notaria a diferença, e sem repetir a cada oscilação.
-
 ### 15. O começo da chamada pode ficar preso no servidor de reserva
 - **O que houve:** às 11h35 a conversa passou uns 2 minutos pelo servidor de reserva (cerca de 300 ms de ida
   e volta) até virar direta (56 ms). O registro diz que esse servidor, público, estava limitando o nosso
   envio, e a câmera recebida travou 1,3 s nesse trecho.
 - **Falta saber:** por que a ligação direta demora tanto, e se dá pra segurar o vídeo até ela sair.
-
-### 16. Som ao desligar a transmissão
-- **Pedido:** tocar um som quando uma transmissão é desligada.
-- **Hoje:** quem compartilha já ouve um toque curto ao desligar a própria tela (volume 0,09, igual ao do
-  microfone). Quem está assistindo não ouve nada quando a tela do outro acaba.
-- **Falta saber:** se é pra quem assiste, pra quem compartilha (outro som, ou mais alto) ou pros dois.
-- **Onde:** `toggle_screen` e a lista de quem parou o vídeo em `crates/jambo-app/src/call.rs`; o som em
-  `crates/jambo-desktop/src/tones.rs`. Segue o ajuste "Sons de interação".
 
 ## Consertado
 
@@ -114,3 +91,22 @@ O item 7 já foi conferido na chamada; os outros esperam a próxima.
   exportado. Apagar pede confirmação; entrar no meio de uma chamada também.
 - **Teste:** `voltar_pra_um_grupo_guardado_traz_os_canais_dele` e
   `na_lista_de_grupos_apagar_e_sair_da_chamada_pedem_confirmacao`.
+
+### 4 e 5. O app de teste se passava pelo instalado
+- **Agora:** mostra uma versão própria (`0.2.0-teste.data.commit`), não procura atualização e usa sempre
+  a pasta `dados` ao lado dele, mesmo aberto direto. Cada pasta tem a sua trava: a nova não abre a antiga.
+- **Cuidado ao publicar:** `JAMBO_TESTE` nunca pode estar definida no instalador de verdade.
+- **Teste:** `testes/primeira-chamada/conferir-dados.ps1`, que o `montar.sh` roda sozinho.
+
+### 6. O registro vinha cheio de código da placa de vídeo
+- `wgpu_hal` e `naga` só registram avisos e erros. Cada linha de `desempenho` diz o pico da voz
+  (`voicePeakDb`) e quantos segundos cada um falou (`speechSecs`) desde a linha anterior.
+
+### 11. O aviso "menos qualidade" repetia demais
+- **Causa:** qualquer corte de taxa por 5 s disparava, mesmo com a imagem inteira.
+- **Agora:** só com perda que se nota, somando 20 s, e se está ruim naquele momento. A ligação que cai e
+  volta congela a conta em vez de zerar. Todo 480p de mais de 30 s que ninguém escolheu tem motivo.
+
+### 16. Som quando acaba a tela que a pessoa estava vendo
+- Três notas curtas descendo, 1 s depois de a tela acabar. O som de saída do canal ganha dele: nunca tocam
+  juntos. Com o Jambo escondido há mais de 30 s, não toca. **Falta ouvir:** ninguém ouviu ainda.

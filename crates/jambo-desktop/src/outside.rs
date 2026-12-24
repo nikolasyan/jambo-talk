@@ -2,6 +2,8 @@
 //! pastas, tecla de falar. Atrás de um trait, pra teste nenhum mexer no PC de ninguém.
 
 use std::{
+    ffi::OsString,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::atomic::{AtomicIsize, Ordering::Relaxed},
     time::SystemTime,
@@ -200,20 +202,74 @@ fn folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
+/// O nome desta versão de teste, que `testes/primeira-chamada/montar.sh` grava no programa ao
+/// compilar. No app de verdade, `None`.
+pub const TEST: Option<&str> = option_env!("JAMBO_TESTE");
+
+/// A versão que o app mostra em Ajustes, no registro e no diagnóstico.
+pub const VERSION: &str = match TEST {
+    Some(test) => test,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// A pasta que o programa deve usar no lugar da de verdade: a de `JAMBO_DATA_DIR` ou, no app de
+/// teste, `dados`, ao lado do executável. `Ok(None)` é a de verdade. No app de teste ela nunca
+/// serve: sem saber onde o executável está, ele não abre.
+fn apart(
+    asked: Option<OsString>,
+    test: bool,
+    exe: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Option<PathBuf>, ()> {
+    if let Some(dir) = asked {
+        return Ok(Some(dir.into()));
+    }
+    if !test {
+        return Ok(None);
+    }
+    let dir = exe().and_then(|exe| Some(exe.parent()?.join("dados")));
+    dir.map(Some).ok_or(())
+}
+
+/// A pasta que pediram, nos testes com dois apps no mesmo PC.
+pub fn asked_dir() -> Option<OsString> {
+    std::env::var_os("JAMBO_DATA_DIR").filter(|dir| !dir.is_empty())
+}
+
+fn apart_here() -> Result<Option<PathBuf>, ()> {
+    apart(asked_dir(), TEST.is_some(), || std::env::current_exe().ok())
+}
+
+/// A trava de um app só. A do app de teste é de cada pasta: abrir um novo não mostra a janela de um
+/// antigo que ficou na bandeja, nem a do instalado.
+pub fn lock(id: &str, data_dir: &Path) -> String {
+    lock_of(id, TEST.is_some(), data_dir)
+}
+
+fn lock_of(id: &str, test: bool, data_dir: &Path) -> String {
+    if !test {
+        return id.to_owned();
+    }
+    // A mesma pasta pode vir em maiúsculas ou minúsculas. O nome da trava não aceita barras.
+    let mut hash = DefaultHasher::new();
+    data_dir.to_string_lossy().to_lowercase().hash(&mut hash);
+    format!("{id}.teste.{:016x}", hash.finish())
+}
+
 /// A pasta onde ficam os ajustes, a chave e os logs: a mesma da v0.1.3.
 pub fn data_dir(id: &str) -> Option<PathBuf> {
-    match std::env::var_os("JAMBO_DATA_DIR") {
-        Some(dir) => Some(dir.into()),
+    match apart_here().ok()? {
+        Some(dir) => Some(dir),
         None => folder(&FOLDERID_RoamingAppData).map(|dir| dir.join(id)),
     }
 }
 
-/// Onde a v0.1.3 guardava os ajustes. Com `JAMBO_DATA_DIR`, uma pasta que não existe: um teste
+/// Onde a v0.1.3 guardava os ajustes. Fora da pasta de verdade, uma que não existe: um teste
 /// não pode ler os de verdade.
 pub fn old_settings(id: &str) -> PathBuf {
-    let base = match std::env::var_os("JAMBO_DATA_DIR") {
-        Some(dir) => Some(PathBuf::from(dir)),
-        None => folder(&FOLDERID_LocalAppData).map(|dir| dir.join(id)),
+    let base = match apart_here() {
+        Ok(None) => folder(&FOLDERID_LocalAppData).map(|dir| dir.join(id)),
+        Ok(dir) => dir,
+        Err(()) => None,
     };
     base.unwrap_or_default().join("EBWebView").join("Default")
 }
@@ -241,6 +297,38 @@ mod tests {
         assert!(open_photo("oi").is_none());
         assert!(open_photo("data:image/jpeg;base64,!!!").is_none());
         assert!(open_photo("data:image/jpeg;base64,AAAA").is_none());
+    }
+
+    #[test]
+    fn o_app_de_teste_aberto_direto_usa_a_pasta_ao_lado_dele() {
+        let exe = || Some(PathBuf::from(r"D:\teste\jambo-teste.exe"));
+        let beside = Some(PathBuf::from(r"D:\teste\dados"));
+        assert_eq!(apart(None, true, exe), Ok(beside));
+        assert_eq!(apart(None, true, || None), Err(()), "melhor não abrir");
+        let asked = Some(OsString::from(r"E:\outra"));
+        let there = Ok(Some(PathBuf::from(r"E:\outra")));
+        assert_eq!(apart(asked.clone(), true, exe), there);
+        // O instalado não muda: a pasta de verdade, ou a que pedirem.
+        assert_eq!(apart(None, false, exe), Ok(None));
+        assert_eq!(apart(asked, false, exe), there);
+    }
+
+    #[test]
+    fn a_trava_do_app_de_teste_e_de_cada_pasta() {
+        let id = "com.exemplo.app";
+        let lock = |test, dir: &str| lock_of(id, test, Path::new(dir));
+        let old = lock(true, r"D:\antiga\dados");
+        assert_ne!(old, lock(true, r"D:\nova\dados"));
+        assert_eq!(old, lock(true, r"d:\Antiga\dados"));
+        assert!(old.starts_with(id) && old != id && !old.contains('\\'));
+        // O instalado não muda: um só por PC.
+        assert_eq!(lock(false, r"D:\antiga\dados"), id);
+        assert_eq!(lock(false, r"D:\nova\dados"), id);
+    }
+
+    #[test]
+    fn sem_ser_de_teste_a_versao_e_a_do_projeto() {
+        assert_eq!(VERSION, TEST.unwrap_or(env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

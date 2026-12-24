@@ -63,6 +63,17 @@ const HOLD: Duration = Duration::from_secs(5);
 const STOPPED: Duration = Duration::from_secs(5);
 const TURN: Duration = Duration::from_secs(1);
 
+/// Com esta parte da taxa pra cima, a imagem segue no mesmo tamanho e quadros por segundo, só um
+/// pouco menos nítida quando tudo se mexe.
+const FINE: f64 = 0.5;
+/// Uma internet boa chega na qualidade escolhida antes disto. Quem passa mais tempo recebendo bem
+/// menos já não está começando: precisa de um motivo, mesmo que nada tenha piorado.
+const START: Duration = Duration::from_secs(30);
+/// Por quanto tempo essa conta espera quem caiu: cada volta recomeça de baixo.
+const GONE: Duration = Duration::from_secs(60);
+/// Sem pedir nada por este tempo, a pessoa parou de ver: quando pedir, é outro começo.
+const IDLE: Duration = Duration::from_secs(5);
+
 /// Com várias pessoas, quem já deu fila gastando até tantas vezes o mínimo das duas imagens só
 /// volta a receber as duas com esta parte da subida de folga. Sem isso a voz espera mais.
 const NEAR: f64 = 1.4;
@@ -267,6 +278,41 @@ pub struct Plan {
     pub cut: Option<CutReason>,
     /// Uma imagem que a pessoa quer está parada há uns segundos, pelo motivo de `cut`.
     pub stopped: bool,
+    /// Quem recebe nota a diferença: a imagem parou, foi pra leve ou está com menos de metade da
+    /// taxa. Pelo servidor do meio do caminho, a leve é o esperado e não conta.
+    pub visible: bool,
+}
+
+impl Plan {
+    /// Vai bem menos, mas ainda pode ser só o começo: não dá pra dizer que está ruim nem bom.
+    pub fn starting(&self) -> bool {
+        self.visible && self.cut.is_none()
+    }
+}
+
+/// Há quanto tempo alguém recebe bem menos do que pediu, sem contar as quedas.
+#[derive(Debug, Default)]
+struct Low {
+    time: Duration,
+    at: Duration,
+    /// Desde quando não pede vídeo nenhum. Quem volta de uma queda demora um instante pra dizer.
+    idle: Option<Duration>,
+}
+
+impl Low {
+    /// Uma conta nova. `low`: `None` se não pede nada. Devolve se já passou de um começo.
+    fn step(&mut self, low: Option<bool>, now: Duration) -> bool {
+        let since = std::mem::replace(&mut self.at, now);
+        if self.idle.is_some_and(|at| now >= at + IDLE) || low == Some(false) {
+            self.time = Duration::ZERO;
+        }
+        self.idle = low.is_none().then(|| self.idle.unwrap_or(now));
+        // Com vídeo no ar há uma conta por segundo: um buraco maior foi uma queda.
+        if low == Some(true) && now <= since + STEP * 2 {
+            self.time += now - since;
+        }
+        low == Some(true) && self.time >= START
+    }
 }
 
 /// O limite de uma pessoa.
@@ -429,6 +475,9 @@ impl Pace {
         self.ceiling = self.ceiling.filter(|(_, until)| now < *until);
         if first == VOICE {
             self.bps = VOICE as f64; // Nada pra mandar: da próxima vez começa de baixo.
+            if self.ceiling.is_none() && !recent(self.fell, TOO_SOON) {
+                self.fell = None; // E começar de baixo não é a internet que piorou.
+            }
             return;
         }
         if self.bps < first as f64 {
@@ -560,12 +609,32 @@ impl Room {
     }
 }
 
+/// Quem recebe isto no lugar do que pediu nota a diferença?
+fn is_visible(rates: &Rates, ask: &Ask, sends: Sends) -> bool {
+    let videos = [
+        (Video::Cam, ask.cam, sends.cam),
+        (Video::Screen, ask.screen, sends.screen),
+    ];
+    videos.into_iter().any(|(kind, good, level)| {
+        let Some(good) = good else {
+            return false;
+        };
+        let light = light_of(kind, good);
+        let hoped = if ask.relayed { light } else { good };
+        let rate = rates.get(&(kind, level)).copied().unwrap_or(0);
+        level == Level::Off
+            || level == Level::Light && hoped != light
+            || (rate as f64) < f64::from(hoped.bitrate) * FINE
+    })
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Budget {
     people: BTreeMap<PeerId, Pace>,
     /// A taxa de cada compressão ligada.
     rates: Rates,
     room: Room,
+    low: BTreeMap<PeerId, Low>,
 }
 
 impl Budget {
@@ -639,6 +708,7 @@ impl Budget {
             }
         }
         self.rates = rates;
+        self.low.retain(|_, low| now < low.at + GONE);
 
         let others = u32::try_from(wanting).unwrap_or(u32::MAX).saturating_sub(1);
         let turns = TURN.saturating_mul(others);
@@ -655,13 +725,19 @@ impl Budget {
             let since = pace.stuck.map_or(now, |(_, since)| since);
             pace.stuck = stuck.get(*id).map(|need| (*need, since));
             let less = cost < ask.full(0);
+            let sends = now_ask.sends(*cut);
+            let visible = is_visible(&self.rates, ask, sends);
+            let asks_any = ask.cam.or(ask.screen).is_some();
+            let low = self.low.entry((*id).clone()).or_default();
+            let long = low.step(asks_any.then_some(visible), now);
             let reason = if ask.relayed && cost >= ask.full(LIGHT_BOTH) {
                 Some(CutReason::Relay)
+            } else if pace.fell.is_some() || long && pace.is_internet(ask.least(0), now) {
+                Some(CutReason::Internet)
             } else {
                 // Subindo pela primeira vez não é problema: está só começando.
-                pace.fell.is_some().then_some(CutReason::Internet)
+                long.then_some(CutReason::Held)
             };
-            let sends = now_ask.sends(*cut);
             pace.wanted = (ask.cam.is_some(), ask.screen.is_some());
             pace.had_cam = sends.cam != Level::Off;
             let off = ask.cam.is_some() && sends.cam == Level::Off
@@ -684,6 +760,7 @@ impl Budget {
                 sends,
                 cut,
                 stopped,
+                visible,
             };
             plans.insert((*id).clone(), plan);
         }

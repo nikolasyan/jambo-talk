@@ -652,9 +652,10 @@ impl Program {
                         row.numbers.clone_from(&link.numbers);
                     }
                 }
+                let (me, talks) = (self.app.profile.id.clone(), self.app.call.talks.clone());
                 hands
                     .disk
-                    .run(move || lock(&metrics).write(moment, state, &rows));
+                    .run(move || lock(&metrics).write(moment, state, &rows, &me, &talks));
             }
             effect @ (Effect::ShowJambo { .. } | Effect::ClearJambos) => {
                 self.ui.effect(&effect);
