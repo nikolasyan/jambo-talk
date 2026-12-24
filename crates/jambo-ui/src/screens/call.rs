@@ -494,13 +494,15 @@ fn frame<'a>(ui: &'a Ui, app: &'a App, tile: Tile, look: Look, size: Size) -> El
         container(top).padding(12)
     })));
     layers.push(opt(corner_badge(&tile, failed).map(top_right)));
-    let sound = (others && screen).then(|| sound(ui, app, m, &tile, look));
+    let sound = (others && screen)
+        .then(|| sound(ui, app, m, &tile, look))
+        .flatten();
     let has_sound = sound.is_some();
     let reserved = match look {
         Look::Big => 24.0,
         _ if !has_sound => 24.0,
         Look::Strip => 60.0,
-        Look::Normal => 228.0,
+        Look::Normal => 140.0,
     };
     let name = tag(app, m, &tile);
     let name = container(name).max_width((size.width - reserved).max(40.0));
@@ -666,45 +668,25 @@ fn tag<'a>(app: &'a App, m: &'a MemberView, tile: &Tile) -> El<'a> {
         .into()
 }
 
-/// O volume do som da tela de alguém, sempre à vista. O botão silencia e volta ao volume
-/// de antes.
-fn sound<'a>(ui: &Ui, app: &App, m: &'a MemberView, tile: &Tile, look: Look) -> El<'a> {
-    let strip = look == Look::Strip;
-    if !app.call.has_screen_sound(&m.id) {
+/// O que dizer do som da tela de alguém: só quando não dá pra ouvir. O volume fica no botão direito.
+fn sound<'a>(ui: &Ui, app: &App, m: &'a MemberView, tile: &Tile, look: Look) -> Option<El<'a>> {
+    let (text, color, about) = if !app.call.has_screen_sound(&m.id) {
         if !ui.no_sound(app, &tile.key) {
-            return space().into();
+            return None;
         }
-        let line = row![icon(Icon::VolumeOff, 14.0, INK_SOFT)]
-            .push((!strip).then(|| theme::semi("Sem som", 12.0).color(INK_SOFT)))
-            .spacing(6)
-            .align_y(Alignment::Center);
         let about = format!("{} está compartilhando a tela sem som", m.name);
-        return tip(badge(line), about);
-    }
-    let volume = app.saved().live_volume_of(&m.id);
-    let percent = (volume * 100.0).round();
-    let (shape, color, about) = if volume > 0.0 {
-        (Icon::Volume, INK_SOFT, "Silenciar a tela")
+        ("Sem som", INK_SOFT, about)
+    } else if app.saved().live_volume_of(&m.id) <= 0.0 {
+        let about = "Você silenciou esta tela. Botão direito nela pra ligar o som".to_owned();
+        ("Silenciada", PINK_SOFT, about)
     } else {
-        (Icon::VolumeOff, PINK_SOFT, "Ligar o som da tela")
+        return None;
     };
-    let side = if strip { 26.0 } else { 32.0 };
-    let button = Press::new(icon(shape, 18.0, None), Face::bare(PILL).text(color))
-        .width(side)
-        .height(side)
-        .on_press(Message::from(Action::ToggleScreenMute(m.id.clone())));
-    let mut line = row![tip(button, about)].align_y(Alignment::Center);
-    if !strip {
-        let slider = volume_range(&m.id, SoundOf::Screen, percent).width(96.0);
-        let number = Line::new(format!("{percent}%"), 12.0)
-            .font(SEMI)
-            .color(color);
-        line = line
-            .push(slider)
-            .push(space().width(8))
-            .push(container(number).width(48));
-    }
-    container(line).style(surface(BG, None, PILL)).into()
+    let line = row![icon(Icon::VolumeOff, 14.0, color)]
+        .push((look != Look::Strip).then(|| theme::semi(text, 12.0).color(color)))
+        .spacing(6)
+        .align_y(Alignment::Center);
+    Some(tip(badge(line), about))
 }
 
 /// O controle de volume de alguém, de 0 a 400%.

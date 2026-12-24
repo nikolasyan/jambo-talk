@@ -32,7 +32,7 @@ use jambo_app::{
     problems::ProblemId,
     settings::{Device, Listed, Prefs},
     tiles::TileKey,
-    Action, Effect, Event, Video,
+    Action, Effect, Event, SoundOf, Video,
 };
 use jambo_core::CoreEvent;
 use jambo_ui::{theme, Answer, Change, Dialog, Hand, Local, Menu, Message, NameForm, Naming};
@@ -194,6 +194,49 @@ fn com_a_lista_rolada_o_volume_abre_onde_o_mouse_esta() {
     stage.frame(&mut world);
     stage.click_with(&mut world, at, mouse::Button::Right);
     assert_eq!(volume_at(&world).map(|(_, at)| at), Some(at));
+}
+
+/// Pedido da primeira chamada de verdade: nada de controle de volume em cima do vídeo.
+#[test]
+fn o_volume_da_tela_fica_so_no_botao_direito() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("chamada-videos");
+    assert!(world.app.call.has_screen_sound("bia"));
+    stage.frame(&mut world);
+    let has = |stage: &mut Stage, world: &World, text: &str| {
+        stage.texts(world).iter().any(|t| t.contains(text))
+    };
+    assert!(!has(&mut stage, &world, "%"), "sobrou volume no quadro");
+    assert!(!has(&mut stage, &world, "Silenciada"));
+
+    let placed = stage.placed(&world);
+    let name = placed.iter().find(|(_, t)| t == "Tela de Bia");
+    let (name, _) = name.expect("a tela da Bia");
+    // Acima do nome é o vídeo.
+    let video = Point::new(name.center_x(), name.y - 60.0);
+    stage.click_with(&mut world, video, mouse::Button::Right);
+    let screen = SoundOf::Screen;
+    assert!(
+        matches!(world.ui.menu(), Some(Menu::Volume { id, of, .. }) if id == "bia" && *of == screen)
+    );
+    stage.frame(&mut world);
+    assert!(has(&mut stage, &world, "Som da tela de Bia"));
+
+    // Silenciada, a marca fica no quadro, e o menu religa no volume de antes.
+    world.act(Action::SetVolume {
+        id: "bia".into(),
+        of: screen,
+        volume: 2.5,
+    });
+    for (button, volume) in [("Silenciar", 0.0), ("Ligar o som", 2.5)] {
+        stage.frame(&mut world);
+        let placed = stage.placed(&world);
+        let (at, _) = placed.iter().find(|(_, t)| t == button).expect(button);
+        stage.click(&mut world, at.center());
+        assert_eq!(world.app.saved().live_volume_of("bia"), volume);
+        stage.frame(&mut world);
+        assert_eq!(has(&mut stage, &world, "Silenciada"), volume == 0.0);
+    }
 }
 
 // ——— Teclado ———

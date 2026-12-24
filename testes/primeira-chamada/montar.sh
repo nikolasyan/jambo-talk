@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Monta a pasta da primeira chamada: o app novo, que abre sem instalar e com dados só dele.
 # Uso, na raiz do projeto: bash testes/primeira-chamada/montar.sh
+# Com o app aberto a partir da pasta de sempre: SAIDA=target/outra-pasta bash testes/...
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 onde=testes/primeira-chamada
-saida=target/primeira-chamada
+saida="${SAIDA:-target/primeira-chamada}"
 # Sem depender de peças do Windows que nem todo PC tem.
 export RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR=target/chamada CARGO_INCREMENTAL=0
 cargo build --offline --release -j "${TAREFAS:-3}" -p jambo-desktop

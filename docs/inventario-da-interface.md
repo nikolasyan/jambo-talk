@@ -255,8 +255,8 @@ Cada pedido de abrir ou fechar leva um número (`ask`), e só o aviso com o núm
 | --- | --- | --- |
 | Voz de cada um e som de cada tela, de 0 a 400%, de 5 em 5, só pra você; fica salvo | `comp/VolumeMenu.svelte` | `volumes_vao_de_0_a_400_e_silenciar_a_tela_lembra_o_de_antes` |
 | Silenciar e "Voltar pra 100%" | `comp/VolumeMenu.svelte` | `volumes_vao_de_0_a_400_e_silenciar_a_tela_lembra_o_de_antes` |
-| O botão no quadro silencia a tela e volta ao volume de antes; fica salvo | `comp/LiveVolume.svelte`, `lib/liveMute.ts` | `volumes_vao_de_0_a_400_e_silenciar_a_tela_lembra_o_de_antes` |
-| Na faixa de baixo fica só o botão | `comp/LiveVolume.svelte` | interface |
+| Botão direito na tela: volume dela. Silenciar e ligar volta ao volume de antes; fica salvo | `comp/LiveVolume.svelte`, `lib/liveMute.ts` | `volumes_vao_de_0_a_400_e_silenciar_a_tela_lembra_o_de_antes` |
+| No quadro não fica controle de volume (pedido de 24/12/2026): só a marca de "Sem som" ou "Silenciada" | novo | `o_volume_da_tela_fica_so_no_botao_direito` |
 | O menu não sai da janela; fecha com Esc, clique fora ou ao perder o foco | `comp/VolumeMenu.svelte` | interface |
 | Volume alto não distorce (limitador) | `rtc/playback.ts` | mídia |
 

@@ -202,7 +202,7 @@ pub enum Local {
     Pick(u64),
     ShareSound(bool),
     Share(u64),
-    Silence(PeerId, SoundOf),
+    Silence(PeerId),
     Leave,
     Hand(Hand),
 }
@@ -688,12 +688,8 @@ impl Ui {
                     out.actions.push(Action::ShareScreen { source, sound });
                 }
             }
-            Local::Silence(id, of) => {
-                if of == SoundOf::Screen {
-                    // O botão do quadro religa nesse volume.
-                    out.actions.push(Action::GrabVolume(id.clone()));
-                }
-                let volume = 0.0;
+            Local::Silence(id) => {
+                let (of, volume) = (SoundOf::Voice, 0.0);
                 out.actions.push(Action::SetVolume { id, of, volume });
             }
             Local::Leave => out.actions.extend([Action::Collapse, Action::Leave]),

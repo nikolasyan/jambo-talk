@@ -407,6 +407,15 @@ pub fn volume<'a>(app: &App, id: &'a str, name: &str, of: SoundOf) -> El<'a> {
             .width(Length::Fill)
             .height(32.0)
     };
+    // A tela volta ao volume de antes de silenciar. A voz, só pelo controle.
+    let hush = match of {
+        SoundOf::Screen => Message::from(Action::ToggleScreenMute(id.to_owned())),
+        SoundOf::Voice => Message::from(Local::Silence(id.to_owned())),
+    };
+    let label = match of {
+        SoundOf::Screen if volume <= 0.0 => "Ligar o som",
+        _ => "Silenciar",
+    };
     let set = Action::SetVolume {
         id: id.to_owned(),
         of,
@@ -414,7 +423,7 @@ pub fn volume<'a>(app: &App, id: &'a str, name: &str, of: SoundOf) -> El<'a> {
     };
     let back = (percent - 100.0).abs() > 0.5;
     let buttons = row![
-        button("Silenciar").on_press(Message::from(Local::Silence(id.to_owned(), of))),
+        button(label).on_press(hush),
         button("Voltar pra 100%").on_press(back.then(|| set.into())),
     ]
     .spacing(8);
