@@ -599,6 +599,8 @@ pub enum Sound {
     Watch,
     ViewerCame,
     ViewerLeft,
+    /// A tela que você via acabou.
+    ScreenEnded,
     /// O botão "Testar som".
     Test,
 }

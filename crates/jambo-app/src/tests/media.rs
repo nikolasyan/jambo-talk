@@ -403,7 +403,10 @@ fn piora_que_ninguem_nota_nao_avisa_e_ver_numeros_segue_dizendo() {
     // Cabe quase tudo: a imagem segue em 1080p, com um pouco menos de taxa.
     assert_eq!(seconds(&mut w, 3.2, 300), 0);
     assert_eq!(w.sends["ana"].screen, Level::Good);
-    assert_eq!(w.app.limited("ana", Video::Screen), Some(links::Limit::Internet));
+    assert_eq!(
+        w.app.limited("ana", Video::Screen),
+        Some(links::Limit::Internet)
+    );
 }
 
 #[test]
@@ -413,7 +416,10 @@ fn abrir_a_tela_de_novo_depois_de_uma_queda_antiga_nao_e_internet_ruim() {
     seconds(&mut w, 1.0, 5);
     seconds(&mut w, 20.0, 90);
     let state = PeerState::default();
-    w.on(Event::Peer { id: "ana".into(), state });
+    w.on(Event::Peer {
+        id: "ana".into(),
+        state,
+    });
     seconds(&mut w, 20.0, 10);
     w.tells("ana", false, &[]);
     seconds(&mut w, 20.0, 4);

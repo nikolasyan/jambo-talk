@@ -730,7 +730,7 @@ impl App {
         call.watched.clear();
         call.stopped.clear();
         call.my_viewing.clear();
-        call.audience.viewing.clear();
+        call.audience.leave();
         call.budget = Budget::default();
         self.cx.send(Effect::ClearJambos);
         self.node(NodeCmd::Leave);
@@ -1047,6 +1047,9 @@ impl App {
         } else {
             (&mut self.call.stopped, &mut self.call.watched)
         };
+        if kind == Video::Screen && !on {
+            self.call.audience.stopped(&id);
+        }
         let video = (id, kind);
         from.remove(&video);
         to.insert(video);
@@ -1447,6 +1450,21 @@ impl App {
             .map(|m| m.id.clone())
             .collect();
 
+        let screens = live.into_iter().filter(|(_, kind)| *kind == Video::Screen);
+        let screens: BTreeSet<_> = screens.map(|(id, _)| id).collect();
+        let call = &mut self.call;
+        let here = call
+            .here
+            .as_ref()
+            .map(|h| h.ids.clone())
+            .unwrap_or_default();
+        let picture = |id: &str| call.arriving.contains(&(id.to_owned(), Video::Screen));
+        let viewing = &call.my_viewing;
+        let over = call.audience.ended(viewing, picture, &screens, &here, now);
+        if let Some(sound) = over {
+            self.touch(sound);
+        }
+
         let viewers = self.viewers_of(&self.profile.id);
         let viewers = viewers.into_iter().map(|m| m.id.clone()).collect();
         let none = BTreeSet::new();
@@ -1683,7 +1701,9 @@ impl App {
                 self.cx.send(Effect::Send { to, sends });
             }
         }
-        let wanted = asks.values().any(|(ask, ..)| ask.cam.or(ask.screen).is_some());
+        let wanted = asks
+            .values()
+            .any(|(ask, ..)| ask.cam.or(ask.screen).is_some());
         self.tell_cuts(&plans, wanted);
         self.call.plans = plans;
     }

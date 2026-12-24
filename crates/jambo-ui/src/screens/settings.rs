@@ -393,7 +393,7 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
         .push(switch(
             p.touch_sounds,
             "Sons de interação",
-            "Sons curtos ao ligar e desligar coisas, ao abrir uma tela e quando alguém começa ou para de ver a sua.",
+            "Sons curtos ao ligar e desligar coisas, ao abrir uma tela, quando acaba a que você estava vendo e quando alguém começa ou para de ver a sua.",
             Change::TouchSounds,
         ))
         .push(choices("Modo de voz", voice(app, s)));
