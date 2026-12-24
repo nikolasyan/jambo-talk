@@ -10,6 +10,7 @@ use meter::{Bandwidth, Heard};
 
 use crate::{
     budget::{Ask, Asks, Budget, CutReason, Plan},
+    problems::ProblemId,
     settings::Quality,
     *,
 };
@@ -680,6 +681,120 @@ fn tela_parada_que_se_mexe_numa_internet_curta_nao_segura_a_voz() {
             assert!(sim.slow.1 <= 500, "{mbps} Mbps: {:?}", sim.slow);
             assert!(sim.slow.0 <= 20 * 500, "{mbps} Mbps: {:?}", sim.slow);
             assert!(stopped <= 20, "{mbps} Mbps: {stopped} s sem tela");
+        }
+    }
+}
+
+/// Quatro telas paradas dividindo a mesma subida, e todas se mexem juntas.
+#[test]
+fn varias_telas_que_acordam_juntas_nao_seguram_a_voz() {
+    for mbps in [2.0, 5.0, 10.0] {
+        let mut sim = Sim::new(4, screen(Quality::Media), mbps * MBPS, true);
+        for _ in 0..10 {
+            for busy in [0.05, 1.0] {
+                sim.paths.iter_mut().for_each(|path| path.busy = busy);
+                sim.run(30);
+            }
+        }
+        println!(
+            "{mbps} Mbps: voz {:?}, pior {:.0} ms",
+            sim.slow,
+            sim.worst * 1e3
+        );
+        assert!(sim.slow.1 <= 700, "{mbps} Mbps: {:?}", sim.slow);
+        assert!(sim.slow.0 <= 10 * 700, "{mbps} Mbps: {:?}", sim.slow);
+    }
+}
+
+/// O que muda no caminho a cada minuto.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum EachMinute {
+    Nothing,
+    /// Outro endereço direto da mesma pessoa.
+    Address,
+    /// Outro caminho, e a banda é medida do zero.
+    Path,
+}
+
+/// O app inteiro mandando a tela em 1080p pra uma pessoa, com a conta de banda de verdade. `busy`:
+/// quanto da taxa a imagem usa em cada segundo. Devolve quantas vezes o aviso de menos qualidade
+/// apareceu, em quantos segundos dos últimos 5 minutos a imagem não foi inteira, e a pior espera
+/// da voz, em ms.
+fn whole_app(mbps: f64, each: EachMinute, secs: u32, busy: impl Fn(u32) -> f64) -> (u32, u32, f64) {
+    let mut w = super::media::screen_to_ana();
+    let ask = screen(Quality::Alta);
+    let full = f64::from(ask.screen.unwrap().bitrate);
+    let mut sim = Sim::new(1, ask, mbps * MBPS, true);
+    let (mut times, mut less) = (0, 0);
+    let mut shown = false;
+    for sec in 0..secs {
+        if sec % 60 == 59 {
+            match each {
+                EachMinute::Nothing => {}
+                EachMinute::Address => sim.paths[0].band.new_address(),
+                EachMinute::Path => sim.paths[0].band = Bandwidth::new(sim.now),
+            }
+        }
+        sim.paths[0].busy = busy(sec);
+        let queue = (sim.up_queue / sim.up * 1000.0) as f32;
+        let band = &sim.paths[0].band;
+        let measure = Measure {
+            up_bps: band.measured(),
+            up_floor: band.is_floor(sim.now),
+            rtt_ms: Some(40.0 + queue),
+            queue_ms: Some(queue),
+            loss: Some(0.0),
+            ..Measure::default()
+        };
+        w.on(Event::Measure {
+            id: "ana".into(),
+            measure,
+            numbers: links::LinkNumbers::default(),
+        });
+        w.run(1000);
+        let before = std::mem::replace(&mut shown, w.alerts().contains(&ProblemId::VideoReduced));
+        times += u32::from(shown && !before);
+        let sends = w.sends.get("ana").copied().unwrap_or_default();
+        let sound = if sends.screen_sound { 140e3 } else { 0.0 } + VOICE;
+        let video = w.cost("ana") - sound;
+        less += u32::from(sec + 300 >= secs && (video < full || sends.screen != Level::Good));
+        for _ in 0..10 {
+            sim.tenth(&[(sound, video)]);
+        }
+    }
+    (times, less, sim.worst * 1e3)
+}
+
+#[test]
+fn tela_quase_parada_com_internet_boa_fica_inteira_e_sem_aviso() {
+    for each in [EachMinute::Nothing, EachMinute::Address, EachMinute::Path] {
+        for busy in [0.01, 0.1, 0.3, 0.5] {
+            let (times, less, worst) = whole_app(100.0, each, 600, |_| busy);
+            println!("usa {busy}, {each:?}: {times} avisos, {less} s com menos, voz {worst:.0} ms");
+            assert_eq!((times, less), (0, 0), "usa {busy}, {each:?}");
+        }
+    }
+}
+
+#[test]
+fn internet_ruim_de_verdade_segue_avisando_uma_vez() {
+    for each in [EachMinute::Nothing, EachMinute::Address, EachMinute::Path] {
+        for mbps in [0.8, 1.0, 1.25, 1.5] {
+            let (times, less, worst) = whole_app(mbps, each, 600, |_| 1.0);
+            println!(
+                "{mbps} Mbps, {each:?}: {times} avisos, {less} s com menos, voz {worst:.0} ms"
+            );
+            assert_eq!((times, less), (1, 300), "{mbps} Mbps, {each:?}");
+        }
+        // Meio minuto parada, meio minuto se mexendo.
+        for mbps in [0.8, 1.0, 1.25, 1.5] {
+            let still = |sec| if sec / 30 % 2 == 0 { 0.05 } else { 1.0 };
+            let (times, less, worst) = whole_app(mbps, each, 600, still);
+            println!("{mbps} Mbps, {each:?}, para e anda: {times} avisos, {less} s com menos, voz {worst:.0} ms");
+            assert!(
+                (1..=3).contains(&times) && worst < 200.0,
+                "{mbps} Mbps, {each:?}"
+            );
         }
     }
 }

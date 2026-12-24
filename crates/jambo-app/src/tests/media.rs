@@ -307,7 +307,7 @@ fn jambo_so_de_quem_esta_no_canal_com_ponto_valido_e_sem_enxurrada() {
 }
 
 /// Só a tela, em 1080p, pra ana, com a internet que cada segundo disser.
-fn screen_to_ana() -> World {
+pub fn screen_to_ana() -> World {
     let mut w = World::with(Prefs {
         screen_quality: Quality::Alta,
         ..Prefs::default()

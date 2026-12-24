@@ -290,9 +290,8 @@ pub(crate) struct Shared {
     /// A vez de procurar o caminho direto: uma pessoa de cada vez, por ordem de chegada. Guarda
     /// quando começou a última procura.
     seeking: tokio::sync::Mutex<Option<Instant>>,
-    /// Num teste, com quem foi cada procura, quando começou e quando acabou.
     #[cfg(test)]
-    pub(super) searches: Mutex<Vec<([u8; 32], Instant, Option<Instant>)>>,
+    pub(super) searches: Mutex<Vec<Searched>>,
     pub(super) sound: Inbox<SoundPacket>,
     pub(super) video: Inbox<VideoFrame>,
     events: Mutex<Option<mpsc::UnboundedSender<MediaEvent>>>,
@@ -1545,6 +1544,10 @@ async fn seek_direct(
         }
     }
 }
+
+/// Num teste, com quem foi uma procura, quando começou e quando acabou.
+#[cfg(test)]
+pub(super) type Searched = ([u8; 32], Instant, Option<Instant>);
 
 /// Anota uma procura, também quando ela é interrompida.
 #[cfg(test)]
