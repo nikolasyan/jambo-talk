@@ -38,12 +38,6 @@ direto (38 ms).
 - O outro risco, um programa aberto como administrador na frente, foi testado em 24/12 e funcionou.
 - **Onde:** `crates/jambo-pc/src/keys.rs`.
 
-### 10. Compartilhar a tela usa bastante memória
-- De uns 250 MB, o notebook foi pra 420 a 495 MB enquanto compartilhava. Procurar o que dá pra reduzir.
-- **Também cresce aos poucos com alguém conectado:** 202 → 223 MB em 7 minutos (10h48) e 197 → 219 MB em 5
-  minutos (11h38). Sozinho, compartilhando, ficou parado por 11 minutos (340 → 342 MB). Pode ser um
-  vazamento: medir numa chamada longa e achar o que acumula.
-
 ### 15. O começo da chamada pode ficar preso no servidor de reserva
 - **O que houve:** às 11h35 a conversa passou uns 2 minutos pelo servidor de reserva (cerca de 300 ms de ida
   e volta) até virar direta (56 ms). O registro diz que esse servidor, público, estava limitando o nosso
@@ -110,3 +104,16 @@ O item 7 já foi conferido na chamada; os outros esperam a próxima.
 ### 16. Som quando acaba a tela que a pessoa estava vendo
 - Três notas curtas descendo, 1 s depois de a tela acabar. O som de saída do canal ganha dele: nunca tocam
   juntos. Com o Jambo escondido há mais de 30 s, não toca. **Falta ouvir:** ninguém ouviu ainda.
+
+### 10. A memória crescia na chamada, e compartilhar a tela pesava
+- **Crescia:** o driver DirectX 12 da Intel perde uns 100 bytes a cada gravação na placa, e o app regravava
+  a tela inteira 10 vezes por segundo. Agora só grava o que mudou: em um minuto ligado e sem vídeo,
+  81,0 → 80,8 MB (antes, 79,6 → 85,9).
+- **Pesava:** cada versão da imagem montava um conversor de uns 40 MB no driver. Agora todas dividem um:
+  uns 70 MB a menos com as duas versões no ar, com a imagem idêntica.
+- **Sobra:** cada quadro de vídeo recebido ainda faz 2 gravações, uns 0,35 a 0,6 MB por minuto.
+- **Achado no caminho:** abrir o D3D11 no mesmo instante em que a janela abre o D3D12 derruba o app dentro
+  do driver da Intel (7 vezes em 8, num programa de prova). Agora a placa do vídeo espera a janela.
+- **Falta conferir:** uma chamada longa no notebook, e placas NVIDIA e AMD.
+- **Teste:** `redesenhar_igual_nao_grava_nada_na_placa`, `todos_dividem_o_mesmo_conversor_da_placa` e
+  `a_placa_so_abre_depois_da_janela`.
