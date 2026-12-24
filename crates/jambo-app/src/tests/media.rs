@@ -101,6 +101,51 @@ fn video_parado_e_o_pior_aviso() {
 }
 
 #[test]
+fn camera_parada_pra_alguem_avisa_em_5_segundos_e_ver_numeros_diz_por_que() {
+    let numbers = |w: &mut World| {
+        w.on(Event::Measure {
+            id: "ana".into(),
+            measure: w.app.call.links["ana"].measure,
+            numbers: links::LinkNumbers::default(),
+        });
+        links::describe_numbers(&w.app.call.links["ana"].numbers)
+    };
+    let row = |what: &'static str, why: &str| (what, format!("não está indo: {why}"));
+    let mut w = World::new();
+    w.enter();
+    w.presence(vec![here("ana")]);
+    w.up(&["ana"]);
+    w.tells("ana", false, &[]);
+    w.act(Action::ToggleCam);
+    w.run(3000);
+    assert!(w.alerts().is_empty(), "ainda está começando");
+    assert!(numbers(&mut w).is_empty());
+    // Sem medida nenhuma, ninguém pode culpar a internet.
+    w.run(4000);
+    assert_eq!(w.alerts(), [ProblemId::VideoHeld]);
+    let held = "o app ainda não sabe se cabe sem atrasar a voz";
+    assert_eq!(numbers(&mut w), [row("Sua câmera", held)]);
+    w.internet("ana", 100.0, false);
+    w.run(10_000);
+    assert!(w.alerts().is_empty() && numbers(&mut w).is_empty());
+
+    // Aqui é a internet: as duas não cabem.
+    w.share();
+    w.internet("ana", 0.42, false);
+    let internet = row("Sua câmera", "internet no limite");
+    let (mut told, mut shown) = (false, false);
+    for _ in 0..60 {
+        w.run(1000);
+        assert!(!w.alerts().contains(&ProblemId::VideoHeld));
+        told |= w.alerts().contains(&ProblemId::VideoStopped);
+        shown |= numbers(&mut w).contains(&internet);
+    }
+    assert!(told && shown);
+    w.act(Action::ToggleCam);
+    assert!(!w.alerts().contains(&ProblemId::VideoStopped));
+}
+
+#[test]
 fn oito_pessoas_funcionam_com_qualidade_menor() {
     let mut w = sharing(7);
     for id in NAMES {

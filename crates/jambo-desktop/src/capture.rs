@@ -180,6 +180,9 @@ struct Inner {
     table: Mutex<Table>,
     cameras: Arc<Cameras>,
     live: Mutex<BTreeMap<Ticket, Arc<Live>>>,
+    /// Pedidos que ainda esperam na fila. Só muda com `live` na mão: um pedido está aqui ou lá,
+    /// ou a pessoa já desistiu dele.
+    waiting: Mutex<BTreeSet<Ticket>>,
     /// Qual captura alimenta a câmera e a tela: na troca, há duas abertas por um instante.
     feeds: [AtomicU64; 2],
     shown: AtomicBool,
@@ -231,10 +234,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Os pedidos das regras. Nenhum espera.
+/// Os pedidos das regras. Nenhum espera. Só abrir passa por uma fila, que o Windows pode prender
+/// por segundos: fechar vale na hora.
 pub struct Captures {
     inner: Arc<Inner>,
-    queue: Queue,
+    cameras: Option<Queue>,
+    screens: Option<Queue>,
 }
 
 pub struct Parts {
@@ -260,50 +265,69 @@ impl Captures {
             table: Mutex::default(),
             cameras: Arc::default(),
             live: Mutex::default(),
+            waiting: Mutex::default(),
             feeds: [AtomicU64::new(NOBODY), AtomicU64::new(NOBODY)],
             shown: AtomicBool::new(true),
         };
         Ok(Self {
             inner: Arc::new(inner),
-            queue: Queue::start("capturas")?,
+            cameras: Some(Queue::start("cameras")?),
+            screens: Some(Queue::start("telas")?),
         })
     }
 
-    fn run(&self, job: impl FnOnce(&Arc<Inner>) + Send + 'static) {
+    fn run(&self, queue: &Option<Queue>, job: impl FnOnce(&Arc<Inner>) + Send + 'static) {
         let inner = self.inner.clone();
-        self.queue.run(move || job(&inner));
+        if let Some(queue) = queue {
+            queue.run(move || job(&inner));
+        }
     }
 
     pub fn list(&self) {
-        self.run(|inner| inner.list());
+        self.run(&self.screens, |inner| inner.list());
     }
 
     pub fn open_camera(&self, ticket: Ticket, device: Option<String>, slot: VideoSlot) {
-        self.run(move |inner| inner.open_camera(ticket, device, slot));
+        self.inner.expect(ticket);
+        self.run(&self.cameras, move |inner| {
+            inner.open_camera(ticket, device, slot);
+        });
     }
 
     pub fn open_screen(&self, ticket: Ticket, source: u64, sound: bool, slot: VideoSlot) {
-        self.run(move |inner| inner.open_screen(ticket, source, sound, slot));
+        self.inner.expect(ticket);
+        self.run(&self.screens, move |inner| {
+            inner.open_screen(ticket, source, sound, slot);
+        });
     }
 
     pub fn close(&self, ticket: Ticket) {
-        self.run(move |inner| inner.close(ticket));
+        self.inner.close(ticket);
     }
 
+    /// As regras só mandam isto pra uma captura que já abriu.
     pub fn encode(&self, ticket: Ticket, good: Option<Encoding>, light: Option<Encoding>) {
-        self.run(move |inner| inner.encode(ticket, [good, light]));
+        self.inner.encode(ticket, [good, light]);
     }
 
     /// Com a janela escondida, ninguém se vê: não gasta com isso.
     pub fn set_shown(&self, shown: bool) {
-        self.run(move |inner| {
-            inner.shown.store(shown, Relaxed);
-            for live in lock(&inner.live).values() {
-                if let Some(broadcast) = &*lock(&live.broadcast) {
-                    broadcast.set_preview(shown.then_some(MINE));
-                }
+        self.inner.shown.store(shown, Relaxed);
+        for live in lock(&self.inner.live).values() {
+            if let Some(broadcast) = &*lock(&live.broadcast) {
+                broadcast.set_preview(shown.then_some(MINE));
             }
-        });
+        }
+    }
+
+    /// Desliga tudo, de qualquer thread: é pra quando o app está caindo.
+    pub fn stopper(&self) -> impl Fn() + Send + Sync + 'static {
+        let inner = Arc::downgrade(&self.inner);
+        move || {
+            if let Some(inner) = inner.upgrade() {
+                inner.close_all();
+            }
+        }
     }
 
     /// O som dessa tela parou: solta ele. A imagem continua.
@@ -323,10 +347,9 @@ impl Captures {
 
 impl Drop for Captures {
     fn drop(&mut self) {
-        self.run(|inner| {
-            let open: Vec<_> = lock(&inner.live).keys().copied().collect();
-            open.into_iter().for_each(|ticket| inner.close(ticket));
-        });
+        self.inner.close_all();
+        let queues = [self.cameras.take(), self.screens.take()];
+        queues.into_iter().flatten().for_each(Queue::leave);
     }
 }
 
@@ -385,7 +408,21 @@ impl Inner {
         lock(&self.live).get(&ticket).cloned()
     }
 
+    /// Vai abrir assim que a fila chegar nele.
+    fn expect(&self, ticket: Ticket) {
+        let _live = lock(&self.live);
+        lock(&self.waiting).insert(ticket);
+    }
+
+    fn is_waiting(&self, ticket: Ticket) -> bool {
+        lock(&self.waiting).contains(&ticket)
+    }
+
     fn failed(&self, ticket: Ticket, error: CaptureError) {
+        {
+            let _live = lock(&self.live);
+            lock(&self.waiting).remove(&ticket);
+        }
         self.mail.event(Event::CaptureFailed { ticket, error });
     }
 
@@ -426,6 +463,9 @@ impl Inner {
     }
 
     fn open_camera(self: &Arc<Self>, ticket: Ticket, device: Option<String>, slot: VideoSlot) {
+        if !self.is_waiting(ticket) {
+            return;
+        }
         // A padrão é a primeira da lista: precisa do nome dela pra saber se já está aberta.
         let id = match device {
             Some(id) => id,
@@ -448,6 +488,10 @@ impl Inner {
     /// Trocar pela mesma câmera não abre ela duas vezes: a captura só muda de número.
     fn adopt(&self, ticket: Ticket, id: &str) -> bool {
         let mut all = lock(&self.live);
+        // Desistiram da troca: a de antes continua com o número dela.
+        if !self.is_waiting(ticket) {
+            return false;
+        }
         let same = |live: &Live| live.camera.as_deref() == Some(id);
         let old = all.iter().find(|(_, l)| same(l)).map(|(old, _)| *old);
         let Some(live) = old.and_then(|old| all.remove(&old)) else {
@@ -461,6 +505,7 @@ impl Inner {
             self.mail.event(Event::CaptureOpened { ticket, silence });
         }
         drop(state);
+        lock(&self.waiting).remove(&ticket);
         all.insert(ticket, live);
         true
     }
@@ -553,7 +598,15 @@ impl Inner {
                 settled: false,
             }),
         });
-        lock(&self.live).insert(ticket, live.clone());
+        let mut all = lock(&self.live);
+        if !lock(&self.waiting).remove(&ticket) {
+            // Desistiram enquanto o Windows respondia.
+            return None;
+        }
+        // Daqui em diante dá pra fechar ela. Quem fechar já espera a transmissão estar no lugar.
+        let mut place = lock(&live.broadcast);
+        all.insert(ticket, live.clone());
+        drop(all);
         let lens = Lens {
             source,
             pass: None,
@@ -576,10 +629,12 @@ impl Inner {
         );
         match started {
             Ok(broadcast) => {
-                *lock(&live.broadcast) = Some(broadcast);
+                *place = Some(broadcast);
+                drop(place);
                 Some(live)
             }
             Err(err) => {
+                drop(place);
                 lock(&self.live).remove(&ticket);
                 self.failed(ticket, error(err));
                 None
@@ -611,11 +666,24 @@ impl Inner {
     }
 
     fn close(&self, ticket: Ticket) {
-        let live = lock(&self.live).remove(&ticket);
+        let live = {
+            let mut all = lock(&self.live);
+            lock(&self.waiting).remove(&ticket);
+            all.remove(&ticket)
+        };
         if let Some(live) = live {
             tracing::info!("{:?} fechando, pedido {ticket}", live.kind);
             self.release(&live);
         }
+    }
+
+    fn close_all(&self) {
+        let all = {
+            let mut all = lock(&self.live);
+            lock(&self.waiting).clear();
+            std::mem::take(&mut *all)
+        };
+        all.values().for_each(|live| self.release(live));
     }
 
     fn release(&self, live: &Live) {

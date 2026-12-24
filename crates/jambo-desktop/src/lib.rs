@@ -3,6 +3,7 @@
 //! Não decide nada: executa cada `Effect` e devolve o que aconteceu como `Event`.
 #![cfg(windows)]
 
+pub mod alone;
 pub mod capture;
 pub mod comeback;
 pub mod incoming;

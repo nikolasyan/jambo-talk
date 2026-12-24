@@ -3,6 +3,7 @@
 
 mod answers;
 mod call;
+mod order;
 
 use std::{
     f32::consts::TAU,
@@ -141,6 +142,11 @@ struct Sights {
     cameras: Arc<AtomicU32>,
     most: Arc<AtomicU32>,
     broken: Arc<AtomicBool>,
+    /// Quantas vezes uma câmera ou tela já abriu.
+    opened: Arc<AtomicU32>,
+    /// Quanto o Windows demora pra listar as câmeras, em ms, e quantas vezes já pediram.
+    slow: AtomicU64,
+    lists: AtomicU32,
 }
 
 struct Lens {
@@ -151,6 +157,7 @@ struct Lens {
     open: bool,
     most: Arc<AtomicU32>,
     broken: Arc<AtomicBool>,
+    opened: Arc<AtomicU32>,
 }
 
 fn picture(step: u32) -> Arc<Pixels> {
@@ -169,6 +176,7 @@ impl Source for Lens {
             self.most.fetch_max(open.fetch_add(1, SeqCst) + 1, SeqCst);
         }
         self.open = true;
+        self.opened.fetch_add(1, SeqCst);
         Ok(())
     }
 
@@ -211,12 +219,15 @@ impl Sights {
             camera: camera.then(|| self.cameras.clone()),
             most: self.most.clone(),
             broken: self.broken.clone(),
+            opened: self.opened.clone(),
         })
     }
 }
 
 impl Eyes for Sights {
     fn cameras(&self) -> Result<Vec<Device>, String> {
+        self.lists.fetch_add(1, SeqCst);
+        std::thread::sleep(Duration::from_millis(self.slow.load(SeqCst)));
         Ok(vec![Device {
             id: "cam".into(),
             name: "Câmera de mentira".into(),

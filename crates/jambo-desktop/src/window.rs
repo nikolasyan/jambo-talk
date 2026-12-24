@@ -11,6 +11,7 @@ use iced::{
     window, Element, Subscription, Task,
 };
 use jambo_app::Action;
+use jambo_pc::only_one::OnlyOne;
 use jambo_ui::{theme, Message as Screens};
 
 use crate::{
@@ -53,6 +54,8 @@ pub struct Settings {
     pub hidden: bool,
     /// Fora da vista e sem pegar o foco, pra testar.
     pub apart: bool,
+    /// Enquanto existir, abrir o app de novo só mostra esta janela.
+    pub door: Option<OnlyOne>,
 }
 
 struct Shell {
@@ -64,6 +67,7 @@ struct Shell {
     leaving: bool,
     /// Pediram pra mostrar antes de a janela existir.
     early: bool,
+    door: Option<OnlyOne>,
 }
 
 /// Abre a janela e fica nela até o app fechar.
@@ -74,6 +78,7 @@ pub fn run(program: Program, bell: Bell, settings: Settings) -> iced::Result {
         tray,
         hidden,
         apart,
+        door,
     } = settings;
     let icon = icon.and_then(|(rgba, side)| window::icon::from_rgba(rgba, side, side).ok());
     let position = match apart {
@@ -96,6 +101,7 @@ pub fn run(program: Program, bell: Bell, settings: Settings) -> iced::Result {
         window: None,
         leaving: false,
         early: false,
+        door,
     };
     // O iced pede uma função que se possa chamar de novo, mas só chama uma vez.
     let once = RefCell::new(Some((shell, bell)));
@@ -175,8 +181,15 @@ impl Shell {
     /// O que o programa quer da janela depois de cada mudança.
     fn follow(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
+        // Saindo, este app não responde mais por quem abrir outro.
+        let door = self.door.take_if(|_| self.program.is_closing());
+        let was_open = door.is_some();
+        drop(door);
         for order in std::mem::take(&mut self.program.orders) {
             match order {
+                // Abriram de novo no instante em que ele começou a sair, e o outro já foi embora
+                // achando que esta janela ia aparecer.
+                Order::Show if was_open => open_another(),
                 Order::Show if self.program.is_closing() => {}
                 Order::Show => {
                     self.program.set_shown(true);
@@ -197,5 +210,13 @@ impl Shell {
         }
         tasks.push(self.program.take_tasks().map(Message::Screens));
         Task::batch(tasks)
+    }
+}
+
+/// Abre outro no lugar deste, que espera ele sair.
+fn open_another() {
+    let opened = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+    if let Err(err) = opened {
+        tracing::error!("não consegui abrir o app de novo: {err}");
     }
 }

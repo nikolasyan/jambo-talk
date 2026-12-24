@@ -134,12 +134,25 @@ pub struct VideoNumbers {
     pub limited: Option<Limit>,
 }
 
+impl VideoNumbers {
+    /// Um vídeo seu que a pessoa quer e que não está indo: sem tamanho, só com o motivo.
+    pub(crate) fn stopped(screen: bool, why: Limit) -> Self {
+        Self {
+            screen,
+            limited: Some(why),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {
     Processor,
     Internet,
     /// A conversa passa pelo servidor do meio do caminho, que só leva a versão leve.
     Relay,
+    /// A internet não reclamou: é o próprio app que ainda não soltou, pra proteger a voz.
+    Held,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,10 +245,19 @@ pub fn describe_numbers(n: &LinkNumbers) -> Vec<(&'static str, String)> {
     for v in &n.outgoing {
         let name = if v.screen { "Sua tela" } else { "Sua câmera" };
         let mut parts = picture(v);
-        parts.push(v.limited.map(|limit| match limit {
-            Limit::Processor => "qualidade reduzida: processador no limite".into(),
-            Limit::Internet => "qualidade reduzida: internet no limite".into(),
-            Limit::Relay => "qualidade reduzida: a conversa passa pelo servidor de reserva".into(),
+        let state = if v.size.is_none() && v.kbps.is_none() {
+            "não está indo"
+        } else {
+            "qualidade reduzida"
+        };
+        parts.push(v.limited.map(|limit| {
+            let why = match limit {
+                Limit::Processor => "processador no limite",
+                Limit::Internet => "internet no limite",
+                Limit::Relay => "a conversa passa pelo servidor de reserva",
+                Limit::Held => "o app ainda não sabe se cabe sem atrasar a voz",
+            };
+            format!("{state}: {why}")
         }));
         rows.push((name, join(parts)));
     }
@@ -450,5 +472,13 @@ mod tests {
             numbers.outgoing[0].limited = Some(limit);
             assert!(row(numbers, "Sua câmera").contains(says));
         }
+        let numbers = LinkNumbers {
+            outgoing: vec![VideoNumbers::stopped(false, Limit::Internet)],
+            ..LinkNumbers::default()
+        };
+        assert_eq!(
+            row(numbers, "Sua câmera"),
+            "não está indo: internet no limite"
+        );
     }
 }

@@ -31,6 +31,12 @@ impl Queue {
             let _ = jobs.send(Box::new(job));
         }
     }
+
+    /// Fecha sem esperar: o trabalho de agora pode estar preso no Windows. Os que faltam ainda
+    /// rodam, se o app durar até lá.
+    pub fn leave(mut self) {
+        self.thread.take();
+    }
 }
 
 impl Drop for Queue {

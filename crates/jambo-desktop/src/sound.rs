@@ -164,6 +164,18 @@ impl Audio {
         self.sound.set_output(Some(choice(device)), ask);
     }
 
+    /// Solta microfone e saída, os da chamada e os de fora dela: o app está caindo, e não pode
+    /// ficar ouvindo ninguém atrás de uma caixa de aviso.
+    pub fn shut(&self) {
+        // Ninguém mais espera a resposta: o número não importa.
+        self.close_mic(0);
+        *lock(&self.test) = None;
+        self.close_speaker(0);
+        // Fora da lista antes de soltar: o fim de cada som também mexe nela.
+        let playing = std::mem::take(&mut *lock(&self.desk.playing));
+        drop(playing);
+    }
+
     pub fn close_speaker(&self, ask: u32) {
         self.asked[1].store(false, Ordering::Relaxed);
         lock(&self.desk.speaker).open = None;

@@ -382,6 +382,7 @@ Novos, que a 0.1.3 não tinha:
 | Sua tela está indo sem som (este Windows não separa) | `tela_sem_som_diz_o_motivo_ate_fechar_ou_parar` |
 | Vídeo com menos qualidade pra alguém, pela internet | `internet_fraca_de_um_so_liga_a_leve_so_pra_ele_e_avisa_se_durar` |
 | Câmera ou tela parou de ir pra alguém | `video_parado_e_o_pior_aviso` |
+| Câmera ou tela segurada pelo próprio app, sem culpar a internet | `camera_parada_pra_alguem_avisa_em_5_segundos_e_ver_numeros_diz_por_que` |
 | Só a versão leve, por estar no intermediário | `pelo_intermediario_vai_a_leve_com_o_motivo_e_o_aviso_some_quando_melhora` |
 | Desliguei a conexão com alguém que mandava dado estragado | `dado_estragado_avisa_uma_vez` |
 | Sua tela está indo sem som (o som dela não abriu neste PC) | `tela_sem_som_diz_o_motivo_ate_fechar_ou_parar` |

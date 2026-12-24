@@ -324,8 +324,15 @@ impl Incoming {
     pub fn sending(&self, who: &str, sending: Sending) {
         let videos = [(Video::Cam, sending.cam), (Video::Screen, sending.screen)];
         let mut films = lock(&self.films);
-        for (kind, _) in videos.into_iter().filter(|(_, on)| !on) {
-            if let Some(film) = films.get_mut(&(who.into(), kind)) {
+        for (kind, on) in videos {
+            let Some(film) = films.get_mut(&(who.into(), kind)) else {
+                continue;
+            };
+            if on {
+                // O "desliguei" pode chegar depois do primeiro quadro da vez seguinte, e acabar
+                // com ela. Este "liguei", que vem logo atrás, abre de novo.
+                film.ended = None;
+            } else {
                 film.end();
             }
         }

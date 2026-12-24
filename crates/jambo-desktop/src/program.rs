@@ -48,6 +48,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// Plugar um aparelho gera vários avisos, e ele demora um pouco pra aparecer na lista.
 const SETTLE: Duration = Duration::from_millis(500);
 
+/// Com avisos sem parar, não espera mais que isto.
+const SETTLE_MOST: Duration = Duration::from_secs(2);
+
 /// O que cada parte do fechamento pode levar, e o total.
 const LEAVE: Duration = Duration::from_secs(3);
 const GOODBYE: Duration = Duration::from_secs(5);
@@ -122,6 +125,7 @@ struct Hands {
     looking: Option<tokio::task::JoinHandle<()>>,
     /// A última lista mandada: sem ninguém pedir, só vai se mudou.
     listed: Arc<Mutex<Listed>>,
+    look: Arc<Mutex<Look>>,
     // A ordem de soltar: as filas primeiro, com o que falta delas, e a rede por último.
     captures: Captures,
     keys: Queue,
@@ -132,6 +136,19 @@ struct Hands {
     audio: Arc<Audio>,
     net: Net,
     runtime: tokio::runtime::Runtime,
+}
+
+/// A próxima olhada nos aparelhos. Os pedidos que chegam antes dela viram um só: um cabo com mau
+/// contato gera dezenas.
+#[derive(Default)]
+struct Look {
+    /// Já está na fila.
+    queued: bool,
+    /// Alguém espera a resposta, mesmo igual à de antes.
+    asked: bool,
+    cams: bool,
+    /// Plugaram algo: antes disto ele pode não aparecer na lista.
+    settled: Option<Instant>,
 }
 
 /// Quem recebe o que a rede traz.
@@ -242,6 +259,7 @@ impl Program {
         let history = setup.back.as_ref().map(|back| back.history.clone());
         let rescue = {
             let (store, net) = (store.clone(), net.clone());
+            let (voice, stop) = (Arc::downgrade(&audio), captures.stopper());
             Arc::new(Rescue::new(
                 history.unwrap_or_default(),
                 move |saved| {
@@ -250,6 +268,12 @@ impl Program {
                     }
                 },
                 move || net.close(Duration::from_millis(1_500)),
+                move || {
+                    if let Some(audio) = voice.upgrade() {
+                        audio.shut();
+                    }
+                    stop();
+                },
             ))
         };
 
@@ -270,6 +294,7 @@ impl Program {
             usage: None,
             looking: None,
             listed: Arc::default(),
+            look: Arc::default(),
             captures,
             keys: Queue::start("teclas")?,
             lists: Queue::start("aparelhos")?,
@@ -336,6 +361,16 @@ impl Program {
     #[cfg(test)]
     pub(crate) fn inbox(&self) -> &Inbox {
         &self.inbox
+    }
+
+    #[cfg(test)]
+    pub(crate) fn incoming(&self) -> Option<Arc<Incoming>> {
+        self.hands.as_ref().map(|hands| hands.incoming.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> Option<Arc<Mutex<Store>>> {
+        self.hands.as_ref().map(|hands| hands.store.clone())
     }
 
     #[cfg(test)]
@@ -429,9 +464,6 @@ impl Program {
 
     /// De volta ao canal, como a pessoa estava. Cala antes de entrar.
     fn come_back(&mut self, place: Place) {
-        let Some(channel) = place.channel else {
-            return;
-        };
         // O mudo antes: ensurdecido, o mesmo botão faria voltar a ouvir.
         if place.muted != self.app.call.mic.muted() {
             self.act(Action::ToggleMute);
@@ -439,7 +471,10 @@ impl Program {
         if place.deafened != self.app.call.deafened {
             self.act(Action::ToggleDeafen);
         }
-        self.act(Action::Join(channel));
+        // Fora do canal, o mudo vale pra quando a pessoa entrar.
+        if let Some(channel) = place.channel {
+            self.act(Action::Join(channel));
+        }
     }
 
     fn apply(&mut self, output: Output) {
@@ -477,12 +512,21 @@ impl Program {
         if let Some(hands) = &mut self.hands {
             hands.keep_looking(&self.mail, self.app.panel.open);
         }
-        let place = Place {
-            channel: self.app.call.channel.clone(),
-            // O seu mudo, e não o de quem ensurdeceu: voltar a ouvir não pode abrir a voz.
-            muted: self.app.call.mic.muted(),
-            deafened: self.app.call.deafened,
-            hidden: !self.shown,
+        let call = &self.app.call;
+        let hidden = !self.shown;
+        let place = match &self.back {
+            // A rede ainda não ligou, e ninguém voltou pro lugar: caindo de novo, é o mesmo.
+            Some(back) => Place {
+                hidden,
+                ..back.clone()
+            },
+            None => Place {
+                channel: call.channel.as_ref().or(call.joining.as_ref()).cloned(),
+                // O seu mudo, e não o de quem ensurdeceu: voltar a ouvir não pode abrir a voz.
+                muted: call.mic.muted(),
+                deafened: call.deafened,
+                hidden,
+            },
         };
         let unsaved = (*self.app.saved() != self.on_disk).then(|| self.app.saved().clone());
         self.rescue
@@ -773,15 +817,35 @@ impl Hands {
 
     /// `unasked` é uma olhada sem ninguém pedir, com ou sem as câmeras.
     fn list_devices(&self, mail: &Mail, unasked: Option<bool>) {
+        let mut next = lock(&self.look);
+        next.asked |= unasked.is_none();
+        next.cams |= unasked != Some(false);
+        if unasked == Some(true) {
+            next.settled = Some(Instant::now() + SETTLE);
+        }
+        if std::mem::replace(&mut next.queued, true) {
+            return;
+        }
+        drop(next);
         let (kit, eyes, mail) = (self.kit.clone(), self.eyes.clone(), mail.clone());
-        let last = self.listed.clone();
+        let (last, look) = (self.listed.clone(), self.look.clone());
         self.lists.run(move || {
-            if unasked == Some(true) {
-                std::thread::sleep(SETTLE);
-            }
-            let cams = match unasked {
-                Some(false) => lock(&last).cams.clone(),
-                Some(true) | None => eyes
+            let most = Instant::now() + SETTLE_MOST;
+            // O que chegar depois daqui já é outra olhada.
+            let wanted = loop {
+                let mut next = lock(&look);
+                let now = Instant::now();
+                match next.settled.map(|at| at.min(most)) {
+                    Some(at) if at > now => {
+                        drop(next);
+                        std::thread::sleep(at - now);
+                    }
+                    _ => break std::mem::take(&mut *next),
+                }
+            };
+            let cams = match wanted.cams {
+                false => lock(&last).cams.clone(),
+                true => eyes
                     .cameras()
                     .map_err(|err| tracing::warn!("não consegui listar as câmeras: {err}"))
                     .ok(),
@@ -792,7 +856,7 @@ impl Hands {
                 speakers: sound::list(&*kit.devices, Direction::Output),
             };
             let before = std::mem::replace(&mut *lock(&last), now.clone());
-            if unasked.is_none() || before != now {
+            if wanted.asked || before != now {
                 mail.event(Event::Devices(now));
             }
         });
@@ -881,10 +945,18 @@ impl Hands {
         if let Some(looking) = self.looking.take() {
             looking.abort();
         }
-        // Soltar uma fila espera o que falta nela: os ajustes já pedidos vão pro disco.
-        drop(self.disk);
+        // Soltar uma fila espera o que falta nela: os ajustes já pedidos vão pro disco. Em outra
+        // thread, porque um disco preso não pode impedir o grupo de saber.
+        let (disk, (saving, saved)) = (self.disk, std::sync::mpsc::channel::<()>());
+        let _ = aside("gravar-e-sair", move || {
+            drop(disk);
+            drop(saving);
+        });
         self.net.close(LEAVE);
-        drop((self.captures, self.keys, self.board, self.lists));
+        let _ = saved.recv();
+        // Listar os aparelhos não muda mais nada, e o Windows pode prender.
+        self.lists.leave();
+        drop((self.captures, self.keys, self.board));
         drop((self.incoming, self.audio));
         self.runtime.shutdown_background();
     }

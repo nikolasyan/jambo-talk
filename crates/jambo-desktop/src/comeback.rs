@@ -1,5 +1,5 @@
-//! A volta sozinho: a placa de vídeo se perdeu, ou um erro vai derrubar o app. Ele grava o que
-//! falta, avisa o grupo, abre outro no lugar e fecha. O novo entra no mesmo canal.
+//! A volta sozinho: a placa de vídeo se perdeu, ou um erro vai derrubar o app. Ele solta os
+//! aparelhos, grava o que falta, avisa o grupo, abre outro no lugar e fecha. O novo entra no mesmo canal.
 //!
 //! São duas voltas ao canal em 5 minutos. A terceira abre fora do canal, e caindo de novo logo
 //! em seguida não abre mais: uma placa morta não pode reabrir o app pra sempre.
@@ -11,11 +11,13 @@ use std::{
         mpsc::channel,
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use jambo_app::{problems::ProblemId, settings::Saved};
 use serde_json::{json, Value};
+
+use crate::jobs::aside;
 
 /// O argumento que diz que este app abriu no lugar de outro.
 const FLAG: &str = "--volta";
@@ -23,7 +25,7 @@ const FLAG: &str = "--volta";
 const WINDOW_SECS: u64 = 5 * 60;
 const MOST: usize = 2;
 
-/// Quanto gravar e sair do grupo podem demorar: ninguém fica esperando com a tela parada.
+/// Quanto soltar, gravar e sair do grupo podem demorar, tudo junto: ninguém fica esperando com a tela parada.
 const PATIENCE: Duration = Duration::from_secs(3);
 
 /// Como a pessoa estava.
@@ -136,6 +138,8 @@ pub struct Rescue {
     pub save: Box<dyn Fn(&Saved) + Send + Sync>,
     /// Sai do grupo.
     pub leave: Box<dyn Fn() + Send + Sync>,
+    /// Desliga microfone, câmera e tela.
+    pub shut: Box<dyn Fn() + Send + Sync>,
     now: Mutex<Now>,
     /// Pra tirar do diagnóstico.
     code: Mutex<Option<String>>,
@@ -153,11 +157,13 @@ impl Rescue {
         history: History,
         save: impl Fn(&Saved) + Send + Sync + 'static,
         leave: impl Fn() + Send + Sync + 'static,
+        shut: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         Self {
             history,
             save: Box::new(save),
             leave: Box::new(leave),
+            shut: Box::new(shut),
             now: Mutex::default(),
             code: Mutex::default(),
             done: AtomicBool::new(false),
@@ -191,27 +197,41 @@ impl Rescue {
         self.done.store(true, Ordering::SeqCst);
     }
 
-    /// Grava, sai do grupo e diz como voltar. Uma vez só: `None` se outro já cuida disto.
+    /// Solta os aparelhos, grava, sai do grupo e diz como voltar. Uma vez só: `None` se outro já
+    /// cuida disto.
     pub fn prepare(self: &Arc<Self>, card: bool, now: u64) -> Option<Option<Back>> {
         if self.done.swap(true, Ordering::SeqCst) {
             return None;
         }
-        // Noutra thread e com prazo: a que caiu pode estar segurando algo daqui.
-        let (say, wait) = channel();
-        let rescue = self.clone();
-        let _ = std::thread::Builder::new()
-            .name("resgate".into())
-            .spawn(move || {
+        // Cada parte na sua thread e todas com o mesmo prazo: a que caiu pode estar segurando
+        // algo daqui, e um disco preso não pode impedir o microfone de fechar.
+        let until = Instant::now() + PATIENCE;
+        let (say, place) = channel();
+        // Ninguém manda nada por aqui: fecha quando as três acabam.
+        let (busy, done) = channel::<()>();
+        let part = |name: &str, job: Box<dyn FnOnce(&Self) + Send>| {
+            let (rescue, busy) = (self.clone(), busy.clone());
+            let _ = aside(name, move || {
+                job(&rescue);
+                drop(busy);
+            });
+        };
+        part("resgate-soltar", Box::new(|rescue| (rescue.shut)()));
+        part("resgate-sair", Box::new(|rescue| (rescue.leave)()));
+        part(
+            "resgate-gravar",
+            Box::new(move |rescue| {
                 let state = std::mem::take(&mut *rescue.lock());
                 let _ = say.send(state.place);
                 if let Some(saved) = &state.unsaved {
                     (rescue.save)(saved);
                 }
-                (rescue.leave)();
-                let _ = say.send(Place::default());
-            });
-        let place = wait.recv_timeout(PATIENCE).unwrap_or_default();
-        let _ = wait.recv_timeout(PATIENCE);
+            }),
+        );
+        drop(busy);
+        let left = || until.saturating_duration_since(Instant::now());
+        let place = place.recv_timeout(left()).unwrap_or_default();
+        let _ = done.recv_timeout(left());
         Some(plan(place, &self.history, card, now))
     }
 }
@@ -351,35 +371,48 @@ mod tests {
     #[test]
     fn o_resgate_grava_sai_do_grupo_e_so_acontece_uma_vez() {
         let (say, heard) = channel();
-        let say_too = say.clone();
+        let (say_too, say_last) = (say.clone(), say.clone());
         let rescue = Arc::new(Rescue::new(
             History::default(),
             move |_| say.send("gravou").unwrap(),
             move || say_too.send("saiu").unwrap(),
+            move || say_last.send("soltou").unwrap(),
         ));
         rescue.note(there(), Some(Saved::default()), None);
         let back = rescue.prepare(true, 5).unwrap().unwrap();
         assert_eq!(back.place, there());
         assert!(back.card);
-        assert_eq!(heard.try_iter().collect::<Vec<_>>(), ["gravou", "saiu"]);
+        let mut all: Vec<_> = heard.try_iter().collect();
+        all.sort_unstable();
+        assert_eq!(all, ["gravou", "saiu", "soltou"]);
         assert!(rescue.prepare(false, 6).is_none());
     }
 
     #[test]
     fn fechando_direito_nao_volta() {
-        let rescue = Arc::new(Rescue::new(History::default(), |_| {}, || {}));
+        let rescue = Arc::new(Rescue::new(History::default(), |_| {}, || {}, || {}));
         rescue.stand_down();
         assert!(rescue.prepare(true, 5).is_none());
     }
 
     #[test]
     fn quem_trava_no_resgate_nao_prende_a_volta() {
-        let stuck = || std::thread::sleep(Duration::from_secs(60));
-        let rescue = Arc::new(Rescue::new(History::default(), |_| {}, stuck));
-        rescue.note(there(), None, None);
-        let started = std::time::Instant::now();
+        // O disco preso não segura o resto: sai do grupo e solta os aparelhos igual.
+        let (say, heard) = channel();
+        let say_too = say.clone();
+        let rescue = Arc::new(Rescue::new(
+            History::default(),
+            |_| std::thread::sleep(Duration::from_secs(60)),
+            move || say.send("saiu").unwrap(),
+            move || say_too.send("soltou").unwrap(),
+        ));
+        rescue.note(there(), Some(Saved::default()), None);
+        let started = Instant::now();
         let back = rescue.prepare(true, 5).unwrap().unwrap();
         assert_eq!(back.place, there());
-        assert!(started.elapsed() < PATIENCE * 2);
+        assert!(started.elapsed() < PATIENCE + Duration::from_secs(1));
+        let mut all: Vec<_> = heard.try_iter().collect();
+        all.sort_unstable();
+        assert_eq!(all, ["saiu", "soltou"]);
     }
 }

@@ -287,7 +287,10 @@ fn internet_fraca_nao_segura_a_voz() {
         assert!(any, "alguma imagem cabe em {mbps} Mbps");
         assert!(sim.slow.1 <= 500, "{mbps} Mbps: {:?}", sim.slow);
         assert!(sim.slow.0 <= 6000, "{mbps} Mbps: {:?}", sim.slow);
-        assert!(sim.changes <= 130, "{} trocas em meia hora", sim.changes);
+        // Com câmera e tela na leve, as duas mudam juntas.
+        let videos = u32::from(ask.cam.is_some()) + u32::from(ask.screen.is_some());
+        let each = sim.changes / videos;
+        assert!(each <= 95, "{each} trocas de cada imagem em meia hora");
     };
     for paced in [true, false] {
         for ask in [cam(Quality::Alta), screen(Quality::Media), both()] {
@@ -351,7 +354,7 @@ fn sem_medida_nada_de_imagem() {
         let at = Duration::from_secs(sec);
         let m = Measure::default();
         let asks = Asks::from([("ana".into(), (both(), m, Some(at)))]);
-        assert_eq!(budget.plan(&asks, at)["ana"], Plan::default());
+        assert_eq!(budget.plan(&asks, at)["ana"].sends, Sends::default());
     }
 }
 
@@ -403,6 +406,7 @@ fn pelo_intermediario_so_a_leve_e_com_o_motivo() {
     let expected = Plan {
         sends: light,
         cut: Some(CutReason::Relay),
+        ..Plan::default()
     };
     assert_eq!(sim.plans["p0"], expected);
     assert!(sim.is_full(1));
@@ -434,6 +438,7 @@ fn perda_corta_mesmo_sem_fila() {
     }
     let expected = Plan {
         cut: Some(CutReason::Internet),
+        stopped: true,
         ..Plan::default()
     };
     assert_eq!(last, expected);
@@ -484,4 +489,137 @@ fn escolha_que_ja_e_leve_usa_uma_compressao_so() {
     assert!(sim.until_full(30).is_some());
     let good = sim.paths[0].ask.cam.unwrap();
     assert_eq!(sim.budget.encodings(Video::Cam, good), (Some(good), None));
+}
+
+/// Uma internet que leva isto folgado, sem fila nem perda, por 10 minutos.
+#[test]
+fn a_camera_chega_com_a_tela_ligada_e_internet_curta() {
+    for (sound, up) in [
+        (false, 600_000),
+        (false, 700_000),
+        (true, 700_000),
+        (true, 780_000),
+        (true, 900_000),
+    ] {
+        let ask = Ask {
+            screen_sound: sound,
+            ..both()
+        };
+        let mut budget = Budget::default();
+        let mut without = 0;
+        for sec in 1..600 {
+            let at = Duration::from_secs(sec);
+            let m = Measure {
+                queue_ms: Some(5.0),
+                up_bps: Some(up),
+                loss: Some(0.0),
+                ..Measure::default()
+            };
+            let asks = Asks::from([("ana".into(), (ask, m, Some(at)))]);
+            let sends = budget.plan(&asks, at)["ana"].sends;
+            without += u32::from(sends.cam == Level::Off || sends.screen == Level::Off);
+        }
+        assert!(without <= 5, "{sound} {up}: {without} s sem as duas");
+    }
+}
+
+/// Liga a segunda imagem em vários momentos da subida da primeira. Devolve o pior tempo até a
+/// segunda aparecer, e por quantos segundos a primeira sumiu. Se a internet acabou de engasgar,
+/// a voz tem que voltar ao normal antes: 1 s a mais.
+fn second_image(first: Ask, mbps: f64) -> (u32, u32) {
+    let is_on = |ask: Ask, sends: Sends| {
+        (ask.cam.is_none() || sends.cam != Level::Off)
+            && (ask.screen.is_none() || sends.screen != Level::Off)
+    };
+    let (mut wait, mut lost) = (0, 0);
+    for before in 4..90 {
+        let mut sim = Sim::new(1, first, mbps * MBPS, true);
+        sim.run(before - 2);
+        sim.worst = 0.0;
+        sim.run(2);
+        let choked = u32::from(sim.worst > 0.04);
+        sim.paths[0].ask = both();
+        let mut came = None;
+        for sec in 1..=60 {
+            sim.second();
+            let sends = sim.plans["p0"].sends;
+            if is_on(both(), sends) {
+                came.get_or_insert(sec);
+            }
+            lost += u32::from(!is_on(first, sends));
+        }
+        wait = wait.max(came.unwrap_or(999) - choked);
+    }
+    (wait, lost)
+}
+
+#[test]
+fn ligar_a_camera_com_a_tela_no_ar_leva_ate_2_segundos() {
+    for mbps in [0.6, 0.7, 0.78, 0.9, 1.3, 3.0, 20.0] {
+        let (wait, lost) = second_image(screen(Quality::Media), mbps);
+        assert!(wait <= 2 && lost == 0, "{mbps} Mbps: {wait} s, {lost} s");
+    }
+}
+
+#[test]
+fn abrir_a_tela_nao_derruba_a_camera() {
+    for mbps in [0.6, 0.7, 0.78, 0.9, 1.3, 3.0, 20.0] {
+        let (wait, lost) = second_image(cam(Quality::Alta), mbps);
+        assert!(wait <= 3 && lost == 0, "{mbps} Mbps: {wait} s, {lost} s");
+    }
+}
+
+#[test]
+fn imagem_parada_ha_5_segundos_tem_motivo_e_so_culpa_a_internet_se_for_ela() {
+    let why = |m: Measure| {
+        let mut budget = Budget::default();
+        let mut last = Plan::default();
+        for sec in 0..20 {
+            let at = Duration::from_secs(sec);
+            let asks = Asks::from([("ana".into(), (both(), m, Some(at)))]);
+            last = budget.plan(&asks, at)["ana"];
+            assert!(sec >= 5 || !last.stopped, "ainda está começando");
+        }
+        assert!(last.stopped);
+        last.cut
+    };
+    let measure = |queue_ms, up_bps| Measure {
+        queue_ms,
+        up_bps,
+        ..Measure::default()
+    };
+    // Sem medida, ou com a banda ainda desconhecida, a internet não tem culpa provada.
+    assert_eq!(why(measure(None, None)), Some(CutReason::Held));
+    assert_eq!(why(measure(Some(3.0), None)), Some(CutReason::Held));
+    let slow = measure(Some(3.0), Some(300_000));
+    assert_eq!(why(slow), Some(CutReason::Internet));
+    let queued = measure(Some(25.0), None);
+    assert_eq!(why(queued), Some(CutReason::Internet));
+}
+
+/// Começando com internet boa, ninguém chega a ser dado como parado, nem com oito.
+#[test]
+fn comecar_nao_e_estar_parado() {
+    for people in 1..=8 {
+        let mut sim = Sim::new(people, both(), 50.0 * MBPS, true);
+        for sec in 0..60 {
+            sim.second();
+            let stopped = sim.plans.values().any(|p| p.stopped);
+            assert!(!stopped, "{people} pessoas, {sec} s");
+        }
+    }
+}
+
+#[test]
+fn com_duas_pessoas_a_camera_tambem_chega_logo() {
+    for mbps in [1.3, 2.0, 3.0, 20.0] {
+        let mut sim = Sim::new(2, screen(Quality::Media), mbps * MBPS, true);
+        sim.run(60);
+        for path in &mut sim.paths {
+            path.ask = both();
+        }
+        sim.run(2);
+        let all = sim.plans.values().all(|p| p.sends.cam != Level::Off);
+        assert!(all, "{mbps} Mbps");
+    }
 }

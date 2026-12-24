@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use jambo_app::{problems::ProblemId, storage::Store};
 use jambo_desktop::{
+    alone::{self, Entry},
     capture::WindowsEyes,
     comeback::{self, Back, Held, Rescue},
     mail::{Mail, Note},
@@ -16,7 +17,6 @@ use jambo_desktop::{
 use jambo_pc::{
     crash,
     logs::{self, LogGuard},
-    only_one::{self, Claim},
     photo,
     tray::{Tray, TrayEvent},
     update::Updater,
@@ -54,14 +54,14 @@ fn main() {
     // Com `JAMBO_DATA_DIR`, nos testes com dois apps no mesmo PC, a trava fica desligada.
     let alone = std::env::var_os("JAMBO_DATA_DIR").is_none();
     let again = mail.clone();
-    let claim = alone.then(|| only_one::claim(ID, move || again.send(Note::Show)));
-    let (_only_one, unlocked) = match claim {
-        None => (None, None),
-        Some(Ok(Claim::Mine(mine))) => (Some(mine), None),
+    let entry = alone.then(|| alone::enter(ID, move || again.send(Note::Show), alone::PATIENCE));
+    let (door, _here, unlocked) = match entry {
+        None => (None, None, None),
+        Some(Ok(Entry::Mine(door, here))) => (Some(door), here, None),
         // O que já estava aberto mostra a janela dele.
-        Some(Ok(Claim::Taken { told: true })) => return,
-        Some(Ok(Claim::Taken { told: false })) => return session::message_box(STUCK),
-        Some(Err(err)) => (None, Some(err)),
+        Some(Ok(Entry::Shown)) => return,
+        Some(Ok(Entry::Stuck)) => return session::message_box(STUCK),
+        Some(Err(err)) => (None, None, Some(err)),
     };
 
     let mut problems = Vec::new();
@@ -135,9 +135,12 @@ fn main() {
         tray: tray.is_some(),
         hidden,
         apart,
+        door,
     };
     if let Err(err) = window::run(program, bell, settings) {
         tracing::error!("a janela não abriu: {err}");
+        // A caixa pode ficar aberta por horas: nada de microfone atrás dela.
+        (rescue.shut)();
         offer(
             &rescue,
             &format!("O Jambo Talk não conseguiu abrir a janela.\n\nA placa de vídeo não respondeu: {err}.\n\nAtualize o driver da placa de vídeo, reinicie o PC e tente de novo."),

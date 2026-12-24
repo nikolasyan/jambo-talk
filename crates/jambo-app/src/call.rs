@@ -22,7 +22,7 @@ use crate::{
         LinkFailure, LinkState, LogMoment, Measure, MicTune, NodeCmd, OpenedBy, Pause, PeerId,
         PeerState, Sending, Sends, Silence, Sound, SoundOf, Source, Ticket, Video,
     },
-    links::{Limit, LinkNumbers, LinkSample},
+    links::{Limit, LinkNumbers, LinkSample, VideoNumbers},
     mic::{Mic, DEVICE_WAIT},
     problems::ProblemId,
     settings::{Quality, VideoPreset, VoiceMode},
@@ -1030,8 +1030,8 @@ impl App {
         self.call.forget(id);
     }
 
-    /// O que segura a qualidade da sua câmera ou tela pra essa pessoa. `None`: nada, ou ela
-    /// não recebe.
+    /// O que segura a sua câmera ou tela pra essa pessoa, com menos qualidade ou parada há uns
+    /// segundos. `None`: nada, ou ela não quer ver.
     pub fn limited(&self, id: &str, kind: Video) -> Option<Limit> {
         let capture = match kind {
             Video::Cam => &self.call.cam,
@@ -1043,21 +1043,31 @@ impl App {
             Video::Cam => plan.sends.cam,
             Video::Screen => plan.sends.screen,
         };
+        let network = plan.cut.map(|cut| match cut {
+            CutReason::Internet => Limit::Internet,
+            CutReason::Relay => Limit::Relay,
+            CutReason::Held => Limit::Held,
+        });
         let chosen = self.chosen(kind);
         let good = capture.health.limit(kind, chosen);
         let less = match level {
-            Level::Off => return None,
+            Level::Off => {
+                let peer = self.call.peers.get(id)?;
+                let wants = match kind {
+                    Video::Cam => peer.wants_cam,
+                    Video::Screen => peer.wants_screen,
+                };
+                return network.filter(|_| wants && plan.stopped);
+            }
             Level::Light => true,
             Level::Good => {
                 let now = self.call.sent.encode.get(&kind).and_then(|e| e.1);
                 now.is_some_and(|now| now.bitrate < good.bitrate)
             }
         };
-        let network = plan.cut.filter(|_| less).map(|cut| match cut {
-            CutReason::Internet => Limit::Internet,
-            CutReason::Relay => Limit::Relay,
-        });
-        network.or((good != Encoding::from(chosen)).then_some(Limit::Processor))
+        network
+            .filter(|_| less)
+            .or((good != Encoding::from(chosen)).then_some(Limit::Processor))
     }
 
     pub(crate) fn measured(&mut self, id: &str, measure: Measure, mut numbers: LinkNumbers) {
@@ -1068,6 +1078,13 @@ impl App {
                 Video::Cam
             };
             video.limited = self.limited(id, kind);
+        }
+        // O que não está indo não tem medida: aqui vai só o motivo.
+        for (kind, screen) in [(Video::Cam, false), (Video::Screen, true)] {
+            let why = self.limited(id, kind);
+            if let Some(why) = why.filter(|_| numbers.outgoing.iter().all(|v| v.screen != screen)) {
+                numbers.outgoing.push(VideoNumbers::stopped(screen, why));
+            }
         }
         if let Some(link) = self.call.links.get_mut(id).filter(|l| l.is_up()) {
             (link.measure, link.numbers) = (measure, numbers);
@@ -1600,21 +1617,16 @@ impl App {
                 self.cx.send(Effect::Send { to, sends });
             }
         }
-        self.tell_cuts(&asks, &plans);
+        self.tell_cuts(&plans);
         self.call.plans = plans;
     }
 
     /// Avisa que alguém recebe menos vídeo, se isso durar. Um aviso só: o pior.
-    fn tell_cuts(&mut self, asks: &Asks, plans: &BTreeMap<PeerId, Plan>) {
-        let stopped = |id: &PeerId, plan: &Plan| {
-            asks.get(id).is_some_and(|(ask, ..)| {
-                ask.cam.is_some() && plan.sends.cam == Level::Off
-                    || ask.screen.is_some() && plan.sends.screen == Level::Off
-            })
-        };
-        let cuts = plans.iter().filter_map(|(id, plan)| {
+    fn tell_cuts(&mut self, plans: &BTreeMap<PeerId, Plan>) {
+        let cuts = plans.values().filter_map(|plan| {
             Some(match plan.cut? {
-                _ if stopped(id, plan) => ProblemId::VideoStopped,
+                CutReason::Held => ProblemId::VideoHeld,
+                _ if plan.stopped => ProblemId::VideoStopped,
                 CutReason::Internet => ProblemId::VideoReduced,
                 CutReason::Relay => ProblemId::VideoRelay,
             })
@@ -1622,6 +1634,7 @@ impl App {
         let order = [
             ProblemId::VideoRelay,
             ProblemId::VideoReduced,
+            ProblemId::VideoHeld,
             ProblemId::VideoStopped,
         ];
         let worst = cuts.max_by_key(|id| order.iter().position(|o| o == id));
@@ -1634,7 +1647,9 @@ impl App {
             _ => (id, now),
         });
         if let Some((id, since)) = self.call.cut_since {
-            if now >= since + CUT_NOTICE {
+            // O que parou já esperou o tempo dele.
+            let stopped = matches!(id, ProblemId::VideoStopped | ProblemId::VideoHeld);
+            if stopped || now >= since + CUT_NOTICE {
                 self.cx.tell(id, true);
             }
         }

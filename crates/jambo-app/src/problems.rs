@@ -317,8 +317,13 @@ problems! {
     }
     VideoStopped + repeats {
         "Sua câmera ou tela parou de ir pra alguém",
-        "A internet entre vocês só está dando conta da voz.",
+        "A internet entre vocês não está dando conta de tudo, e a voz vem primeiro.",
         "O vídeo volta sozinho quando a internet melhorar. Pra ajudar, feche downloads ou desligue a câmera ou a tela."
+    }
+    VideoHeld + report + repeats {
+        "Sua câmera ou tela não está chegando em alguém",
+        "O app só manda um vídeo quando sabe que ele cabe sem atrasar a voz, e agora não tem essa certeza.",
+        export!("Espere um pouco: ele tenta de novo sozinho. Se não chegar, desligue e ligue a câmera ou a tela. Se continuar, ")
     }
     VideoRelay + repeats {
         "Pra alguém, seu vídeo vai só na versão leve",

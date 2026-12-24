@@ -140,6 +140,7 @@ fn video(v: &VideoNumbers) -> Value {
             Limit::Processor => "cpu",
             Limit::Internet => "bandwidth",
             Limit::Relay => "relay",
+            Limit::Held => "held",
         }),
     })
 }
