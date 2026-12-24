@@ -54,6 +54,13 @@ fn deliver(wire: &Wire, to: &Source) {
     to.push(packet).unwrap();
 }
 
+/// A thread da voz olha ao menos a cada 20 ms se está no ar, e o que foi captado antes não sai. O
+/// relógio daqui é de mentira e anda num instante: sem esta espera, a fala do teste cai toda no
+/// "antes".
+fn settle() {
+    std::thread::sleep(Duration::from_millis(100));
+}
+
 struct Pc {
     devices: FakeDevices,
     clock: Arc<FakeClock>,
@@ -115,6 +122,7 @@ impl Pc {
                 "{event:?}"
             );
         }
+        settle();
     }
 
     fn event(&self) -> Event {
@@ -285,6 +293,7 @@ fn microfone_que_cai_so_volta_ao_ar_com_pedido() {
     let waited = pc.sent.recv_timeout(Duration::from_millis(300));
     assert!(waited.is_err(), "falou sem a pessoa saber");
     pc.sound.mic().resume();
+    settle();
     pc.talk(4, 0.3);
     pc.packet();
 }
@@ -308,6 +317,7 @@ fn sair_cala_antes_de_o_aparelho_fechar() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    settle();
     pc.talk(3, 0.3);
     pc.packet();
 }
@@ -391,6 +401,7 @@ fn depois_de_sair_nao_sai_mais_nenhum_pacote() {
     for _ in 0..2 {
         events.recv_timeout(PATIENCE).unwrap();
     }
+    settle();
     (0..4).for_each(|_| talk(&devices, &clock));
     packets.recv_timeout(PATIENCE).unwrap();
     // A thread acaba, e o canal fecha sem mais nada dentro.
@@ -454,6 +465,7 @@ fn hora_errada_do_driver_nao_empurra_a_voz() {
     let mut pc = Pc::usual();
     pc.open();
     pc.talk(10, 0.3);
+    settle();
     let future = pc.clock.now() + 1_000_000;
     pc.devices.speak("mic", &[0.3; BLOCK], future);
     pc.talk(20, 0.3);
@@ -461,7 +473,9 @@ fn hora_errada_do_driver_nao_empurra_a_voz() {
     let now = pc.clock.now();
     let mut count = 0;
     while let Ok(wire) = pc.sent.try_recv() {
-        assert!(wire.time <= now, "{} no futuro", wire.time - now);
+        // O bloco a mais é som de verdade: a conta pode andar até os 10 ms dele.
+        let ahead = wire.time.saturating_sub(now);
+        assert!(ahead <= 10_000, "{ahead} no futuro");
         count += 1;
     }
     assert!(count >= 14, "{count}");
