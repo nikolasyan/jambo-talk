@@ -114,7 +114,7 @@ fn main() {
         },
         kit: sound::windows(),
         eyes: Arc::new(WindowsEyes),
-        graphics: Arc::new(Graphics::new()),
+        graphics: Arc::new(Graphics::after_window()),
         engine: Engine::Auto,
         pc: windows.clone(),
         updater,

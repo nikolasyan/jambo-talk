@@ -109,6 +109,14 @@ mod tests {
     }
 
     #[test]
+    fn so_cabe_se_couber_nos_dois_lados() {
+        let (wide, tall) = (Size::new(900, 400), Size::new(400, 900));
+        assert!(!wide.covers(tall) && !tall.covers(wide) && wide.covers(wide));
+        let both = wide.join(tall);
+        assert!(both == Size::new(900, 900) && both.covers(wide) && both.covers(tall));
+    }
+
+    #[test]
     fn a_imagem_sempre_fica_dentro_do_quadro() {
         for w in [1, 2, 3, 99, 160, 853, 1919, 1920, 5000] {
             for h in [1, 2, 95, 97, 481, 1080, 4000] {

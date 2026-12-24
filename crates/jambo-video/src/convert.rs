@@ -2,7 +2,10 @@
 
 use std::{
     mem::ManuallyDrop,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError,
+    },
 };
 
 use windows::Win32::{
@@ -52,6 +55,8 @@ pub(crate) struct Machine {
     processor: ID3D11VideoProcessor,
     /// Dizer as medidas e converter é uma coisa só: outra thread não pode entrar no meio.
     turn: Mutex<()>,
+    /// Falhou uma vez: quem ainda o tem na mão troca por outro no próximo quadro.
+    broken: AtomicBool,
 }
 
 impl Converter {
@@ -94,8 +99,12 @@ impl Converter {
         let texture = if from.size() == size && from.format() == format {
             from
         } else {
-            self.on_gpu(&gpu, &from, size, format)
-                .map_err(|e| gpu.explain(e))?
+            self.on_gpu(&gpu, &from, size, format).map_err(|e| {
+                if let Some(machine) = self.machine.take() {
+                    machine.broken.store(true, Ordering::Relaxed);
+                }
+                gpu.explain(e)
+            })?
         };
         Ok(Frame {
             image: Image::Texture(texture),
@@ -106,7 +115,7 @@ impl Converter {
     fn on_gpu(&mut self, gpu: &Gpu, from: &Texture, size: Size, format: Format) -> Result<Texture> {
         let what = "converter a imagem na placa";
         let (device, context) = gpu.video().ok_or(VideoError::Unsupported(what))?;
-        let machine = Machine::of(gpu, from.size(), size)?;
+        let machine = Machine::of(gpu, self.machine.take(), from.size(), size)?;
         self.machine = Some(machine.clone());
         let pool = match &mut self.pool {
             Some(pool) if pool.fits(gpu, size, format) => pool,
@@ -170,12 +179,16 @@ impl Converter {
 }
 
 impl Machine {
-    /// O que já existe nesta placa, ou um novo se estas medidas não cabem nele.
-    fn of(gpu: &Gpu, from: Size, to: Size) -> Result<Arc<Self>> {
+    /// O que já existe nesta placa, ou um novo se estas medidas não cabem nele. `mine` é o que
+    /// quem pede usou no quadro anterior: vale se o da placa já se soltou, como o de uma
+    /// miniatura que durou um instante.
+    fn of(gpu: &Gpu, mine: Option<Arc<Self>>, from: Size, to: Size) -> Result<Arc<Self>> {
         let mut now = gpu.machine().lock().unwrap_or_else(PoisonError::into_inner);
-        let old = now.upgrade();
+        let works = |one: &Arc<Self>| !one.broken.load(Ordering::Relaxed);
+        let old = now.upgrade().filter(works).or(mine.filter(works));
         if let Some(old) = &old {
             if old.from.covers(from) && old.to.covers(to) {
+                *now = Arc::downgrade(old);
                 return Ok(old.clone());
             }
         }
@@ -218,6 +231,7 @@ impl Machine {
                 layout,
                 processor,
                 turn: Mutex::default(),
+                broken: AtomicBool::new(false),
             })
         }
     }
@@ -340,6 +354,137 @@ mod tests {
         // Sem ninguém usando, ele se solta.
         drop(all);
         assert!(gpu.machine().lock().unwrap().upgrade().is_none());
+    }
+
+    /// A lista de telas tira miniaturas com a câmera no ar: a dela não pode jogar fora o conversor
+    /// de quem segue usando.
+    #[test]
+    fn quem_passa_um_instante_nao_troca_o_conversor_dos_outros() {
+        let gpu = Gpu::open().unwrap();
+        if gpu.video().is_none() {
+            return;
+        }
+        let small = Frame::in_memory(bars(Size::new(640, 360), 1), 0);
+        let tall = Frame::in_memory(bars(Size::new(400, 900), 1), 0);
+        let to = Size::new(320, 180);
+        let mut camera = Converter::new(Some(&gpu));
+        camera.convert(&small, to, Format::Nv12).unwrap();
+        let of = |one: &Converter| one.machine.as_ref().map(Arc::as_ptr).unwrap();
+        let before = of(&camera);
+        let mut thumbnail = Converter::new(Some(&gpu));
+        thumbnail.convert(&tall, to, Format::Bgra).unwrap();
+        assert!(!ptr::eq(of(&thumbnail), before), "não cabia no da câmera");
+        drop(thumbnail);
+        camera.convert(&small, to, Format::Nv12).unwrap();
+        assert!(ptr::eq(of(&camera), before));
+        // E quem chega depois divide o da câmera de novo.
+        let mut next = Converter::new(Some(&gpu));
+        next.convert(&small, to, Format::Nv12).unwrap();
+        assert!(ptr::eq(of(&next), before));
+    }
+
+    /// O montado pra um serve pros dois formatos: em pé e deitado se alternando não trocam.
+    #[test]
+    fn o_conversor_cresce_pra_caber_todos() {
+        let gpu = Gpu::open().unwrap();
+        if gpu.video().is_none() {
+            return;
+        }
+        let wide = Frame::in_memory(bars(Size::new(900, 400), 1), 0);
+        let tall = Frame::in_memory(bars(Size::new(400, 900), 1), 0);
+        let to = Size::new(320, 180);
+        let (mut a, mut b) = (Converter::new(Some(&gpu)), Converter::new(Some(&gpu)));
+        let of = |one: &Converter| one.machine.as_ref().map(Arc::as_ptr).unwrap();
+        a.convert(&wide, to, Format::Nv12).unwrap();
+        b.convert(&tall, to, Format::Nv12).unwrap();
+        a.convert(&wide, to, Format::Nv12).unwrap();
+        let both = of(&b);
+        assert!(ptr::eq(of(&a), both));
+        for _ in 0..3 {
+            a.convert(&wide, to, Format::Nv12).unwrap();
+            b.convert(&tall, to, Format::Nv12).unwrap();
+            assert!(ptr::eq(of(&a), both) && ptr::eq(of(&b), both));
+        }
+    }
+
+    /// Um conversor quebrado não pode voltar pela mão de quem ainda o segura.
+    #[test]
+    fn conversor_que_falhou_e_trocado_por_todos() {
+        let gpu = Gpu::open().unwrap();
+        if gpu.video().is_none() {
+            return;
+        }
+        let frame = Frame::in_memory(bars(Size::new(640, 360), 1), 0);
+        let to = Size::new(320, 180);
+        let mut all = [Converter::new(Some(&gpu)), Converter::new(Some(&gpu))];
+        for one in &mut all {
+            one.convert(&frame, to, Format::Nv12).unwrap();
+        }
+        let bad = all[0].machine.clone().unwrap();
+        bad.broken.store(true, Ordering::Relaxed);
+        for one in &mut all {
+            one.convert(&frame, to, Format::Nv12).unwrap();
+            assert!(!Arc::ptr_eq(one.machine.as_ref().unwrap(), &bad));
+        }
+        let of = |one: &Converter| one.machine.as_ref().map(Arc::as_ptr).unwrap();
+        assert!(ptr::eq(of(&all[0]), of(&all[1])));
+    }
+
+    /// Numa janela que encolheu, a textura segue do tamanho antigo e o resto dela é lixo.
+    #[test]
+    fn o_que_sobra_na_textura_nao_aparece() {
+        let gpu = Gpu::open().unwrap();
+        if gpu.video().is_none() {
+            return;
+        }
+        let (whole, seen) = (Size::new(640, 480), Size::new(320, 240));
+        let mut data = Vec::new();
+        for y in 0..whole.height {
+            for x in 0..whole.width {
+                let inside = x < seen.width && y < seen.height;
+                data.extend(if inside {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                });
+            }
+        }
+        let pixels = Pixels::new(whole, Format::Bgra, data).unwrap();
+        let full = Texture::upload(&gpu, &pixels).unwrap();
+        let part = Texture::wrap(&gpu, full.raw().clone(), seen, Format::Bgra, None);
+        let frame = Frame {
+            image: Image::Texture(part),
+            time_us: 0,
+        };
+        let out = Converter::new(Some(&gpu))
+            .convert(&frame, Size::new(160, 120), Format::Bgra)
+            .unwrap();
+        let out = out.to_memory().unwrap();
+        let red = out.data().chunks(4).filter(|p| p[2] > 40).count();
+        assert_eq!(red, 0, "pontos com o que estava fora da janela");
+    }
+
+    /// Sem dizer a cor, a placa escolhe outra conta, e a imagem chega com o tom errado.
+    #[test]
+    fn a_cor_da_placa_e_a_da_nossa_conta() {
+        let gpu = Gpu::open().unwrap();
+        let (size, to) = (Size::new(640, 360), Size::new(320, 180));
+        let (mut on_gpu, mut on_cpu) = (Converter::new(Some(&gpu)), Converter::new(None));
+        for bgr in [[0, 0, 255], [0, 255, 0], [255, 0, 0], [90, 120, 30]] {
+            let data = [bgr[0], bgr[1], bgr[2], 255].repeat(640 * 360);
+            let flat = Pixels::new(size, Format::Bgra, data).unwrap();
+            let nv12 = flat.convert(size, Format::Nv12);
+            for (from, format) in [(flat, Format::Nv12), (nv12, Format::Bgra)] {
+                let frame = Frame::in_memory(from, 0);
+                let of = |one: &mut Converter| {
+                    let out = one.convert(&frame, to, format).unwrap();
+                    out.to_memory().unwrap().data().to_vec()
+                };
+                let (a, b) = (of(&mut on_gpu), of(&mut on_cpu));
+                let worst = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(worst <= Some(4), "{bgr:?} pra {format:?}: {worst:?}");
+            }
+        }
     }
 
     /// Dividir não pode misturar: cada thread pede um tamanho e uma cor, ao mesmo tempo.

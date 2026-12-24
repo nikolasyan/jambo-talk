@@ -309,7 +309,9 @@ impl<const N: usize> Slots<N> {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("jambo"),
                     contents: &empty,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
                 }),
             );
         }
@@ -346,6 +348,61 @@ mod tests {
         let instance = wgpu::Instance::default();
         let adapter = block_on(instance.request_adapter(&Default::default())).ok()?;
         block_on(adapter.request_device(&Default::default())).ok()
+    }
+
+    /// O que está gravado na placa, na ordem dos desenhos.
+    fn written(device: &wgpu::Device, queue: &wgpu::Queue, slots: &Slots<8>) -> Vec<f32> {
+        let size = Slots::<8>::SIZE * u64::from(PER_BUFFER);
+        let mut all = Vec::new();
+        for buffer in &slots.buffers {
+            let copy = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut work = device.create_command_encoder(&Default::default());
+            work.copy_buffer_to_buffer(buffer, 0, &copy, 0, size);
+            queue.submit([work.finish()]);
+            copy.slice(..)
+                .map_async(wgpu::MapMode::Read, |done| done.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let bytes = copy.slice(..).get_mapped_range();
+            all.extend(
+                bytes
+                    .chunks(4)
+                    .map(|b| f32::from_ne_bytes(b.try_into().unwrap())),
+            );
+        }
+        all
+    }
+
+    /// Só gravar o que mudou não pode deixar nada velho nem no lugar de outro, também depois do
+    /// primeiro pedaço.
+    #[test]
+    fn cada_desenho_fica_no_seu_lugar_na_placa() {
+        let Some((device, queue)) = card() else {
+            return;
+        };
+        let mut slots = Slots::<8>::default();
+        let mut drawing: Vec<f32> = (0..PER_BUFFER * 2 + 9).map(|i| i as f32).collect();
+        for step in 0..6 {
+            match step {
+                1 => drawing[PER_BUFFER as usize + 3] = 0.5,
+                2 => drop(drawing.remove(2)),
+                3 => drawing.reverse(),
+                4 => drawing.truncate(PER_BUFFER as usize + 1),
+                5 => drawing.extend((0..40).map(|i| i as f32 - 90.0)),
+                _ => {}
+            }
+            slots.reset();
+            for value in &drawing {
+                slots.push(&device, &queue, [*value; 8]);
+            }
+            let want: Vec<f32> = drawing.iter().flat_map(|v| [*v; 8]).collect();
+            let got = written(&device, &queue, &slots);
+            assert!(got[..want.len()] == want, "passo {step}");
+        }
     }
 
     /// Cada gravação cria memória na placa, e o driver da Intel não devolve tudo: redesenhar a
