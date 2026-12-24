@@ -8,8 +8,9 @@ ANTES
 3. Use fone nos dois, com o volume baixo.
 
 ABRIR
-1. Clique duas vezes em "Abrir o teste". Se o Windows avisar que não conhece o app, é
-   porque esta versão de teste não tem instalador. Se ele perguntar da rede, permita.
+1. Clique duas vezes em "Abrir o teste" ou no "jambo-teste": dá no mesmo. Se o Windows
+   avisar que não conhece o app, é porque esta versão de teste não tem instalador. Se ele
+   perguntar da rede, permita.
 2. No primeiro PC, crie um grupo novo. Não use o código do seu grupo de verdade: a galera
    veria o teste, e esta versão não conversa com a 0.1.3.
 3. No segundo PC, entre com esse mesmo código e outro nome.
@@ -25,6 +26,10 @@ CONFERIR
 [ ] Sair do canal desliga microfone, câmera e tela
 [ ] Fechar no X, voltar pelo ícone perto do relógio, e a janela aparece certa
 [ ] Trocar o Wi-Fi pelo cabo, ou o contrário, no meio da chamada
+
+QUAL VERSÃO É ESTA
+Ajustes > Sobre diz "0.2.0-teste", com a data e um código. Ela não se atualiza sozinha: pra
+trocar, copie a pasta nova.
 
 SE ALGO DER ERRADO
 Clique em "Exportar diagnóstico" nos Ajustes, ou no próprio aviso, e guarde o arquivo.

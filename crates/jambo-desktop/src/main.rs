@@ -10,7 +10,7 @@ use jambo_desktop::{
     comeback::{self, Back, Held, Rescue},
     mail::{Mail, Note},
     net,
-    outside::{self, Pc},
+    outside::{self, Pc, TEST, VERSION},
     program::{Program, Setup},
     session, sound, window,
 };
@@ -25,7 +25,6 @@ use jambo_video::{Engine, Graphics};
 
 /// O mesmo desde a v0.1: dele saem a pasta de dados e a trava de um app só.
 const ID: &str = "com.nikolasyan.jambotalk";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const NOTICE: &str =
     "https://github.com/nikolasyan/jambo-talk/releases/latest/download/latest.json";
@@ -58,9 +57,10 @@ fn main() {
     let (mail, inbox, bell) = window::connect();
 
     // Com `JAMBO_DATA_DIR`, nos testes com dois apps no mesmo PC, a trava fica desligada.
-    let alone = std::env::var_os("JAMBO_DATA_DIR").is_none();
+    let alone = outside::asked_dir().is_none();
     let again = mail.clone();
-    let entry = alone.then(|| alone::enter(ID, move || again.send(Note::Show), alone::PATIENCE));
+    let lock = outside::lock(ID, &data_dir);
+    let entry = alone.then(|| alone::enter(&lock, move || again.send(Note::Show), alone::PATIENCE));
     let (door, _here, unlocked) = match entry {
         None => (None, None, None),
         Some(Ok(Entry::Mine(door, here))) => (Some(door), here, None),
@@ -94,8 +94,9 @@ fn main() {
     let (store, loaded) = Store::open(&data_dir, &outside::old_settings(ID));
     // Só pra testar, e nunca com a pasta de verdade: janela fora da vista, e nada de rede, que
     // faria o Windows perguntar do firewall.
-    let apart = !alone && std::env::args().any(|arg| arg == "--parado");
-    let updater = match apart {
+    let apart = (!alone || TEST.is_some()) && std::env::args().any(|arg| arg == "--parado");
+    // O app de teste não vira o publicado, nem oferece isso: seria voltar pra uma versão velha.
+    let updater = match apart || TEST.is_some() {
         true => Err("aberto só pra testar".into()),
         false => Updater::new(NOTICE, KEY, VERSION)
             .map(Arc::new)
@@ -203,6 +204,10 @@ fn offer(rescue: &Rescue, text: &str) {
     }
     flush();
     let logs = outside::data_dir(ID).map(|dir| logs::dir(&dir));
+    let place = match (TEST, &logs) {
+        (Some(_), Some(logs)) => format!("Os registros ficam em {}", logs.display()),
+        _ => format!("Os registros ficam na pasta {ID}\\logs, dentro de %APPDATA%. Cole %APPDATA% na barra do Explorador de Arquivos pra chegar lá."),
+    };
     let saved = match (logs, rescue.codes()) {
         (Some(logs), Ok(codes)) => {
             let summary = outside::describe(VERSION, "não perguntei: o app estava caindo", text);
@@ -215,7 +220,7 @@ fn offer(rescue: &Rescue, text: &str) {
     };
     if let Err(err) = saved {
         session::message_box(&format!(
-            "Não consegui salvar o diagnóstico.\n\nO motivo: {err}.\n\nOs registros ficam na pasta {ID}\\logs, dentro de %APPDATA%. Cole %APPDATA% na barra do Explorador de Arquivos pra chegar lá."
+            "Não consegui salvar o diagnóstico.\n\nO motivo: {err}.\n\n{place}"
         ));
     }
 }

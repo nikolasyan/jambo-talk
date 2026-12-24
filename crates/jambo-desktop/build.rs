@@ -5,12 +5,20 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=icons");
     println!("cargo:rerun-if-changed=app.manifest");
+    println!("cargo:rerun-if-env-changed=JAMBO_TESTE");
     if env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return;
     }
     let var = |name: &str| env::var(name).unwrap_or_default();
     let part = |name: &str| var(name).parse::<u16>().unwrap_or(0);
-    let version = var("CARGO_PKG_VERSION");
+    // O app de teste diz o nome dele também em Propriedades. Os números são os do projeto.
+    let test = env::var("JAMBO_TESTE").ok();
+    // É por este pedaço que as regras sabem que ele não se atualiza (`jambo-app`, `updates.rs`).
+    assert!(
+        test.as_ref().is_none_or(|name| name.contains("-teste")),
+        "JAMBO_TESTE precisa ter \"-teste\", como em 0.2.0-teste.20261224.abc1234"
+    );
+    let version = test.unwrap_or(var("CARGO_PKG_VERSION"));
     let numbers = format!(
         "{},{},{},0",
         part("CARGO_PKG_VERSION_MAJOR"),

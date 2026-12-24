@@ -284,10 +284,12 @@ impl App {
         cx.now = now;
         cx.saved = loaded.saved;
         cx.unsaved = loaded.unsaved;
+        let version = version.into();
         let mut app = Self {
             cx,
             phase: Phase::Starting,
-            version: version.into(),
+            updates: Updates::of(&version),
+            version,
             profile: ProfileView {
                 id: String::new(),
                 name: None,
@@ -304,7 +306,6 @@ impl App {
             members: Vec::new(),
             call: Call::default(),
             ui: Ui::default(),
-            updates: Updates::default(),
             form: Form::default(),
             panel: Panel::default(),
             mic_test: MicTest::default(),

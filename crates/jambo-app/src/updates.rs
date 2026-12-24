@@ -24,8 +24,14 @@ pub enum CheckResult {
     Failed,
 }
 
+/// O que o nome de uma versão de teste tem e o de uma publicada nunca tem.
+const TEST: &str = "-teste";
+
 #[derive(Debug, Default)]
 pub struct Updates {
+    /// O app de teste não procura versão nova: a publicada é mais velha que ele, e instalar por
+    /// cima não é o que a pessoa quer.
+    pub off: bool,
     /// Versão nova encontrada.
     pub version: Option<String>,
     /// Progresso do download, de 0 a 1.
@@ -45,9 +51,19 @@ pub struct Updates {
 }
 
 impl Updates {
+    pub(crate) fn of(version: &str) -> Self {
+        Self {
+            off: version.contains(TEST),
+            ..Self::default()
+        }
+    }
+
     /// Procura versão nova. Sozinho (`manual` falso) não incomoda ninguém se falhar.
     pub(crate) fn check(&mut self, manual: bool, cx: &mut Cx) {
         self.next = cx.now + EVERY;
+        if self.off {
+            return;
+        }
         if manual {
             self.asked = true;
             self.result = Some(if self.ready {
@@ -158,6 +174,9 @@ impl Updates {
 
     /// A linha embaixo da versão, em Ajustes › Sobre.
     pub fn status_text(&self) -> String {
+        if self.off {
+            return "Esta é uma versão de teste: ela não se atualiza sozinha. Pra trocar, use a pasta nova que te mandarem.".into();
+        }
         match (&self.version, self.result) {
             (Some(version), _) if self.ready => format!("A versão {version} já foi baixada."),
             (_, Some(CheckResult::Searching)) => "Procurando…".into(),
@@ -192,6 +211,31 @@ mod tests {
     fn checks(cx: &Cx) -> usize {
         let is_check = |e: &&Effect| **e == Effect::CheckUpdate;
         cx.out.iter().filter(is_check).count()
+    }
+
+    #[test]
+    fn a_versao_de_teste_nunca_procura_nem_oferece_outra() {
+        let mut cx = Cx::default();
+        let mut updates = Updates::of("0.2.0-teste.20261224.8e2324f");
+        updates.check(false, &mut cx);
+        updates.check(true, &mut cx);
+        cx.now = EVERY * 2;
+        updates.tick(&mut cx);
+        assert_eq!(checks(&cx), 0);
+        assert!(updates.wake() > cx.now, "sem acordar o app à toa");
+        // Nem se alguém responder o que não foi perguntado.
+        updates.found(Ok(Some("0.1.3".into())), &mut cx);
+        assert_eq!(
+            (updates.version.clone(), updates.banner(false)),
+            (None, None)
+        );
+        assert!(updates.status_text().contains("versão de teste"));
+        for official in ["0.1.3", "0.2.0"] {
+            let mut updates = Updates::of(official);
+            let mut cx = Cx::default();
+            updates.check(false, &mut cx);
+            assert_eq!(checks(&cx), 1, "{official}");
+        }
     }
 
     #[test]

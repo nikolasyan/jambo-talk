@@ -222,11 +222,10 @@ impl Audio {
         let samples = self.desk.samples(tone);
         let number = ticket as u32;
         let in_call = lock(&self.desk.speaker).suits(tone, speaker.as_deref());
-        // Um corta o outro do mesmo grupo. Fora da lista, o fim dele não toca por fora.
-        let group = tones::group(tone);
+        // Fora da lista, o fim do que foi cortado não toca por fora.
         let cut: Vec<_> = {
             let mut playing = lock(&self.desk.playing);
-            let cut = playing.extract_if(|_, old| tones::group(old.tone) == group);
+            let cut = playing.extract_if(|_, old| tones::cuts(tone, old.tone));
             let cut = cut.collect();
             let new = Playing {
                 ticket,
