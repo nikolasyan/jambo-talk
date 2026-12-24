@@ -198,6 +198,8 @@ pub(super) struct Link {
     numbers: Mutex<Numbers>,
     heard_us: AtomicU64,
     strikes: Mutex<RateLimit>,
+    /// O que veio certo, mas depressa demais.
+    excess: Mutex<RateLimit>,
     /// Por que este lado fechou.
     ending: Mutex<Option<Down>>,
     /// Nada mais daqui vale: a pessoa saiu, ou outra conexão tomou o lugar.
@@ -241,6 +243,8 @@ impl Link {
             heard_us: AtomicU64::new(now_us),
             // Uns poucos estragos passam; uma enxurrada derruba.
             strikes: Mutex::new(RateLimit::new(5, 100, now)),
+            // Um PC que travou recebe uns 30 s de uma vez ao voltar.
+            excess: Mutex::new(RateLimit::new(50, 3_000, now)),
             ending: Mutex::new(None),
             over: AtomicBool::new(false),
             spoiled: Mutex::new(RateLimit::new(2, 30, now)),
@@ -505,6 +509,14 @@ impl Link {
         }
     }
 
+    /// Chegou mais do que o limite, mas dentro das regras: só é jogado fora. Um PC ocupado junta
+    /// o que chega e entrega de uma vez. Quem não para conta como estrago.
+    fn too_much(&self, what: &str) {
+        if !self.excess.lock().unwrap().allow(Instant::now()) {
+            self.strike(what);
+        }
+    }
+
     fn receives_video(&self) -> bool {
         let theirs = *self.theirs.lock().unwrap();
         let on = [theirs.camera, theirs.screen];
@@ -631,7 +643,7 @@ async fn listen(shared: Arc<Shared>, link: Arc<Link>, mut recv: RecvStream) {
         shared.until_linked(&link.key).await;
         link.heard(shared.now_us());
         if !rate.allow(Instant::now()) {
-            link.strike("mensagens demais");
+            link.too_much("mensagens demais");
             continue;
         }
         match control::decode(&bytes) {
@@ -714,7 +726,7 @@ async fn hear_datagrams(shared: Arc<Shared>, link: Arc<Link>) {
         match packet::read_datagram(&bytes) {
             Ok(Datagram::Probe { sent_us }) => {
                 if !link.probe_rate.lock().unwrap().allow(Instant::now()) {
-                    link.strike("sondas demais");
+                    link.too_much("sondas demais");
                     continue;
                 }
                 *link.echo_due.lock().unwrap() = Some(Echo {
@@ -742,7 +754,7 @@ async fn hear_datagrams(shared: Arc<Shared>, link: Arc<Link>) {
                     let mut sound = link.sound_in[track as usize].lock().unwrap();
                     if !sound.rate.allow(Instant::now()) {
                         drop(sound);
-                        link.strike("som demais");
+                        link.too_much("som demais");
                         continue;
                     }
                     if sound.epoch.is_some_and(|now| newer(now, epoch)) {
@@ -911,7 +923,7 @@ async fn accept_video(shared: Arc<Shared>, link: Arc<Link>) {
                 let Ok(mut stream) = stream else { return };
                 if groups.len() >= MAX_STREAMS as usize {
                     let _ = stream.stop(code::ABANDONED.into());
-                    link.strike("streams demais");
+                    link.too_much("streams demais");
                     continue;
                 }
                 groups.spawn(read_group(shared.clone(), link.clone(), stream));

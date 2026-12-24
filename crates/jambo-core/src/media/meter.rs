@@ -256,8 +256,9 @@ impl Bandwidth {
             if lowered.is_none_or(|t| t >= turn * 2) {
                 self.lower(now, (self.bps * 0.85).max(arrived * 0.85));
             }
-        } else if queue <= FREE && arrived > self.bps * 0.5 {
-            // Só sobe se o que já tem está sendo usado: sem isso não há prova. Depois de
+        } else if queue <= FREE && arrived > self.pace() as f64 * 0.5 {
+            // Só sobe se o que já tem está sendo usado: sem isso não há prova. Conta contra o
+            // ritmo do vídeo, e não a banda inteira: perto do fundo a parte da voz é a maior. Depois de
             // descer, começa devagar e acelera enquanto nada reclamar.
             let per_sec = match lowered {
                 Some(t) if self.settled => (1.05 + 0.03 * t.as_secs_f64()).min(1.5),

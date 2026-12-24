@@ -572,7 +572,9 @@ mod with_media {
             };
             wait("o Beto notar", Duration::from_secs(2), || !up(&beto, &ana)).await;
             let took = start.elapsed();
-            assert!(took < Duration::from_millis(300), "{leave}: {took:?}");
+            // A troca de grupo só vale depois de gravada, e o disco pode estar ocupado.
+            let most = if leave == "grupo" { 1_500 } else { 300 };
+            assert!(took < Duration::from_millis(most), "{leave}: {took:?}");
             leaving.await.unwrap();
             assert!(ana.node.media().links().is_empty());
             assert_eq!(downs(&mut events), [Down::Left], "{leave}");

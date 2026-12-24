@@ -215,8 +215,8 @@ pub struct LinkView {
     ///   não há medida. Volta a ficar vazio numa conexão nova e quando o caminho troca (direto
     ///   ou intermediário).
     /// - **Nasce** em 2 vezes o que passou, ou em 85% disso se já fez fila.
-    /// - **Cresce** enquanto mais da metade dela está em uso, a fila está abaixo de 20 ms e a
-    ///   perda é pouca: 1,6 vez por segundo até descer pela primeira vez. Depois disso começa
+    /// - **Cresce** enquanto o vídeo usa mais da metade da parte dele (ela menos 80 kbps), a fila
+    ///   está abaixo de 20 ms e a perda é pouca: 1,6 vez por segundo até descer pela primeira vez. Depois disso começa
     ///   em 5% por segundo e acelera até 50%. Então nunca passa muito de 2 vezes o que sai.
     /// - **Desce** direto pra 85% do que está chegando assim que passa de 40 ms de fila.
     /// - **Sem vídeo saindo** fica parada no último valor.
@@ -393,8 +393,8 @@ impl Media {
     /// O som da tela vai (ou não) pra essa pessoa. Com mais de 70 ms de fila até ela, ele também
     /// para e só a voz sai. Numa internet fraca, volta depois de 3 s sem fila.
     ///
-    /// Começa indo, mas só junto com a tela: ligada,
-    /// querida por ela e com versão escolhida em [`serve`](Self::serve).
+    /// Começa indo, mas só junto com a tela: ligada, querida por ela e com versão escolhida em
+    /// [`serve`](Self::serve).
     pub fn serve_sound(&self, who: &str, on: bool) -> Result<(), MediaError> {
         self.shared.serve_sound(who, on)
     }

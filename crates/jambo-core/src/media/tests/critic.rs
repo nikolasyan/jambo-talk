@@ -216,11 +216,85 @@ async fn bancada_da_queda_de_banda() {
     }
 }
 
+/// Num PC que destravou, o som de vários segundos chega de uma vez. Isso não é ataque: o que
+/// passa do limite é jogado fora, e a pessoa não perde a conexão. Quem não para perde.
+#[tokio::test(flavor = "multi_thread")]
+async fn rajada_de_quem_destravou_nao_expulsa() {
+    let (ana, bad) = raw().await;
+    let (conn, _send, _recv) = call(&ana, &bad, 7).await;
+    let burst = async |seqs: std::ops::Range<u32>| {
+        for seq in seqs {
+            let voice = packet::sound(SoundTrack::Voice, 1, seq, &say(0, b"x"));
+            if conn.send_datagram_wait(voice).await.is_err() {
+                return;
+            }
+            // Sem deixar a fila de quem recebe estourar: aí nem chegariam.
+            if seq % 50 == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    };
+    burst(0..1_000).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(conn.close_reason().is_none(), "{:?}", conn.close_reason());
+    assert!(ana.downs().is_empty());
+    burst(1_000..30_000).await;
+    wait("a Ana cortar", PATIENCE, || !ana.downs().is_empty()).await;
+    assert_eq!(ana.downs(), [Down::Failed(LinkFailure::BadData)]);
+}
+
+/// Religar a câmera com a tela passando mostra imagem logo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_religada_ao_lado_da_tela_aparece_logo() {
+    let _alone = MEASURING.lock().await;
+    for (mbps, screen_bps, camera_bps) in [(10, 4_000_000, 1_000_000), (2, 1_000_000, 300_000)] {
+        let road = home(mbps, 0.0);
+        let (ana, beto, net) = far_pair(Timing::default(), road, road).await;
+        let (ana, beto) = (Arc::new(ana), Arc::new(beto));
+        for track in [VideoTrack::Camera, VideoTrack::Screen] {
+            beto.media.watch(&ana.id(), track, true).unwrap();
+        }
+        let fake = |bps, key_times| Fake {
+            fps: 30,
+            bps,
+            key_times,
+            layer: Layer::Good,
+        };
+        ana.media.start(SCREEN);
+        let screen = tokio::spawn(fake(screen_bps, 8).run(ana.clone(), Instant::now()));
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let images = beto.media.video();
+        let mut took = Vec::new();
+        for _ in 0..3 {
+            while images.try_next().unwrap().is_some() {}
+            let start = Instant::now();
+            ana.media.start(Track::Video(VideoTrack::Camera));
+            let camera = fake(camera_bps, 8).run_on(VideoTrack::Camera, ana.clone(), start);
+            let camera = tokio::spawn(camera);
+            wait("a câmera aparecer", Duration::from_secs(20), || {
+                std::iter::from_fn(|| images.try_next().unwrap())
+                    .any(|frame| frame.track == VideoTrack::Camera)
+            })
+            .await;
+            took.push(start.elapsed().as_millis());
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            camera.abort();
+            ana.media.stop(Track::Video(VideoTrack::Camera));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        screen.abort();
+        drop(net);
+        println!("câmera ao lado da tela em {mbps} Mbps: primeira imagem em {took:?} ms");
+        assert!(took.iter().all(|ms| *ms < 1_500), "{took:?}");
+    }
+}
+
 /// Um jogo abre ao lado e ocupa o processador inteiro. A internet continua boa: o vídeo pode
 /// piorar, mas volta sozinho quando a carga acaba, e a voz não fica atrasada.
 async fn busy_pc(relayed: bool) {
     const BUSY: std::ops::Range<u64> = 8..18;
     const SECS: u64 = 48;
+    const LOAD: usize = 10;
     let _alone = MEASURING.lock().await;
     let relay = Relay::open(Limits {
         bps: 10_000_000,
@@ -244,7 +318,9 @@ async fn busy_pc(relayed: bool) {
                 std::hint::spin_loop();
             }
         };
-        let threads: Vec<_> = (0..cores * 2).map(|_| std::thread::spawn(spin)).collect();
+        let threads: Vec<_> = (0..cores * LOAD)
+            .map(|_| std::thread::spawn(spin))
+            .collect();
         for thread in threads {
             thread.join().unwrap();
         }
@@ -281,6 +357,7 @@ async fn busy_pc(relayed: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "ocupa o processador inteiro e estraga as medidas dos outros: rode sozinho"]
 async fn o_pc_cheio_nao_deixa_o_video_no_fundo() {
     for relayed in [false, true] {
         busy_pc(relayed).await;
@@ -557,7 +634,8 @@ async fn som_da_tela_que_ninguem_pediu_nao_entra() {
 async fn trilha_de_video_desconhecida_nao_derruba() {
     let (ana, bad) = raw().await;
     let (conn, _send, _recv) = call(&ana, &bad, 7).await;
-    for _ in 0..60 {
+    // São mais que os 100 estragos perdoados.
+    for _ in 0..150 {
         let mut stream = conn.open_uni().await.unwrap();
         let mut bytes = [1u8; 100];
         bytes[0] = (VERSION as u8) << 4 | 9;

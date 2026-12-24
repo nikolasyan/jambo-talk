@@ -40,6 +40,7 @@ struct State {
     sockets: Mutex<Vec<TcpStream>>,
     passed: AtomicU64,
     stop: AtomicBool,
+    held: AtomicBool,
 }
 
 pub(super) struct Relay {
@@ -58,12 +59,16 @@ impl Relay {
             sockets: Mutex::default(),
             passed: AtomicU64::new(0),
             stop: AtomicBool::new(false),
+            held: AtomicBool::new(false),
         });
         let door = state.clone();
         thread::spawn(move || {
             for socket in listener.incoming().flatten() {
                 if door.stop.load(Ordering::Relaxed) {
                     return;
+                }
+                if door.held.load(Ordering::Relaxed) {
+                    continue;
                 }
                 let _ = socket.set_nodelay(true);
                 door.sockets.lock().unwrap().extend(socket.try_clone());
@@ -79,6 +84,16 @@ impl Relay {
 
     pub(super) fn url(&self) -> iroh::RelayUrl {
         format!("http://{}", self.addr).parse().unwrap()
+    }
+
+    /// Recusa quem chega e corta quem está, até soltar.
+    pub(super) fn hold(&self, held: bool) {
+        self.state.held.store(held, Ordering::Relaxed);
+        if held {
+            for socket in self.state.sockets.lock().unwrap().drain(..) {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        }
     }
 
     /// Muda o limite no meio da conversa.

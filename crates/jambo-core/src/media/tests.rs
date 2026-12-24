@@ -546,7 +546,10 @@ struct Fake {
 
 impl Fake {
     async fn run(self, pc: Arc<Pc>, clock: Instant) {
-        let track = VideoTrack::Screen;
+        self.run_on(VideoTrack::Screen, pc, clock).await;
+    }
+
+    async fn run_on(self, track: VideoTrack, pc: Arc<Pc>, clock: Instant) {
         let mut ticker = tokio::time::interval(Duration::from_micros(1_000_000 / self.fps));
         let mut seen = 0;
         let mut first = true;
@@ -1430,6 +1433,8 @@ async fn two_ways(ready: bool) -> (Pc, Pc, Net, Relay) {
     let timing = Timing::default();
     let ana = Pc::open_with(a, V4, timing, transport_config(), Some(&relay)).await;
     let beto = Pc::open_with(b, V6, timing, transport_config(), Some(&relay)).await;
+    // Sem `ready`, os dois já estão ligados quando o intermediário começa a atender.
+    relay.hold(!ready);
     if ready {
         ana.endpoint.online().await;
         beto.endpoint.online().await;
@@ -1448,6 +1453,7 @@ async fn two_ways(ready: bool) -> (Pc, Pc, Net, Relay) {
         state(&ana, &beto) == Some(LinkState::Direct)
     })
     .await;
+    relay.hold(false);
     (ana, beto, net, relay)
 }
 
