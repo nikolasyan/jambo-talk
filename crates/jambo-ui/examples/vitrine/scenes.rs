@@ -79,6 +79,15 @@ pub const ALL: &[Scene] = &[
         w.act(Action::Show(View::Diagnostics));
         w
     }),
+    ("diagnostico-porem", || {
+        let mut w = lobby();
+        let mut slow = report(NetStatus::Searching);
+        (slow.dht, slow.dht_nodes) = (jambo_core::CheckState::Failed, 0);
+        slow.neighbors = 0;
+        w.on(Event::Core(CoreEvent::Report(slow)));
+        w.act(Action::Show(View::Diagnostics));
+        w
+    }),
     ("diagnostico-ruim", || {
         let mut w = lobby();
         let mut bad = report(NetStatus::Offline);

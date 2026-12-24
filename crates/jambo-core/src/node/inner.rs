@@ -103,6 +103,10 @@ pub(super) struct Inner {
     pub(super) wake: Notify,
     /// Pede pra conferir a hora do PC agora.
     pub(super) check_clock: Notify,
+    /// Qual teste do servidor de reserva vale. Um novo encerra o de antes.
+    pub(super) relay_round: AtomicU64,
+    /// O mesmo pro teste da DHT.
+    pub(super) dht_round: AtomicU64,
     /// Quando o nó abriu. Base do contador que só anda pra frente.
     pub(super) started: Instant,
     pub(super) closed: AtomicBool,

@@ -288,6 +288,7 @@ fn step<'a>(step: Step, still: bool) -> El<'a> {
     let (mark, back): (El<'a>, _) = match step.state {
         StepState::Ok => (icon(Icon::Check, 16.0, LEAF).into(), LEAF_BG),
         StepState::Failed => (icon(Icon::X, 16.0, PINK_SOFT).into(), MUTE_BG),
+        StepState::Warned => (Line::new("!", 16.0).font(BOLD).color(AMBER).into(), RAISED),
         StepState::Waiting => (Line::new("…", 14.0).font(BOLD).color(AMBER).into(), RAISED),
         StepState::Pending => (spinner(14.0, 2.0, still), RAISED),
     };
@@ -301,7 +302,12 @@ fn step<'a>(step: Step, still: bool) -> El<'a> {
     .spacing(2)
     .width(Length::Fill);
     if let Some(tip) = step.tip {
-        words = words.push(theme::body(tip, 13.0).color(PINK_SOFT));
+        let color = if step.state == StepState::Warned {
+            AMBER
+        } else {
+            PINK_SOFT
+        };
+        words = words.push(theme::body(tip, 13.0).color(color));
     }
     if let Some(page) = step.page {
         let open =

@@ -71,7 +71,7 @@ Um por vez, o que mais explica o resto. Fechado, só volta se sumir e aparecer d
 | O relógio deste PC está adiantado ou atrasado | `lib/netText.ts` | `um_aviso_por_vez_o_que_mais_explica_o_resto` |
 | Nada de fora respondeu | `lib/netText.ts` | `um_aviso_por_vez_o_que_mais_explica_o_resto` |
 | A conexão com o grupo caiu, com a contagem pra tentar de novo | `lib/netText.ts` | `um_aviso_por_vez_o_que_mais_explica_o_resto` |
-| Esta rede está barrando a busca do grupo | `lib/netText.ts` | `um_aviso_por_vez_o_que_mais_explica_o_resto` |
+| Pode demorar mais pra achar a galera (era "Esta rede está barrando a busca do grupo"; amarelo desde 24/12/2026) | `lib/netText.ts` | `vermelho_so_quando_nada_de_fora_responde` |
 | Ainda não achei ninguém, depois de 60 s | `stores/group.svelte.ts` | `procurar_muito_tempo_sem_achar_ninguem_avisa_com_calma` |
 | Botões: Abrir Data e hora, Tentar de novo, Ver detalhes | `comp/Notices.svelte` | regra |
 | A internet do PC voltou: procura na hora | `stores/group.svelte.ts` | `a_internet_voltou_procura_na_hora` |

@@ -257,6 +257,8 @@ impl Node {
             }),
             wake: Notify::new(),
             check_clock: Notify::new(),
+            relay_round: AtomicU64::new(0),
+            dht_round: AtomicU64::new(0),
             started: Instant::now(),
             closed: AtomicBool::new(false),
             twin: Mutex::default(),

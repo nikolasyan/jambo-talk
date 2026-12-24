@@ -9,13 +9,14 @@ que aparecer na chamada entra aqui e só sai quando for consertado e testado.
 - [x] Mudo cala na hora, e volta
 - [x] A tela aparece, com o som dela (janela e tela inteira)
 - [x] O volume da tela sobe e desce
-- [ ] A câmera aparece no outro PC (falhou nos dois; ver o item 7)
+- [x] A câmera aparece no outro PC (11h36, com o conserto do item 7; o notebook mandou e recebeu ao mesmo
+  tempo, ainda pelo servidor de reserva)
 - [x] Sem ouvir a própria voz no som da tela, em dois testes. Ressalva: nos registros do notebook, o
   microfone dele nunca ficou ligado mais de 20 s seguidos com a tela no ar
 - [x] O notebook compartilhando a tela (5 minutos, até 1920x1080 a 30 quadros por segundo)
 - [x] Tecla de falar com um jogo aberto, por um botão do mouse, com a tela no ar
 - [ ] Tela e câmera juntas
-- [x] Sair do canal desliga microfone e tela (a câmera, só com o pacote novo)
+- [x] Sair do canal desliga microfone e tela (a câmera, falta conferir)
 - [x] Fechar no X e voltar pelo ícone
 - [x] Trocar de rede no meio da chamada, compartilhando: do 4G pro Wi-Fi (11h18, passou a falar pela
   rede de casa, 2 ms) e de volta pro 4G (11h19). Deu uma travadinha e seguiu estável
@@ -26,25 +27,6 @@ memória. O primeiro minuto passou pelo servidor de reserva (283 ms de ida e vol
 direto (38 ms).
 
 ## Pra consertar
-
-### 1. O erro vermelho da lista telefônica (DHT) assusta à toa
-- **O que houve:** no notebook, "Lista telefônica (DHT)" apareceu em vermelho logo ao abrir, e
-  pareceu que não daria pra conectar. Os dois PCs se conectaram normalmente.
-- **Pedido:** virar um aviso amarelo, não um erro.
-- **Como deve ficar:** amarelo enquanto houver outro caminho (servidor de reserva respondendo),
-  dizendo que ainda dá pra conectar. Com o grupo já conectado, não pede atenção nenhuma. Vermelho só
-  quando nada de fora responde. O resumo do diagnóstico ("Uma coisa precisa de atenção") e o aviso
-  "Esta rede está barrando a busca do grupo" seguem a mesma regra.
-- **Onde:** `StepState`, `steps`, `summary` e `active` em `crates/jambo-app/src/net.rs`; as cores em
-  `crates/jambo-ui/src/screens/start.rs`.
-
-### 2. O teste da DHT parece dar alarme falso
-- **O que houve:** no notebook (4G) deu falha com 0 computadores, às 10h37 e 10h43. Mesmo assim ele e o
-  computador, que nunca tinham se visto, se acharam em 13 s, e a DHT é o único caminho pra isso.
-- **Falta saber:** se no computador, fora do 4G, também falha. A operadora pode atrapalhar.
-- **Causa:** ainda não confirmada. O registro mostra `Could not bootstrap the routing table`, da
-  biblioteca `mainline` 8.0.1, nas três vezes; em duas, logo depois de ela trocar o próprio id.
-- **Onde:** `check_dht` em `crates/jambo-core/src/node/checks.rs`.
 
 ### 3. Conexões recusadas por "authentication failed"
 - **O que houve:** 16 recusas no notebook entre 10h38 e 10h43, com o computador conectado.
@@ -68,10 +50,19 @@ direto (38 ms).
 
 ### 10. Compartilhar a tela usa bastante memória
 - De uns 250 MB, o notebook foi pra 420 a 495 MB enquanto compartilhava. Procurar o que dá pra reduzir.
+- **Também cresce aos poucos com alguém conectado:** 202 → 223 MB em 7 minutos (10h48) e 197 → 219 MB em 5
+  minutos (11h38). Sozinho, compartilhando, ficou parado por 11 minutos (340 → 342 MB). Pode ser um
+  vazamento: medir numa chamada longa e achar o que acumula.
 
 ### 11. O aviso "Seu vídeo está indo com menos qualidade" repete demais
 - Cinco vezes em 4 minutos, inclusive no Wi-Fi, com a tela seguindo a 30 quadros por segundo. Rever
   quando ele aparece: só se a pessoa notaria a diferença, e sem repetir a cada oscilação.
+
+### 15. O começo da chamada pode ficar preso no servidor de reserva
+- **O que houve:** às 11h35 a conversa passou uns 2 minutos pelo servidor de reserva (cerca de 300 ms de ida
+  e volta) até virar direta (56 ms). O registro diz que esse servidor, público, estava limitando o nosso
+  envio, e a câmera recebida travou 1,3 s nesse trecho.
+- **Falta saber:** por que a ligação direta demora tanto, e se dá pra segurar o vídeo até ela sair.
 
 ## Sugestões
 
@@ -81,7 +72,22 @@ direto (38 ms).
   com um nome, com o código escondido até pedir pra ver; confirmar antes de apagar; avisar se trocar
   de grupo no meio de uma chamada.
 
-## Consertado, esperando nova chamada
+## Consertado
+
+O item 7 já foi conferido na chamada; os outros esperam a próxima.
+
+### 1. O erro vermelho da lista telefônica (DHT) assustava à toa
+- Amarelo enquanto houver outro caminho, dizendo que dá pra conectar. Com alguém do grupo conectado, a
+  lista telefônica nem pede atenção. Vermelho só quando nada de fora responde. Vale também pro servidor
+  de reserva, pro resumo e pro aviso no topo.
+- **Teste:** `vermelho_so_quando_nada_de_fora_responde`.
+
+### 2. Os testes de rede davam falha e nunca olhavam de novo
+- **DHT:** o app olhava a lista uma vez só, e ela esvazia por um instante quando a `mainline` troca o
+  próprio id. Agora ele olha até haver alguém. No mesmo 4G, respondeu nas 4 tentativas, em 2 a 24 s.
+- **Servidor de reserva:** falhou às 11h34min53 e conectou 17 s depois, mas a tela seguiu acusando a
+  falha. Agora os dois testes se repetem sozinhos até passar.
+- **Teste:** `a_lista_vazia_por_um_instante_nao_e_falha` e, com internet, `a_dht_de_verdade_responde_nesta_rede`.
 
 ### 7. A câmera caía logo depois de abrir, em qualquer PC
 - **Causa:** `if let (Some(a), Some(b)) = (x.take(), y.take())` em `CameraSource::next` soltava a câmera

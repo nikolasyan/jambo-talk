@@ -23,6 +23,8 @@ pub enum StepState {
     /// Ainda não deu pra saber, e tudo bem.
     Waiting,
     Ok,
+    /// Falhou, mas há outro caminho: dá pra conectar.
+    Warned,
     Failed,
 }
 
@@ -195,7 +197,7 @@ impl Net {
             relay,
             dht,
             neighbors,
-            blocked: relay == CheckState::Failed && dht == CheckState::Failed,
+            blocked: neighbors == 0 && relay == CheckState::Failed && dht == CheckState::Failed,
             clock_off: offset.filter(|_| clock_failed),
             clock_known: offset.is_some(),
             dropped: self.status == NetStatus::Offline && neighbors == 0,
@@ -218,7 +220,7 @@ impl Net {
             title,
             text,
             actions: actions.to_vec(),
-            calm: id == NoticeId::Nobody,
+            calm: matches!(id, NoticeId::Nobody | NoticeId::Dht),
         };
         if !self.internet && alone {
             let title = "Este PC está sem internet".into();
@@ -249,8 +251,8 @@ impl Net {
         } else if alone && facts.dht == CheckState::Failed {
             (
                 NoticeId::Dht,
-                "Esta rede está barrando a busca do grupo",
-                format!("{FIREWALL} Se continuar, tente outra rede."),
+                "Pode demorar mais pra achar a galera",
+                format!("A lista pública que o app usa pra achar o grupo não respondeu nesta rede. Ainda dá pra conectar. Se ninguém aparecer, {} Ou tente outra rede.", lower(FIREWALL)),
             )
         } else if self.searching_long {
             (
@@ -266,7 +268,7 @@ impl Net {
 
     /// As etapas de rede do diagnóstico, na ordem em que uma depende da outra.
     pub fn steps(&self) -> Vec<Step> {
-        use StepState::{Failed, Ok, Pending, Waiting};
+        use StepState::{Failed, Ok, Pending, Waiting, Warned};
         let facts = self.facts();
 
         let title = "Internet";
@@ -277,7 +279,10 @@ impl Net {
                 "O Windows diz que este PC está sem internet.",
             )
             .tip(NO_INTERNET)
-        } else if facts.relay == CheckState::Ok || facts.dht == CheckState::Ok {
+        } else if facts.neighbors > 0
+            || facts.relay == CheckState::Ok
+            || facts.dht == CheckState::Ok
+        {
             Step::new(title, Ok, "Este PC chega na internet.")
         } else if facts.blocked {
             Step::new(title, Failed, "Nenhum serviço de fora respondeu.").tip(BLOCKED)
@@ -309,8 +314,9 @@ impl Net {
                 "Conectado. Se a conexão direta não rolar, a conversa passa por ele.",
             ),
             CheckState::Failed => {
-                Step::new(title, Failed, "O servidor de reserva não respondeu. Quem não conseguir conexão direta com você fica sem te ouvir.").tip(
-                    "Algum firewall ou antivírus pode estar barrando o Jambo Talk. Libere o app e teste de novo.",
+                let state = if facts.blocked { Failed } else { Warned };
+                Step::new(title, state, "O servidor de reserva ainda não respondeu. Dá pra conectar, mas quem não conseguir conexão direta com você fica sem te ouvir.").tip(
+                    "O app continua tentando sozinho. Se não mudar, algum firewall ou antivírus pode estar barrando o Jambo Talk: libere o app.",
                 )
             }
             CheckState::Pending => Step::new(title, Pending, "Testando…"),
@@ -320,13 +326,21 @@ impl Net {
         let phonebook = match facts.dht {
             CheckState::Ok => {
                 let nodes = self.report.as_ref().map_or(0, |r| r.dht_nodes);
-                let detail = format!("Funcionando: {nodes} computadores da lista responderam.");
+                let detail = match nodes {
+                    1 => "Funcionando: 1 computador da lista respondeu.".to_owned(),
+                    n => format!("Funcionando: {n} computadores da lista responderam."),
+                };
                 Step::new(title, Ok, detail)
             }
+            CheckState::Failed if facts.neighbors > 0 => Step::new(
+                title,
+                Waiting,
+                "Não respondeu nesta rede, mas você já está com a galera: não faz falta agora.",
+            ),
             CheckState::Failed => Step::new(
                 title,
-                Failed,
-                "A lista pública que o app usa pra achar o grupo (DHT) não respondeu nesta rede. Sem ela, é mais difícil achar a galera.",
+                if facts.blocked { Failed } else { Warned },
+                "A lista pública que o app usa pra achar o grupo (DHT) ainda não respondeu nesta rede. Dá pra conectar, mas pode demorar mais pra achar a galera.",
             )
             .tip(format!(
                 "{FIREWALL} Se continuar, o roteador ou o provedor deve estar barrando esse tipo de conexão (UDP): teste em outra rede, tipo o 4G do celular."
@@ -388,10 +402,18 @@ pub fn summary(steps: &[Step]) -> String {
     let count = |state| steps.iter().filter(|s| s.state == state).count();
     match (count(StepState::Pending), count(StepState::Failed)) {
         (1.., _) => "Testando sua conexão…".into(),
+        (_, 0) if count(StepState::Warned) > 0 => "Dá pra conversar, com um porém".into(),
         (_, 0) => "Tudo certo pra conversar".into(),
         (_, 1) => "Uma coisa precisa de atenção".into(),
         (_, n) => format!("{n} coisas precisam de atenção"),
     }
+}
+
+/// Pra seguir no meio de uma frase.
+fn lower(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().map(|c| c.to_lowercase().to_string());
+    first.unwrap_or_default() + chars.as_str()
 }
 
 /// "3 minutos adiantado", "2 horas atrasado". Positivo é adiantado.
@@ -512,10 +534,43 @@ mod tests {
             r.clock_offset_secs = Some(180);
         });
         let steps = bad.steps();
-        assert_eq!(summary(&steps), "2 coisas precisam de atenção");
+        // O servidor de reserva é só um porém: a lista telefônica responde.
+        assert_eq!(steps[2].state, StepState::Warned);
+        assert_eq!(summary(&steps), "Uma coisa precisa de atenção");
         assert_eq!(steps[1].page, Some(WindowsPage::Clock));
         assert!(steps[1].detail.starts_with("Está 3 minutos adiantado."));
         assert_eq!(summary(&Net::default().steps()), "Testando sua conexão…");
+    }
+
+    /// Na primeira chamada de verdade, no 4G, tudo funcionava e o diagnóstico dizia que não.
+    #[test]
+    fn vermelho_so_quando_nada_de_fora_responde() {
+        let states = |relay, dht, neighbors| {
+            let net = net(|r| (r.relay, r.dht, r.neighbors) = (relay, dht, neighbors));
+            let steps = net.steps();
+            let all = [&steps[0], &steps[2], &steps[3]].map(|s| s.state);
+            (all, summary(&steps), net.notice().map(|n| (n.id, n.calm)))
+        };
+        use CheckState::{Failed as Bad, Ok as Good};
+        use StepState::{Failed, Ok, Waiting, Warned};
+        let one = "Dá pra conversar, com um porém".to_owned();
+        assert_eq!(
+            states(Good, Bad, 0),
+            ([Ok, Ok, Warned], one.clone(), Some((NoticeId::Dht, true)))
+        );
+        assert_eq!(states(Bad, Good, 0), ([Ok, Warned, Ok], one.clone(), None));
+        assert_eq!(
+            states(Bad, Bad, 0),
+            (
+                [Failed; 3],
+                "3 coisas precisam de atenção".into(),
+                Some((NoticeId::Blocked, false))
+            )
+        );
+        // Com a galera conectada, a lista nem conta.
+        let fine = "Tudo certo pra conversar".to_owned();
+        assert_eq!(states(Good, Bad, 1), ([Ok, Ok, Waiting], fine, None));
+        assert_eq!(states(Bad, Bad, 1), ([Ok, Warned, Waiting], one, None));
     }
 
     #[test]
