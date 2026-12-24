@@ -1182,14 +1182,11 @@ fn is_nearby(ip: IpAddr, endpoint: &Endpoint) -> bool {
     }
 }
 
-/// Quantos endereços públicos, IPv4 e IPv6, este PC conhece de si mesmo.
-pub(super) fn public_addresses(endpoint: &Endpoint) -> (usize, usize) {
+/// Os endereços públicos que este PC conhece de si mesmo.
+pub(super) fn public_addresses(endpoint: &Endpoint) -> Vec<IpAddr> {
     let addr = endpoint.addr();
     let public = addr.ip_addrs().map(|at| at.ip().to_canonical());
-    let (v4, v6): (Vec<_>, Vec<_>) = public
-        .filter(|ip| !is_private(*ip))
-        .partition(IpAddr::is_ipv4);
-    (v4.len(), v6.len())
+    public.filter(|ip| !is_private(*ip)).collect()
 }
 
 fn is_private(ip: IpAddr) -> bool {

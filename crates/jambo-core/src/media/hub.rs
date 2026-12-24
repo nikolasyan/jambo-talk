@@ -5,7 +5,8 @@
 //! obedece: assim os dois lados nunca escolhem conexões diferentes.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
+    net::IpAddr,
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
@@ -73,6 +74,14 @@ pub(crate) struct Timing {
     pub(super) outdated: Duration,
     /// Quanto deixar de lado quem mandou lixo.
     pub(super) banned: Duration,
+    /// Quanto uma conversa fica no intermediário antes da primeira procura do caminho direto. Cada
+    /// nova espera dobra.
+    pub(super) detour: Duration,
+    /// Do começo de uma procura ao da próxima, com quem for: cada uma gasta um pouco do canal, e
+    /// ele pode estar cheio só de voz.
+    pub(super) between: Duration,
+    /// Quanto dura cada procura: o iroh insiste por uns 6 s.
+    pub(super) seeking: Duration,
 }
 
 impl Default for Timing {
@@ -89,6 +98,9 @@ impl Default for Timing {
             retry_max: Duration::from_secs(15),
             outdated: Duration::from_secs(30),
             banned: Duration::from_secs(60),
+            detour: Duration::from_secs(5),
+            between: Duration::from_secs(8),
+            seeking: Duration::from_secs(7),
         }
     }
 }
@@ -118,10 +130,9 @@ const MAX_REFRESH: u32 = 2;
 /// Conversa no intermediário procura o caminho direto: a primeira vez depois disto, e cada nova
 /// espera dobra. O iroh procura quando nasce uma conexão ou muda um endereço; fora isso, só uma vez
 /// por minuto.
-const DETOUR: Duration = Duration::from_secs(5);
 const MAX_DETOURS: u32 = 6;
-/// Quanto dura cada procura: o iroh insiste por uns 6 s.
-const SEEKING: Duration = Duration::from_secs(7);
+/// De quanto em quanto tempo olhar se a rede deste PC mudou.
+const LOOK: Duration = Duration::from_secs(2);
 
 /// Tarefa que para quando ninguém mais cuida dela.
 #[derive(Debug)]
@@ -276,12 +287,18 @@ pub(crate) struct Shared {
     /// Sobe quando alguém entra na lista de pessoas do canal.
     changed: watch::Sender<u64>,
     waiting: Mutex<HashMap<PublicKey, u64>>,
+    /// A vez de procurar o caminho direto: uma pessoa de cada vez, por ordem de chegada. Guarda
+    /// quando começou a última procura.
+    seeking: tokio::sync::Mutex<Option<Instant>>,
+    /// Num teste, com quem foi cada procura, quando começou e quando acabou.
+    #[cfg(test)]
+    pub(super) searches: Mutex<Vec<([u8; 32], Instant, Option<Instant>)>>,
     pub(super) sound: Inbox<SoundPacket>,
     pub(super) video: Inbox<VideoFrame>,
     events: Mutex<Option<mpsc::UnboundedSender<MediaEvent>>>,
     /// Num teste, com quem a ligação está cortada.
     #[cfg(any(test, feature = "lab"))]
-    cut: Mutex<std::collections::HashSet<[u8; 32]>>,
+    cut: Mutex<HashSet<[u8; 32]>>,
 }
 
 impl Media {
@@ -304,6 +321,9 @@ impl Media {
             turn: Mutex::new(()),
             changed: watch::Sender::new(0),
             waiting: Mutex::default(),
+            seeking: tokio::sync::Mutex::default(),
+            #[cfg(test)]
+            searches: Mutex::default(),
             sound: Inbox::new(SOUND_INBOX),
             video: Inbox::new(VIDEO_INBOX),
             events: Mutex::new(None),
@@ -738,6 +758,17 @@ impl Shared {
                 hit: Hit { at, on, x, y },
             });
         }
+    }
+
+    /// A vez desta pessoa na primeira procura do caminho direto. Os dois lados fazem a mesma conta.
+    fn slot(&self, who: &[u8; 32]) -> u32 {
+        let me = self.endpoint.id();
+        let state = self.state.lock().unwrap();
+        let place = |key: &[u8; 32]| {
+            let all = state.people.keys().chain([&me]);
+            all.filter(|other| other.as_bytes() < key).count()
+        };
+        slot_of(place(me.as_bytes()), place(who), state.people.len() + 1)
     }
 
     /// Pede ao app os quadros-chave que faltam, juntando os pedidos.
@@ -1204,6 +1235,16 @@ async fn ended(live: &mut Option<Live>) -> Down {
     }
 }
 
+/// Num canal com `people` pessoas, uma vez pra cada dupla, sem que ninguém esteja em duas ao mesmo
+/// tempo. Só com dois não há o que separar.
+fn slot_of(mine: usize, theirs: usize, people: usize) -> u32 {
+    if people > 2 {
+        ((mine + theirs) % people) as u32
+    } else {
+        0
+    }
+}
+
 /// Cuida da conexão com uma pessoa enquanto ela está no canal. Para quando a tarefa é
 /// abortada, em [`Shared::leave`].
 async fn attend(
@@ -1234,8 +1275,7 @@ async fn attend(
     let mut redialed: Option<Instant> = None;
     // Quantas vezes já refiz a ligação só pra ter reserva.
     let mut refreshed = 0;
-    // Quantas vezes já procurei o caminho direto.
-    let mut detours = 0;
+    let mut detours = Detours::default();
     // O outro lado trocou de conexão: o aviso de qual vale chega logo depois.
     let mut swapping: Option<(tokio::time::Instant, Down)> = None;
 
@@ -1419,29 +1459,109 @@ async fn unprotected(shared: &Shared, live: Option<Arc<Link>>, decides: bool, tr
     }
 }
 
+/// As procuras do caminho direto com uma pessoa.
+#[derive(Debug, Default)]
+struct Detours {
+    tried: u32,
+    /// Os endereços públicos que este PC já teve.
+    known: HashSet<IpAddr>,
+}
+
+impl Detours {
+    /// Este PC ganhou um endereço público que não tinha: a rede é outra, e a conta recomeça.
+    fn follow_network(&mut self, now: impl IntoIterator<Item = IpAddr>) {
+        let first = self.known.is_empty();
+        let before = self.known.len();
+        self.known.extend(now);
+        if !first && self.known.len() > before {
+            self.tried = 0;
+        }
+    }
+
+    /// Já dá pra procurar, há tanto tempo no intermediário sem procurar?
+    fn is_due(&self, waited: Duration, first: Duration) -> bool {
+        self.tried < MAX_DETOURS && waited >= first * 2u32.pow(self.tried)
+    }
+}
+
 /// Enquanto a conversa passa pelo intermediário, procura o caminho direto de tempos em tempos.
-async fn seek_direct(shared: &Shared, live: Option<Arc<Link>>, decides: bool, tried: &mut u32) {
+async fn seek_direct(
+    shared: &Shared,
+    live: Option<Arc<Link>>,
+    decides: bool,
+    detours: &mut Detours,
+) {
     let Some(link) = live.filter(|_| decides) else {
         return std::future::pending().await;
     };
-    let (mut direct, mut relayed) = (Instant::now(), Instant::now());
+    let detour = shared.timing.detour;
+    let silent = || link.silent(shared.now_us()) >= shared.timing.quiet;
+    // Desde quando está direto, desde quando está no intermediário sem procurar, e a última vez
+    // que olhou a rede deste PC.
+    let (mut direct, mut waited, mut looked) = (Instant::now(), Instant::now(), None);
     loop {
         tokio::time::sleep(TICK).await;
-        if link.silent(shared.now_us()) >= shared.timing.quiet {
-            (direct, relayed) = (Instant::now(), Instant::now());
-        } else if !link.numbers().relayed {
-            relayed = Instant::now();
-            // Um direto que cai logo de novo não zera a espera.
-            if direct.elapsed() >= DETOUR * 6 {
-                *tried = 0;
-            }
-        } else {
-            direct = Instant::now();
-            if *tried < MAX_DETOURS && relayed.elapsed() >= DETOUR * 2u32.pow(*tried) {
-                *tried += 1;
-                knock(shared, &link, *tried).await;
-            }
+        if silent() {
+            (direct, waited) = (Instant::now(), Instant::now());
+            continue;
         }
+        if !link.numbers().relayed {
+            waited = Instant::now();
+            // Um direto que cai logo de novo não zera a espera.
+            if direct.elapsed() >= detour * 6 {
+                detours.tried = 0;
+            }
+            continue;
+        }
+        direct = Instant::now();
+        if looked.is_none_or(|at: Instant| at.elapsed() >= LOOK) {
+            looked = Some(Instant::now());
+            detours.follow_network(link::public_addresses(&shared.endpoint));
+        }
+        // Quem acabou de entrar é procurado por todos os outros: a primeira vez de cada um sai um
+        // pouco depois da do vizinho.
+        let apart = if detours.tried == 0 {
+            shared.timing.between / 4 * shared.slot(&link.key())
+        } else {
+            Duration::ZERO
+        };
+        if !detours.is_due(waited.elapsed().saturating_sub(apart), detour) {
+            continue;
+        }
+        // Quem sai do canal no meio larga a vez.
+        let mut turn = shared.seeking.lock().await;
+        if let Some(last) = *turn {
+            tokio::time::sleep_until((last + shared.timing.between).into()).await;
+        }
+        // Enquanto esperava a vez, pode ter ido pro direto.
+        if link.numbers().relayed && !silent() {
+            *turn = Some(Instant::now());
+            detours.tried += 1;
+            #[cfg(test)]
+            let _noted = Search::begin(shared, &link);
+            knock(shared, &link, detours.tried).await;
+            waited = Instant::now();
+        }
+    }
+}
+
+/// Anota uma procura, também quando ela é interrompida.
+#[cfg(test)]
+struct Search<'a>(&'a Shared, usize);
+
+#[cfg(test)]
+impl<'a> Search<'a> {
+    fn begin(shared: &'a Shared, link: &Link) -> Self {
+        let mut all = shared.searches.lock().unwrap();
+        all.push((link.key(), Instant::now(), None));
+        Self(shared, all.len() - 1)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Search<'_> {
+    fn drop(&mut self) {
+        self.0.searches.lock().unwrap()[self.1].2 = Some(Instant::now());
     }
 }
 
@@ -1465,19 +1585,24 @@ async fn knock(shared: &Shared, link: &Link, time: u32) {
         }
     };
     let opened = Instant::now();
-    while link.numbers().relayed && opened.elapsed() < SEEKING && conn.close_reason().is_none() {
+    while link.numbers().relayed
+        && opened.elapsed() < shared.timing.seeking
+        && conn.close_reason().is_none()
+    {
         tokio::time::sleep(TICK).await;
     }
     conn.close(code::DUPLICATE.into(), b"");
-    let (v4, v6) = link::public_addresses(&shared.endpoint);
+    let (v4, v6): (Vec<_>, Vec<_>) = link::public_addresses(&shared.endpoint)
+        .into_iter()
+        .partition(IpAddr::is_ipv4);
     tracing::info!(
         com = %short_id(&link.who),
         vez = time,
         achou = !link.numbers().relayed,
         ms = start.elapsed().as_millis() as u64,
         // O que este PC tem pra oferecer, sem dizer qual é.
-        publicos_ipv4 = v4,
-        publicos_ipv6 = v6,
+        publicos_ipv4 = v4.len(),
+        publicos_ipv6 = v6.len(),
         procuras_do_iroh = shared.endpoint.metrics().socket.holepunch_attempts.get(),
         "procurei o caminho direto"
     );
@@ -1552,5 +1677,56 @@ impl Shared {
 impl Shared {
     pub(super) fn link_with(&self, key: &PublicKey) -> Option<Arc<Link>> {
         self.state.lock().unwrap().people.get(key)?.link.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn as_procuras_se_espacam_e_acabam() {
+        let first = Duration::from_secs(5);
+        let mut detours = Detours::default();
+        let mut waits = Vec::new();
+        let mut waited = 0;
+        for _ in 0..10_000 {
+            waited += 1;
+            if detours.is_due(Duration::from_secs(waited), first) {
+                detours.tried += 1;
+                waits.push(waited);
+                waited = 0;
+            }
+        }
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160]);
+    }
+
+    #[test]
+    fn so_uma_rede_nova_recomeca_a_conta() {
+        let ip = |n: u8| IpAddr::from([203, 0, 113, n]);
+        let mut detours = Detours::default();
+        let mut after = |ips: &[u8]| {
+            detours.tried = 6;
+            detours.follow_network(ips.iter().map(|n| ip(*n)));
+            detours.tried
+        };
+        assert_eq!(after(&[]), 6);
+        assert_eq!(after(&[1]), 6, "a primeira que se conhece não é troca");
+        assert_eq!(after(&[]), 6, "um endereço que sumiu por um tempo");
+        assert_eq!(after(&[1]), 6, "e voltou");
+        assert_eq!(after(&[2]), 0);
+    }
+
+    #[test]
+    fn ninguem_e_de_duas_duplas_na_mesma_vez() {
+        assert_eq!(slot_of(0, 1, 2), 0, "só com dois não se espera à toa");
+        for people in 3..=12 {
+            for me in 0..people {
+                let others = (0..people).filter(|other| *other != me);
+                let slots: HashSet<_> = others.map(|other| slot_of(me, other, people)).collect();
+                assert_eq!(slots.len(), people - 1);
+                assert!(slots.iter().all(|slot| (*slot as usize) < people));
+            }
+        }
     }
 }

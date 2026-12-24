@@ -1142,3 +1142,179 @@ async fn de_onde_vem_os_restos_nesta_rede() {
     println!("servidor de reserva pronto: {relay}");
     me.close().await;
 }
+
+/// Uma pessoa ligada a cada uma das outras, que só se acham pelo intermediário. `first`: é ela quem
+/// liga pros outros; senão, os outros é que ligam.
+async fn only_relayed(
+    mut keys: Vec<SecretKey>,
+    first: bool,
+    timing: Timing,
+    relay: &Relay,
+) -> (Pc, Vec<Pc>) {
+    let mine = if first {
+        Some(keys.remove(0))
+    } else {
+        keys.pop()
+    };
+    let ana = Pc::open_with(mine.unwrap(), V4, timing, transport_config(), Some(relay)).await;
+    let mut all = Vec::new();
+    for key in keys {
+        all.push(Pc::open_with(key, V6, timing, transport_config(), Some(relay)).await);
+    }
+    for (n, pc) in all.iter().enumerate() {
+        for (me, other) in [(&ana, pc), (pc, &ana)] {
+            let at = EndpointAddr::new(other.endpoint.id()).with_relay_url(relay.url());
+            me.lookup.add_endpoint_info(at);
+            me.see(&other.id(), true, Some("geral"));
+        }
+        // Os outros se veem na lista, mas aqui só conta a conversa com ela.
+        for (_, other) in all.iter().enumerate().filter(|(m, _)| *m != n) {
+            pc.see(&other.id(), true, Some("geral"));
+        }
+    }
+    for me in all.iter().chain([&ana]) {
+        me.enter(Some("geral"));
+        me.media.start(Track::Sound(SoundTrack::Voice));
+    }
+    wait("todos conectarem", PATIENCE, || {
+        all.iter().all(|pc| pc.is_up(&ana) && ana.is_up(pc))
+    })
+    .await;
+    (ana, all)
+}
+
+/// Uma pessoa com sete outras, todas pelo intermediário e com o canal dela quase cheio só de voz.
+/// Devolve a pior voz de cada segundo, em ms: a que sai dela e a que chega nela. `first`: é ela quem
+/// liga pros outros; senão, os outros é que ligam.
+async fn full_channel(first: bool, detour: Duration, secs: usize) -> [Vec<u64>; 2] {
+    let _alone = MEASURING.lock().await;
+    let relay = Relay::open(Limits {
+        bps: 800_000,
+        delay: Duration::from_millis(30),
+    });
+    let timing = Timing {
+        detour,
+        ..Timing::default()
+    };
+    let (ana, all) = only_relayed(keys::<8>().into(), first, timing, &relay).await;
+    let clock = Instant::now();
+    let mut worst = [vec![0; secs], vec![0; secs]];
+    let mut ticker = tokio::time::interval(Duration::from_millis(20));
+    while clock.elapsed() < Duration::from_secs(secs as u64) {
+        ticker.tick().await;
+        let now = clock.elapsed().as_micros() as u64;
+        for pc in all.iter().chain([&ana]) {
+            let _ = pc.media.send_sound(SoundTrack::Voice, say(now, &[1; 100]));
+        }
+        let now = clock.elapsed().as_micros() as u64;
+        let mut note = |way: usize, packets: Vec<SoundPacket>| {
+            for packet in packets {
+                let at = (packet.time_us / 1_000_000) as usize;
+                let late = now.saturating_sub(packet.time_us) / 1_000;
+                if let Some(worst) = worst[way].get_mut(at) {
+                    *worst = late.max(*worst);
+                }
+            }
+        };
+        for pc in &all {
+            note(0, pc.hear());
+        }
+        note(1, ana.hear());
+    }
+    worst
+}
+
+/// Quanto a procura do caminho direto atrasa a voz com o canal cheio.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_da_procura_com_o_canal_cheio() {
+    for first in [true, false] {
+        for (name, detour) in [
+            ("sem procura", Duration::from_secs(3_600)),
+            ("com procura", Timing::default().detour),
+        ] {
+            let [out, back] = full_channel(first, detour, 45).await;
+            println!("| liga: {first} | {name} | sai {out:?} | chega {back:?} |");
+        }
+    }
+}
+
+/// Com o canal cheio só de voz, procurar com todos de uma vez atrasava a voz meio segundo. Vale pra
+/// quem procura e pra quem é procurado por todos.
+#[tokio::test(flavor = "multi_thread")]
+async fn procurar_o_caminho_direto_nao_atrasa_a_voz_com_o_canal_cheio() {
+    for first in [true, false] {
+        let [out, back] = full_channel(first, Timing::default().detour, 20).await;
+        println!("liga: {first} | sai {out:?} | chega {back:?}");
+        // Os primeiros segundos são de quando todos entram.
+        let worst = out.iter().chain(&back[..]).max().unwrap();
+        let after = out[4..].iter().chain(&back[4..]).max().unwrap();
+        assert!(*after < 250, "{after} ms, e {worst} ao entrar");
+    }
+}
+
+/// Uma pessoa por vez, com espaço entre elas, esperando cada vez mais, sem esquecer ninguém, e um dia
+/// para.
+#[tokio::test(flavor = "multi_thread")]
+async fn as_procuras_com_varias_pessoas_tem_limite_e_nao_se_juntam() {
+    let relay = Relay::open(FREE);
+    let timing = Timing {
+        detour: Duration::from_millis(100),
+        between: Duration::from_millis(300),
+        seeking: Duration::from_millis(100),
+        ..Timing::default()
+    };
+    let (ana, all) = only_relayed(keys::<4>().into(), true, timing, &relay).await;
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    let searches = ana.media.shared.searches.lock().unwrap().clone();
+    for two in searches.windows(2) {
+        let ((_, before, end), (_, start, _)) = (two[0], two[1]);
+        assert!(end.unwrap() <= start, "duas ao mesmo tempo");
+        assert!(start - before >= timing.between, "uma colada na outra");
+    }
+    for pc in &all {
+        let mine = searches
+            .iter()
+            .filter(|(who, ..)| who == pc.endpoint.id().as_bytes());
+        let mine: Vec<_> = mine.collect();
+        assert_eq!(mine.len(), 6, "de {}", searches.len());
+        for (n, two) in mine.windows(2).enumerate() {
+            let rest = two[1].1 - two[0].2.unwrap();
+            assert!(
+                rest >= timing.detour * (2 << n),
+                "a {}ª esperou {rest:?}",
+                n + 2
+            );
+        }
+    }
+    assert!(ana.downs().is_empty());
+}
+
+/// Quem sai do canal no meio da procura não leva a vez dos outros.
+#[tokio::test(flavor = "multi_thread")]
+async fn quem_sai_no_meio_da_procura_passa_a_vez() {
+    let relay = Relay::open(FREE);
+    let timing = Timing {
+        detour: Duration::from_millis(100),
+        between: Duration::from_millis(200),
+        seeking: Duration::from_secs(60),
+        ..Timing::default()
+    };
+    let (ana, _all) = only_relayed(keys::<4>().into(), true, timing, &relay).await;
+    let searches = || ana.media.shared.searches.lock().unwrap().clone();
+    for n in 0..3 {
+        wait("procurar o próximo", Duration::from_secs(4), || {
+            searches().len() == n + 1
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let all = searches();
+        assert!(all.len() == n + 1 && all[n].2.is_none(), "{all:?}");
+        let who = iroh::PublicKey::from_bytes(&all[n].0).unwrap().to_z32();
+        ana.see(&who, true, None);
+    }
+    wait("largar a última", Duration::from_secs(1), || {
+        searches()[2].2.is_some()
+    })
+    .await;
+}
