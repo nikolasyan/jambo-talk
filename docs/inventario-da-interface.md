@@ -384,6 +384,8 @@ Novos, que a 0.1.3 não tinha:
 | Câmera ou tela parou de ir pra alguém | `video_parado_e_o_pior_aviso` |
 | Só a versão leve, por estar no intermediário | `pelo_intermediario_vai_a_leve_com_o_motivo_e_o_aviso_some_quando_melhora` |
 | Desliguei a conexão com alguém que mandava dado estragado | `dado_estragado_avisa_uma_vez` |
+| Sua tela está indo sem som (o som dela não abriu neste PC) | `tela_sem_som_diz_o_motivo_ate_fechar_ou_parar` |
+| O ícone perto do relógio não apareceu | programa |
 | A placa de vídeo reiniciou | regra |
 | Sua voz não está saindo (a compressão falhou) | regra |
 | A galera pode ouvir o som do seu PC (o eco só tira a voz da galera) | regra |

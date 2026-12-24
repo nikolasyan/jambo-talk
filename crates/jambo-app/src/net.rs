@@ -522,7 +522,7 @@ mod tests {
     fn o_diagnostico_fala_portugues_de_leigo() {
         let state = [CheckState::Ok, CheckState::Failed, CheckState::Pending];
         for check in state {
-            let mut dropped = report(NetStatus::Dropped);
+            let mut dropped = report(NetStatus::Offline);
             (dropped.dht, dropped.relay, dropped.dht_nodes) = (check, check, 12);
             dropped.reconnects = 1;
             dropped.last_error = Some("gossip: os error 10054".into());
