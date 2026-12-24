@@ -63,6 +63,10 @@ const HOLD: Duration = Duration::from_secs(5);
 const STOPPED: Duration = Duration::from_secs(5);
 const TURN: Duration = Duration::from_secs(1);
 
+/// Com esta parte da taxa pra cima, a imagem segue no mesmo tamanho e quadros por segundo, só um
+/// pouco menos nítida quando tudo se mexe.
+const FINE: f64 = 0.5;
+
 /// Com várias pessoas, quem já deu fila gastando até tantas vezes o mínimo das duas imagens só
 /// volta a receber as duas com esta parte da subida de folga. Sem isso a voz espera mais.
 const NEAR: f64 = 1.4;
@@ -267,6 +271,9 @@ pub struct Plan {
     pub cut: Option<CutReason>,
     /// Uma imagem que a pessoa quer está parada há uns segundos, pelo motivo de `cut`.
     pub stopped: bool,
+    /// Quem recebe nota a diferença: a imagem parou, foi pra leve ou está com menos de metade da
+    /// taxa. Pelo servidor do meio do caminho, a leve é o esperado e não conta.
+    pub visible: bool,
 }
 
 /// O limite de uma pessoa.
@@ -427,6 +434,9 @@ impl Pace {
         self.ceiling = self.ceiling.filter(|(_, until)| now < *until);
         if first == VOICE {
             self.bps = VOICE as f64; // Nada pra mandar: da próxima vez começa de baixo.
+            if self.ceiling.is_none() && !recent(self.fell, TOO_SOON) {
+                self.fell = None; // E começar de baixo não é a internet que piorou.
+            }
             return;
         }
         if self.bps < first as f64 {
@@ -679,10 +689,30 @@ impl Budget {
                 sends,
                 cut,
                 stopped,
+                visible: cut.is_some() && self.is_visible(ask, sends),
             };
             plans.insert((*id).clone(), plan);
         }
         plans
+    }
+
+    /// Quem recebe isto no lugar do que pediu nota a diferença?
+    fn is_visible(&self, ask: &Ask, sends: Sends) -> bool {
+        let videos = [
+            (Video::Cam, ask.cam, sends.cam),
+            (Video::Screen, ask.screen, sends.screen),
+        ];
+        videos.into_iter().any(|(kind, good, level)| {
+            let Some(good) = good else {
+                return false;
+            };
+            let light = light_of(kind, good);
+            let hoped = if ask.relayed { light } else { good };
+            let rate = self.rates.get(&(kind, level)).copied().unwrap_or(0);
+            level == Level::Off
+                || level == Level::Light && hoped != light
+                || (rate as f64) < f64::from(hoped.bitrate) * FINE
+        })
     }
 
     /// A taxa de uma compressão, que é uma só pra todos que recebem ela: a menor entre os que

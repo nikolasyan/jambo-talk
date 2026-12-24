@@ -1,7 +1,11 @@
 //! O que vai pra cada um, ligações, versões e gente demais.
 
 use super::world::*;
-use crate::{problems::ProblemId, settings::Quality, *};
+use crate::{
+    problems::ProblemId,
+    settings::{Prefs, Quality},
+    *,
+};
 
 const NAMES: [&str; 7] = ["ana", "bia", "caio", "davi", "edu", "fabi", "gui"];
 
@@ -300,4 +304,119 @@ fn jambo_so_de_quem_esta_no_canal_com_ponto_valido_e_sem_enxurrada() {
     let tossed = |e: &&Effect| matches!(e, Effect::Toss(_));
     let count = w.effects.iter().filter(tossed).count();
     assert_eq!(count, 1, "um só, pra todo mundo");
+}
+
+/// Só a tela, em 1080p, pra ana, com a internet que cada segundo disser.
+fn screen_to_ana() -> World {
+    let mut w = World::with(Prefs {
+        screen_quality: Quality::Alta,
+        ..Prefs::default()
+    });
+    w.enter();
+    w.presence(vec![here("ana")]);
+    w.up(&["ana"]);
+    w.tells("ana", false, &[]);
+    w.share();
+    w
+}
+
+/// Passa esses segundos com essa banda, sem fila nem perda. Devolve quantas vezes o aviso de
+/// menos qualidade apareceu, contando se ele já estava na tela.
+fn seconds(w: &mut World, mbps: f64, secs: u32) -> u32 {
+    let shown = |w: &World| w.alerts().contains(&ProblemId::VideoReduced);
+    let mut times = 0;
+    for _ in 0..secs {
+        let before = shown(w);
+        let measure = Measure {
+            up_bps: Some((mbps * 1e6) as u64),
+            rtt_ms: Some(40.0),
+            queue_ms: Some(1.0),
+            loss: Some(0.0),
+            ..Measure::default()
+        };
+        w.on(Event::Measure {
+            id: "ana".into(),
+            measure,
+            numbers: links::LinkNumbers::default(),
+        });
+        w.run(1000);
+        times += u32::from(!before && shown(w));
+    }
+    times
+}
+
+/// A banda que o registro da primeira chamada anotou, de 10 em 10 s, das 14:15:36 às 14:20:46.
+/// Nem fila nem perda, e a tela seguiu a 30 quadros por segundo. O app avisou 4 vezes até aí.
+const FIRST_CALL: [f64; 32] = [
+    2.28, 4.16, 10.13, 10.13, 11.54, 11.54, 11.54, 12.09, 3.85, 10.62, 14.30, 14.30, 14.92, 14.92,
+    14.92, 9.59, 10.90, 11.36, 2.24, 5.70, 11.33, 12.36, 4.97, 9.40, 1.79, 3.71, 4.91, 5.77, 6.00,
+    9.11, 2.01, 3.96,
+];
+
+#[test]
+fn a_internet_da_primeira_chamada_nao_repete_o_aviso() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 2.0, 40);
+    let mut times = Vec::new();
+    for mbps in FIRST_CALL {
+        times.push(seconds(&mut w, mbps, 10));
+        println!("{mbps} {:?} {}", w.encode[&Video::Screen], w.alerts().len());
+    }
+    assert!(times.iter().sum::<u32>() <= 1, "{times:?}");
+}
+
+#[test]
+fn queda_longa_avisa_uma_vez_e_o_aviso_sai_quando_a_imagem_volta() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 20.0, 60);
+    assert!(w.alerts().is_empty());
+    assert_eq!(seconds(&mut w, 1.0, 10), 0, "ainda pode ser um soluço");
+    assert_eq!(seconds(&mut w, 1.0, 20), 1);
+    assert_eq!(seconds(&mut w, 1.0, 300), 0, "fica na tela, sem repetir");
+    assert_eq!(w.alerts(), [ProblemId::VideoReduced]);
+    seconds(&mut w, 20.0, 60);
+    assert!(w.alerts().is_empty());
+}
+
+#[test]
+fn oscilacao_nao_avisa_e_depois_de_um_aviso_so_uma_queda_longa_avisa_de_novo() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 20.0, 60);
+    for _ in 0..10 {
+        assert_eq!(seconds(&mut w, 1.5, 5), 0);
+        assert_eq!(seconds(&mut w, 20.0, 40), 0);
+    }
+    assert_eq!(seconds(&mut w, 1.0, 40), 1);
+    seconds(&mut w, 20.0, 90);
+    assert!(w.alerts().is_empty());
+    // Já foi dito há pouco: mais uma queda parecida não repete.
+    assert_eq!(seconds(&mut w, 1.0, 40), 0);
+    seconds(&mut w, 20.0, 90);
+    // Mas uma séria e longa nunca fica calada.
+    assert_eq!(seconds(&mut w, 1.0, 90), 1);
+}
+
+#[test]
+fn piora_que_ninguem_nota_nao_avisa_e_ver_numeros_segue_dizendo() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 20.0, 60);
+    // Cabe quase tudo: a imagem segue em 1080p, com um pouco menos de taxa.
+    assert_eq!(seconds(&mut w, 3.2, 300), 0);
+    assert_eq!(w.sends["ana"].screen, Level::Good);
+    assert_eq!(w.app.limited("ana", Video::Screen), Some(links::Limit::Internet));
+}
+
+#[test]
+fn abrir_a_tela_de_novo_depois_de_uma_queda_antiga_nao_e_internet_ruim() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 20.0, 60);
+    seconds(&mut w, 1.0, 5);
+    seconds(&mut w, 20.0, 90);
+    let state = PeerState::default();
+    w.on(Event::Peer { id: "ana".into(), state });
+    seconds(&mut w, 20.0, 10);
+    w.tells("ana", false, &[]);
+    seconds(&mut w, 20.0, 4);
+    assert_eq!(w.sends["ana"].screen, Level::Light, "está só começando");
+    assert_eq!(w.app.limited("ana", Video::Screen), None);
 }

@@ -57,8 +57,17 @@ const SLOW_PART: f32 = 0.75;
 /// Lembrar de ligar o som na tela é uma dica: some sozinha.
 const HINT: Duration = Duration::from_secs(12);
 
-/// Quanto o corte de vídeo tem que durar pra virar aviso.
+/// Quanto o vídeo pelo servidor do meio do caminho tem que durar pra virar aviso.
 const CUT_NOTICE: Duration = Duration::from_secs(5);
+
+/// Quanto tempo pior, a ponto de se notar, até avisar que o vídeo vai com menos qualidade. De um
+/// engasgo curto a imagem costuma se refazer antes disto.
+const REDUCED_NOTICE: Duration = Duration::from_secs(20);
+/// O mesmo, se já foi dito há pouco: só uma queda bem mais longa é novidade.
+const REDUCED_AGAIN: Duration = Duration::from_secs(60);
+const REDUCED_RECENT: Duration = Duration::from_secs(10 * 60);
+/// Quanto tempo boa até o aviso sair: assim ele não pisca com a internet indo e voltando.
+const REDUCED_OVER: Duration = Duration::from_secs(10);
 
 const LOG_EVERY: Duration = Duration::from_secs(10);
 
@@ -347,6 +356,51 @@ pub struct Picker {
     until: Duration,
 }
 
+/// Quando dizer que o vídeo vai com menos qualidade. O tempo ruim soma e o bom desconta: uma
+/// internet que vai e volta só avisa se passar a maior parte do tempo ruim.
+#[derive(Debug, Default)]
+struct Reduced {
+    /// Como estava na última conta, e quando foi.
+    bad: bool,
+    at: Duration,
+    worn: Duration,
+    shown: bool,
+    /// Quando o último aviso saiu.
+    ended: Option<Duration>,
+}
+
+impl Reduced {
+    /// Devolve se é pra estar avisando.
+    fn step(&mut self, bad: bool, now: Duration) -> bool {
+        let passed = now.saturating_sub(std::mem::replace(&mut self.at, now));
+        let recent = self.ended.is_some_and(|at| now < at + REDUCED_RECENT);
+        let most = match (self.shown, recent) {
+            (true, _) => REDUCED_OVER,
+            (false, true) => REDUCED_AGAIN,
+            (false, false) => REDUCED_NOTICE,
+        };
+        self.worn = if std::mem::replace(&mut self.bad, bad) {
+            (self.worn + passed).min(most)
+        } else {
+            self.worn.saturating_sub(passed)
+        };
+        if !self.shown && self.worn >= most {
+            (self.shown, self.worn) = (true, REDUCED_OVER);
+        } else if self.shown && self.worn.is_zero() {
+            self.stop(now);
+        }
+        self.shown
+    }
+
+    /// Sem vídeo indo pra ninguém, não há o que dizer.
+    fn stop(&mut self, now: Duration) {
+        if std::mem::take(&mut self.shown) {
+            self.ended = Some(now);
+        }
+        (self.bad, self.worn) = (false, Duration::ZERO);
+    }
+}
+
 /// O que está pendente com cada coisa, mostrado em `Call::error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum About {
@@ -472,7 +526,9 @@ pub struct Call {
     /// Como cada pessoa do canal estava na última presença dela.
     last_seen: BTreeMap<PeerId, MemberView>,
     budget: Budget,
-    cut_since: Option<(ProblemId, Duration)>,
+    /// Desde quando alguém recebe pelo servidor do meio do caminho.
+    relay_since: Option<Duration>,
+    reduced: Reduced,
     log_at: Option<Duration>,
     sent: Sent,
 }
@@ -1627,41 +1683,52 @@ impl App {
                 self.cx.send(Effect::Send { to, sends });
             }
         }
-        self.tell_cuts(&plans);
+        let wanted = asks.values().any(|(ask, ..)| ask.cam.or(ask.screen).is_some());
+        self.tell_cuts(&plans, wanted);
         self.call.plans = plans;
     }
 
-    /// Avisa que alguém recebe menos vídeo, se isso durar. Um aviso só: o pior.
-    fn tell_cuts(&mut self, plans: &BTreeMap<PeerId, Plan>) {
-        let cuts = plans.values().filter_map(|plan| {
-            Some(match plan.cut? {
-                CutReason::Held => ProblemId::VideoHeld,
-                _ if plan.stopped => ProblemId::VideoStopped,
-                CutReason::Internet => ProblemId::VideoReduced,
-                CutReason::Relay => ProblemId::VideoRelay,
-            })
-        });
-        let order = [
-            ProblemId::VideoRelay,
-            ProblemId::VideoReduced,
-            ProblemId::VideoHeld,
-            ProblemId::VideoStopped,
-        ];
-        let worst = cuts.max_by_key(|id| order.iter().position(|o| o == id));
-        for id in order.into_iter().filter(|id| Some(*id) != worst) {
-            self.cx.tell(id, false);
-        }
+    /// Avisa que alguém recebe menos vídeo, se dá pra notar e durar. Um aviso só: o pior.
+    fn tell_cuts(&mut self, plans: &BTreeMap<PeerId, Plan>, wanted: bool) {
         let now = self.cx.now;
-        self.call.cut_since = worst.map(|id| match self.call.cut_since {
-            Some((before, since)) if before == id => (id, since),
-            _ => (id, now),
-        });
-        if let Some((id, since)) = self.call.cut_since {
-            // O que parou já esperou o tempo dele.
-            let stopped = matches!(id, ProblemId::VideoStopped | ProblemId::VideoHeld);
-            if stopped || now >= since + CUT_NOTICE {
-                self.cx.tell(id, true);
+        let cut = |why| plans.values().any(|plan| plan.cut == Some(why));
+        let held = cut(CutReason::Held);
+        let stopped = plans
+            .values()
+            .any(|plan| plan.stopped && plan.cut != Some(CutReason::Held));
+        let reduced = if wanted {
+            let bad = |plan: &Plan| plan.visible && plan.cut != Some(CutReason::Relay);
+            self.call.reduced.step(plans.values().any(bad), now)
+        } else {
+            self.call.reduced.stop(now);
+            false
+        };
+        // Pelo servidor vai a leve, mesmo que a internet também tenha piorado um pouco.
+        let relayed = |id: &PeerId| {
+            let link = self.call.links.get(id);
+            link.is_some_and(|link| link.state == LinkState::Relayed)
+        };
+        let relay = plans.iter().any(|(id, p)| p.cut.is_some() && relayed(id));
+        let since = self.call.relay_since.unwrap_or(now);
+        self.call.relay_since = relay.then_some(since);
+        let relay = relay && now >= since + CUT_NOTICE;
+
+        // Do pior pro mais leve. O que parou já esperou o tempo dele.
+        let order = [
+            (ProblemId::VideoStopped, stopped),
+            (ProblemId::VideoHeld, held),
+            (ProblemId::VideoReduced, reduced),
+            (ProblemId::VideoRelay, relay),
+        ];
+        let worst = order.iter().position(|(_, on)| *on);
+        // Primeiro tira os outros.
+        for (i, (id, _)) in order.iter().enumerate() {
+            if Some(i) != worst {
+                self.cx.tell(*id, false);
             }
+        }
+        if let Some(i) = worst {
+            self.cx.tell(order[i].0, true);
         }
     }
 
@@ -1779,7 +1846,7 @@ impl App {
         wakes.extend(call.links.values().filter_map(Link::fresh_until));
         wakes.extend(call.loud.values());
         wakes.extend(call.twice.values());
-        wakes.extend(call.cut_since.map(|(_, since)| since + CUT_NOTICE));
+        wakes.extend(call.relay_since.map(|since| since + CUT_NOTICE));
         wakes.extend(call.note_until);
         wakes.extend(call.log_at);
         wakes.extend(call.sent.media_retry);
