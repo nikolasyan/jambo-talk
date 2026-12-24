@@ -265,6 +265,10 @@ impl Link {
         self.band.lock().unwrap().measured()
     }
 
+    pub(super) fn bandwidth_is_floor(&self) -> bool {
+        self.band.lock().unwrap().is_floor(Instant::now())
+    }
+
     pub(super) fn key(&self) -> [u8; 32] {
         self.key
     }
@@ -490,12 +494,20 @@ impl Link {
         last.is_some_and(|at| now.saturating_duration_since(at) < VIDEO_AGO)
     }
 
-    /// O caminho mudou: nada do que se mediu no outro vale.
-    fn new_path(&self, now_us: u64) {
+    /// O caminho mudou: a fila e a ida e volta são outras. A banda também, a não ser que os dois
+    /// sejam diretos: aí é outro endereço das mesmas duas internets.
+    fn new_path(&self, now_us: u64, both_direct: bool) {
         self.path_since.store(now_us, Ordering::Relaxed);
         *self.queue.lock().unwrap() = QueueMeter::default();
         self.flight.lock().unwrap().new_path();
-        *self.band.lock().unwrap() = Bandwidth::new(Instant::now());
+        {
+            let mut band = self.band.lock().unwrap();
+            if both_direct {
+                band.new_address();
+            } else {
+                *band = Bandwidth::new(Instant::now());
+            }
+        }
         self.numbers.lock().unwrap().queue_out = None;
         self.echoed.notify_waiters();
     }
@@ -1040,6 +1052,7 @@ async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
     let mut route = None;
     let mut last_address = None;
     let mut same_address = false;
+    let mut both_direct = false;
     let mut was_stuck = false;
     loop {
         ticker.tick().await;
@@ -1058,11 +1071,13 @@ async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
             let paths = link.conn.paths();
             numbers.spare = paths.iter().any(|p| !p.is_selected());
             if let Some(path) = paths.iter().find(|p| p.is_selected()) {
+                let before = (numbers.relayed, numbers.nearby);
                 numbers.relayed = path.is_relay();
                 numbers.nearby = match path.remote_addr() {
                     TransportAddr::Ip(at) => is_nearby(at.ip(), &shared.endpoint),
                     _ => false,
                 };
+                both_direct = !numbers.relayed && before == (false, numbers.nearby);
                 numbers.rtt = Some(path.rtt());
                 let id = Some(path.id());
                 moved = path_now
@@ -1101,8 +1116,11 @@ async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
             }
         }
         if moved {
-            tracing::debug!(com = %short_id(&link.who), mesmo_endereco = same_address, "o caminho mudou");
-            link.new_path(shared.now_us());
+            tracing::debug!(com = %short_id(&link.who), mesmo_endereco = same_address, continua_direto = both_direct, "o caminho mudou");
+            // Refeito no mesmo endereço, é o mesmo caminho.
+            if !same_address {
+                link.new_path(shared.now_us(), both_direct);
+            }
         }
 
         // Fora da trava da banda: quem pede quadro-chave pega as duas na outra ordem.

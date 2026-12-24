@@ -823,6 +823,7 @@ impl Shared {
             held: person.gone,
             attempts: person.attempts,
             bandwidth_bps: link.and_then(|l| l.bandwidth()),
+            bandwidth_is_floor: link.is_some_and(|l| l.bandwidth_is_floor()),
             rtt_ms: ms(numbers.and_then(|n| n.rtt)),
             queue_ms: ms(numbers.and_then(|n| n.queue_out)),
             jitter_ms: ms(link.and_then(|l| l.jitter())),

@@ -1318,3 +1318,207 @@ async fn quem_sai_no_meio_da_procura_passa_a_vez() {
     })
     .await;
 }
+
+/// O que aconteceu depois que a tela parada se mexeu.
+#[derive(Debug, Default)]
+struct Woke {
+    /// Voz: atraso de 95 em 100, o pior, e por quanto tempo passou de 100 ms.
+    p95: f64,
+    worst: f64,
+    slow_ms: usize,
+    /// Quanto chegou de vídeo em cada segundo, em Mbps, e o maior tempo sem imagem.
+    video: Vec<f64>,
+    freeze: f64,
+    /// A taxa pedida pelo app quando ela se mexeu.
+    rate: u64,
+}
+
+const TOP: u64 = 4_500_000;
+
+/// Meio minuto de tela quase parada, e de repente ela se mexe toda por `secs`. O app é imitado: sobe
+/// 13% por segundo e respeita a banda medida, como em `budget.rs`.
+async fn wake_the_screen(road: Road, secs: u64) -> Woke {
+    let _alone = MEASURING.lock().await;
+    let back = Road {
+        bps: 50_000_000,
+        ..road
+    };
+    let (ana, beto, _net) = far_pair(Timing::default(), road, back).await;
+    let (ana, beto) = (Arc::new(ana), Arc::new(beto));
+    ana.media.start(Track::Video(VideoTrack::Screen));
+    beto.media
+        .watch(&ana.id(), VideoTrack::Screen, true)
+        .unwrap();
+    const STILL: u64 = 30;
+    let clock = Instant::now();
+    let since = move || clock.elapsed().as_micros() as u64;
+    let speak = {
+        let ana = ana.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                ticker.tick().await;
+                let _ = ana
+                    .media
+                    .send_sound(SoundTrack::Voice, say(since(), &[1; 160]));
+            }
+        })
+    };
+    let rate = Arc::new(Mutex::new(500_000));
+    let app = {
+        let (ana, beto, rate) = (ana.clone(), beto.clone(), rate.clone());
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                ticker.tick().await;
+                let Some(link) = ana.link(&beto) else {
+                    continue;
+                };
+                let mut rate = rate.lock().unwrap();
+                let queue = link.queue_ms.unwrap_or(0);
+                let limit = link.bandwidth_bps.filter(|_| !link.bandwidth_is_floor);
+                let now = *rate as f64;
+                *rate = match limit.map(|bps| bps as f64) {
+                    _ if queue >= 100 => now * 0.5,
+                    _ if queue >= 40 => now * 0.8,
+                    Some(band) if band < now * 0.8 => band * 0.8,
+                    _ if link.bandwidth_bps.is_none() || queue > 15 => now,
+                    limit => (now * 1.13).min(limit.unwrap_or(f64::INFINITY) * 1.1),
+                }
+                .clamp(150_000.0, TOP as f64) as u64;
+            }
+        })
+    };
+    let screen = {
+        let (ana, rate) = (ana.clone(), rate.clone());
+        tokio::spawn(async move {
+            let need = MediaEvent::NeedKeyframe {
+                track: VideoTrack::Screen,
+                layer: Layer::Good,
+            };
+            let mut seen = 0;
+            loop {
+                let moving = clock.elapsed() >= Duration::from_secs(STILL);
+                let fps = if moving { 30 } else { 5 };
+                tokio::time::sleep(Duration::from_millis(1_000 / fps)).await;
+                let asks = ana.count(|e| *e == need);
+                let key = asks > seen;
+                seen = asks;
+                // Um quadro-chave leva uns 0,2 s da taxa, também com a tela parada.
+                let size = match (key, moving) {
+                    (true, _) => *rate.lock().unwrap() / 8 / 5,
+                    (_, true) => *rate.lock().unwrap() / 8 / fps,
+                    _ => 800,
+                };
+                let frame = OutFrame {
+                    time_us: since(),
+                    key,
+                    data: vec![7; size as usize].into(),
+                };
+                let _ = ana.media.send_video(VideoTrack::Screen, Layer::Good, frame);
+            }
+        })
+    };
+    let mut woke = Woke {
+        video: vec![0.0; secs as usize],
+        ..Woke::default()
+    };
+    let (mut late, mut last) = (Vec::new(), None);
+    let sound = beto.media.sound();
+    while clock.elapsed() < Duration::from_secs(STILL + secs) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let now = since();
+        let mut frames = Vec::new();
+        drain_video(&beto, &mut frames);
+        let packets = std::iter::from_fn(|| sound.try_next().ok().flatten());
+        let packets = packets.map(|p| (now.saturating_sub(p.time_us)) as f64 / 1e3);
+        if now < STILL * 1_000_000 {
+            packets.for_each(drop);
+            woke.rate = *rate.lock().unwrap();
+            continue;
+        }
+        late.extend(packets);
+        let bytes: usize = frames.iter().map(|f| f.data.len()).sum();
+        let at = (now / 1_000_000 - STILL) as usize;
+        if let Some(video) = woke.video.get_mut(at) {
+            *video += bytes as f64 * 8.0 / 1e6;
+        }
+        let gap = (now - *last.get_or_insert(now)) as f64 / 1e6;
+        woke.freeze = woke.freeze.max(gap);
+        if !frames.is_empty() {
+            last = Some(now);
+        }
+    }
+    for task in [speak, app, screen] {
+        task.abort();
+    }
+    woke.slow_ms = late.iter().filter(|ms| **ms > 100.0).count() * 20;
+    late.sort_by(f64::total_cmp);
+    woke.p95 = late[(late.len() - 1) * 95 / 100];
+    woke.worst = late[late.len() - 1];
+    for video in &mut woke.video {
+        *video = (*video * 10.0).round() / 10.0;
+    }
+    woke
+}
+
+/// `cargo test -p jambo-core -- --ignored bancada_da_tela_que_acorda --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_da_tela_que_acorda() {
+    for mbps in [1, 2, 5, 100] {
+        let woke = wake_the_screen(home(mbps, 0.0), 20).await;
+        println!("| {mbps} Mbps | {woke:?} |");
+    }
+}
+
+/// O iroh procura caminhos de minuto em minuto, e troca entre os endereços diretos da mesma pessoa.
+/// A internet dos dois é a mesma: o que se mediu continua valendo.
+#[tokio::test(flavor = "multi_thread")]
+async fn trocar_de_endereco_direto_nao_zera_a_banda() {
+    let (ana, beto, net, _relay) = two_ways(true).await;
+    net.both(|road| road.delay = Duration::from_millis(20));
+    let (ana, beto) = (Arc::new(ana), Arc::new(beto));
+    ana.media.start(Track::Video(VideoTrack::Screen));
+    beto.media
+        .watch(&ana.id(), VideoTrack::Screen, true)
+        .unwrap();
+    let screen = Fake {
+        fps: 30,
+        bps: 3_000_000,
+        key_times: 4,
+        layer: Layer::Good,
+    };
+    let screen = tokio::spawn(screen.run(ana.clone(), Instant::now()));
+    let band = || ana.link(&beto).and_then(|link| link.bandwidth_bps);
+    wait("medir a banda", PATIENCE, || {
+        band().is_some_and(|bps| bps > 4_000_000)
+    })
+    .await;
+    let conn = ana.link_now(&beto).conn.clone();
+    let path = || {
+        conn.paths()
+            .iter()
+            .find(|p| p.is_selected())
+            .map(|p| p.id())
+    };
+    let first = path();
+    // Outro endereço dos dois, mais perto.
+    let near = Net::open(ana.addr(), beto.addr(), Road::GOOD, Road::GOOD);
+    ana.endpoint.add_external_addr(near.for_v6).await;
+    beto.endpoint.add_external_addr(near.for_v4).await;
+    let start = Instant::now();
+    let mut least = u64::MAX;
+    let mut changed = None;
+    while start.elapsed() < Duration::from_secs(8) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        least = least.min(band().unwrap_or(0));
+        if path().is_some() && path() != first {
+            changed.get_or_insert(start.elapsed());
+        }
+    }
+    screen.abort();
+    println!("outro caminho em {changed:?}; a menor banda foi {least}");
+    assert!(changed.is_some(), "o caminho não mudou");
+    assert!(least > 3_000_000, "caiu pra {least}");
+}

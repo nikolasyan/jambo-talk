@@ -310,6 +310,8 @@ pub struct Measure {
     /// Quanto dá pra mandar pra essa pessoa, em bits por segundo. `None` até haver medida de
     /// verdade: sem ela, só vai a voz.
     pub up_bps: Option<u64>,
+    /// `up_bps` é só um piso: nada mostrou até onde a internet vai, porque a imagem usa pouco.
+    pub up_floor: bool,
     pub rtt_ms: Option<f32>,
     /// Quanto o que sai daqui espera numa fila do caminho.
     pub queue_ms: Option<f32>,

@@ -54,6 +54,8 @@ struct Path {
     waiting: f64,
     /// Sem vídeo passando, o `jambo-core` não mede a banda.
     video: bool,
+    /// Quanto da taxa a imagem usa, de 0 a 1. Uma tela parada usa quase nada.
+    busy: f64,
 }
 
 struct Sim {
@@ -86,6 +88,7 @@ impl Sim {
             bytes: 0,
             waiting: 0.0,
             video: false,
+            busy: 1.0,
         };
         Self {
             now,
@@ -112,6 +115,7 @@ impl Sim {
             let queue = ((self.up_queue / self.up + path.queue / path.down) * 1000.0) as f32;
             let m = Measure {
                 up_bps: path.band.measured(),
+                up_floor: path.band.is_floor(self.now),
                 rtt_ms: Some(40.0 + queue),
                 queue_ms: measured.then_some(queue),
                 loss: Some(0.0),
@@ -135,7 +139,7 @@ impl Sim {
         let mut out = Vec::new();
         for (path, (sound, video)) in self.paths.iter_mut().zip(sent) {
             path.video = *video > 0.0;
-            path.waiting += video * 0.1;
+            path.waiting += video * path.busy * 0.1;
             let most = path.band.bps() as f64;
             let go = if self.paced {
                 path.waiting.min(path.band.pace() as f64 * 0.1)
@@ -621,5 +625,60 @@ fn com_duas_pessoas_a_camera_tambem_chega_logo() {
         sim.run(2);
         let all = sim.plans.values().all(|p| p.sends.cam != Level::Off);
         assert!(all, "{mbps} Mbps");
+    }
+}
+
+/// Uma tela parada ou um documento usa bem menos que a taxa. Isso não pode parecer falta de
+/// internet, e a imagem não pode ficar presa na leve.
+#[test]
+fn imagem_que_usa_pouco_tambem_chega_na_melhor() {
+    for ask in [cam(Quality::Alta), screen(Quality::Media), both()] {
+        for busy in [0.01, 0.1, 0.3, 0.5, 0.7] {
+            let mut sim = Sim::new(1, ask, 100.0 * MBPS, true);
+            sim.paths[0].busy = busy;
+            let secs = sim.until_full(40);
+            println!("usa {busy}: tudo em {secs:?} s, {:?}", sim.sent(0));
+            assert!(secs.is_some(), "usa {busy}, {ask:?}");
+            for _ in 0..180 {
+                sim.second();
+                assert!(sim.all_full(), "tem que ficar");
+            }
+            // E quando a tela se mexe toda, segue inteira.
+            sim.paths[0].busy = 1.0;
+            for _ in 0..60 {
+                sim.second();
+                assert!(sim.all_full(), "usa {busy}, {ask:?}");
+            }
+            assert_eq!(sim.slow, (0, 0));
+        }
+    }
+}
+
+/// O mesmo numa internet curta: a tela parada não prova que cabe, e quando ela se mexe a voz não
+/// pode pagar por isso.
+#[test]
+fn tela_parada_que_se_mexe_numa_internet_curta_nao_segura_a_voz() {
+    for ask in [screen(Quality::Media), both()] {
+        for mbps in [1.0, 2.0, 5.0] {
+            let mut sim = Sim::new(1, ask, mbps * MBPS, true);
+            let mut stopped = 0;
+            for _ in 0..20 {
+                sim.paths[0].busy = 0.05;
+                sim.run(30);
+                sim.paths[0].busy = 1.0;
+                for _ in 0..30 {
+                    sim.second();
+                    stopped += u32::from(sim.plans["p0"].sends.screen == Level::Off);
+                }
+            }
+            println!(
+                "{mbps} Mbps: voz {:?}, pior {:.0} ms, {stopped} s sem tela",
+                sim.slow,
+                sim.worst * 1e3
+            );
+            assert!(sim.slow.1 <= 500, "{mbps} Mbps: {:?}", sim.slow);
+            assert!(sim.slow.0 <= 20 * 500, "{mbps} Mbps: {:?}", sim.slow);
+            assert!(stopped <= 20, "{mbps} Mbps: {stopped} s sem tela");
+        }
     }
 }

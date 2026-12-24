@@ -212,17 +212,23 @@ pub struct LinkView {
     /// Quanto dá pra mandar pra essa pessoa, somando tudo.
     ///
     /// - **Vazio** até haver medida de verdade: com vídeo passando por uns 0,5 s. Só com voz
-    ///   não há medida. Volta a ficar vazio numa conexão nova e quando o caminho troca (direto
-    ///   ou intermediário).
-    /// - **Nasce** em 2 vezes o que passou, ou em 85% disso se já fez fila.
+    ///   não há medida. Volta a ficar vazio numa conexão nova e quando o caminho troca entre
+    ///   direto e intermediário. De um endereço direto pra outro, continua valendo.
+    /// - **Nasce** em 2 vezes o que passou, e pelo menos em 1 Mbps, ou em 85% do que passou se já
+    ///   fez fila.
     /// - **Cresce** enquanto o vídeo usa mais da metade da parte dele (ela menos 80 kbps), a fila
-    ///   está abaixo de 20 ms e a perda é pouca: 1,6 vez por segundo até descer pela primeira vez. Depois disso começa
+    ///   está abaixo de 20 ms e a perda é pouca: 4 vezes por segundo até descer pela primeira vez. Depois disso começa
     ///   em 5% por segundo e acelera até 50%. Então nunca passa muito de 2 vezes o que sai.
     /// - **Desce** direto pra 85% do que está chegando assim que passa de 40 ms de fila.
     /// - **Sem vídeo saindo** fica parada no último valor.
     ///
     /// Use até 80% dela: o resto é folga pra voz e pros quadros-chave.
     pub bandwidth_bps: Option<u64>,
+    /// `bandwidth_bps` é só um piso: nada mostrou até onde o caminho vai. Acontece quando a imagem
+    /// usa pouco, como numa tela parada, e aí a conta não sobe por falta de prova. Dá pra pedir
+    /// mais, de olho em `queue_ms` e `loss_out`: o vídeo sai daqui num ritmo que cresce aos poucos,
+    /// e volta a ser falso assim que aparece fila, perda ou atraso, por uns 10 s.
+    pub bandwidth_is_floor: bool,
     /// Ida e volta até ela.
     pub rtt_ms: Option<u32>,
     /// Quanto o que eu mando está esperando em fila no caminho. É o que atrasa a voz.
