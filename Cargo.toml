@@ -23,6 +23,10 @@ opt-level = "s"
 panic = "abort"
 strip = true
 
+# Só o bastante pra dizer a linha de uma falha: compila mais rápido e ocupa bem menos disco.
+[profile.dev]
+debug = "line-tables-only"
+
 # Contas de som pesadas: sempre otimizadas, até nos testes.
 [profile.dev.package.jambo-media]
 opt-level = 2
