@@ -171,7 +171,7 @@ fn abrir_trocar_e_fechar_um_quadro() {
     assert!(w.app.expanded());
     assert_eq!(stage(&w), std::slice::from_ref(&screen));
     assert_eq!(w.app.strip().len(), 3);
-    assert_eq!(w.touches, [Sound::Watch]);
+    assert!(w.touches.is_empty(), "já estava vendo: expandir não toca");
     w.act(Action::OpenPerson("bia".into()));
     assert_eq!(stage(&w), [key("bia", Video::Cam)]);
     // Clicar no que já está grande fecha.
@@ -200,7 +200,7 @@ fn com_ver_so_ao_clicar_o_primeiro_clique_so_liga_o_video() {
     assert!(!w.app.expanded() && !w.app.tiles()[0].held);
     w.act(Action::OpenTile(screen));
     assert!(w.app.expanded());
-    assert_eq!(w.touches, [Sound::Watch, Sound::Watch]);
+    assert_eq!(w.touches, [Sound::Watch], "expandir não toca");
 }
 
 #[test]

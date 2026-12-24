@@ -239,6 +239,31 @@ fn o_volume_da_tela_fica_so_no_botao_direito() {
     }
 }
 
+#[test]
+fn da_pra_parar_de_ver_uma_tela_que_abriu_sozinha() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("chamada-videos");
+    assert!(!world.app.prefs().video_on_click);
+    stage.frame(&mut world);
+    let find = |stage: &mut Stage, world: &World, text: &str| {
+        let placed = stage.placed(world).into_iter();
+        placed.filter(|(_, t)| t == text).map(|(at, _)| at).next()
+    };
+    let name = find(&mut stage, &world, "Tela de Bia").expect("a tela da Bia");
+    let video = Point::new(name.center_x(), name.y - 60.0);
+    let moved = mouse::Event::CursorMoved { position: video };
+    stage.mouse(&mut world, video, &[moved]);
+    stage.frame(&mut world);
+    let stop = find(&mut stage, &world, "Parar de ver").expect("o botão no quadro");
+    stage.click(&mut world, stop.center());
+    assert!(!world.app.watching("bia", Video::Screen));
+    assert!(world.app.watching("jo", Video::Screen), "a outra continua");
+    stage.frame(&mut world);
+    assert!(find(&mut stage, &world, "Clique pra ver a tela").is_some());
+    stage.click(&mut world, video);
+    assert!(world.app.watching("bia", Video::Screen));
+}
+
 // ——— Teclado ———
 
 /// Quem pode receber o foco: o lugar na janela, se tem o foco e se dá pra ver.

@@ -762,6 +762,36 @@ fn com_ver_so_ao_clicar_so_depois_do_clique() {
     assert_eq!(told(&w), (false, 0));
 }
 
+/// Pedido da primeira chamada de verdade: antes, sem "ver só ao clicar" não dava pra fechar.
+#[test]
+fn da_pra_parar_de_ver_o_que_abriu_sozinho() {
+    let mut w = World::new();
+    w.enter();
+    w.presence(vec![live("ana"), live("bia")]);
+    w.up(&["ana", "bia"]);
+    let watch = |on| Action::Watch {
+        id: "ana".into(),
+        kind: Video::Screen,
+        on,
+    };
+    let told = |w: &World, id: &str| (w.told[id].wants_screen, w.told[id].viewing.clone());
+    let both = vec!["ana".to_owned(), "bia".to_owned()];
+    assert_eq!(told(&w, "ana"), (true, both.clone()));
+    w.act(watch(false));
+    assert_eq!(told(&w, "ana"), (false, vec!["bia".to_owned()]));
+    assert!(told(&w, "bia").0, "a da Bia continua");
+    assert!(w.app.tiles()[0].held);
+    // O clique no quadro traz de volta.
+    w.act(Action::OpenTile(w.app.tiles()[0].key.clone()));
+    assert_eq!(told(&w, "ana"), (true, both));
+    assert_eq!(w.touches, [Sound::Off, Sound::Watch]);
+    // Fechou, e a Ana parou e compartilhou de novo: é outra transmissão, abre sozinha.
+    w.act(watch(false));
+    w.presence(vec![here("ana"), live("bia")]);
+    w.presence(vec![live("ana"), live("bia")]);
+    assert!(told(&w, "ana").0);
+}
+
 #[test]
 fn na_minha_tela_som_quando_entra_e_sai_menos_quem_ja_estava_ou_saiu_do_canal() {
     let mut w = World::new();

@@ -216,10 +216,7 @@ impl App {
             self.ui.collapse();
             return;
         }
-        // Se estava parada, o `watch` já tocou.
-        if key.kind == Video::Screen && !tile.is_me && !tile.held {
-            self.touch(Sound::Watch);
-        }
+        // Só expandir não toca nada: o som é de começar a ver, no `watch`.
         self.ui.expand(Some(key));
     }
 

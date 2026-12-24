@@ -530,7 +530,7 @@ fn frame<'a>(ui: &'a Ui, app: &'a App, tile: Tile, look: Look, size: Size) -> El
     })));
     let all: El<'a> = stack(layers).width(size.width).height(size.height).into();
 
-    let all = if others && app.prefs().video_on_click {
+    let all = if others {
         let label = with_icon(
             Icon::X,
             14.0,

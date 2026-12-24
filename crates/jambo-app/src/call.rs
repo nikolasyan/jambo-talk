@@ -466,6 +466,8 @@ pub struct Call {
     /// Quem está com o perfil aberto em dois PCs, e até quando isso vale sem outro aviso.
     twice: BTreeMap<PeerId, Duration>,
     watched: BTreeSet<(PeerId, Video)>,
+    /// Os que você mandou parar de ver. Vale mais que abrir sozinho.
+    stopped: BTreeSet<(PeerId, Video)>,
     here: Option<Here>,
     /// Como cada pessoa do canal estava na última presença dela.
     last_seen: BTreeMap<PeerId, MemberView>,
@@ -531,9 +533,12 @@ impl Call {
 }
 
 impl App {
-    /// Você está recebendo esse vídeo? Sempre, menos com "ver só ao clicar".
+    /// Você está recebendo esse vídeo? Sempre, menos os que você fechou e, com "ver só ao
+    /// clicar", os que não abriu.
     pub fn watching(&self, id: &str, kind: Video) -> bool {
-        !self.prefs().video_on_click || self.call.watched.contains(&(id.to_owned(), kind))
+        let video = (id.to_owned(), kind);
+        let open = !self.prefs().video_on_click || self.call.watched.contains(&video);
+        open && !self.call.stopped.contains(&video)
     }
 
     /// Você está mandando voz agora (sem mudo e, no apertar pra falar, segurando a tecla).
@@ -667,6 +672,7 @@ impl App {
         call.sent.sends.clear();
         call.sent.gains.clear();
         call.watched.clear();
+        call.stopped.clear();
         call.my_viewing.clear();
         call.audience.viewing.clear();
         call.budget = Budget::default();
@@ -980,11 +986,14 @@ impl App {
     }
 
     pub(crate) fn watch(&mut self, id: PeerId, kind: Video, on: bool) {
-        if on {
-            self.call.watched.insert((id, kind));
+        let (to, from) = if on {
+            (&mut self.call.watched, &mut self.call.stopped)
         } else {
-            self.call.watched.remove(&(id, kind));
-        }
+            (&mut self.call.stopped, &mut self.call.watched)
+        };
+        let video = (id, kind);
+        from.remove(&video);
+        to.insert(video);
         self.touch(if on { Sound::Watch } else { Sound::Off });
     }
 
@@ -1356,7 +1365,7 @@ impl App {
         }
         self.call.here = Some(here);
 
-        // Quem desligou o vídeo sai da lista: se ligar de novo, precisa de outro clique.
+        // Quem desligou o vídeo sai das listas: se ligar de novo, começa do zero.
         let inside = self.in_channel(&channel);
         let live: BTreeSet<_> = inside
             .iter()
@@ -1368,6 +1377,7 @@ impl App {
             .collect();
         let crowded = inside.iter().filter(|m| m.cam).count() > MAX_HD_CAMS;
         self.call.watched.retain(|video| live.contains(video));
+        self.call.stopped.retain(|video| live.contains(video));
         self.call.crowded = crowded;
 
         let looking = self.call.audience.looking(now);

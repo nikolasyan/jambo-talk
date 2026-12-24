@@ -219,6 +219,8 @@ Cada pedido de abrir ou fechar leva um número (`ask`), e só o aviso com o núm
 | Tela com som não leva a voz da galera | `processes.rs`, `screen_sound.rs` | mídia |
 | Ver só ao clicar: o vídeo dos outros só vem depois do clique | `stores/call.svelte.ts` | `com_ver_so_ao_clicar_so_depois_do_clique` |
 | "Parar de ver" cala o som da tela na hora | `App.svelte` | regra |
+| "Parar de ver" aparece sempre, com o mouse no quadro, mesmo no que abriu sozinho (pedido de 24/12/2026) | novo | `da_pra_parar_de_ver_o_que_abriu_sozinho` |
+| Expandir um quadro não toca som; o som é só de começar a ver (pedido de 24/12/2026) | novo | `com_ver_so_ao_clicar_o_primeiro_clique_so_liga_o_video` |
 | A sua câmera aparece espelhada só pra você | `comp/Quadro.svelte` | interface |
 
 ## Quem está assistindo

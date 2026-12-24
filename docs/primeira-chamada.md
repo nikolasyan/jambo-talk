@@ -73,6 +73,14 @@ direto (38 ms).
 - Cinco vezes em 4 minutos, inclusive no Wi-Fi, com a tela seguindo a 30 quadros por segundo. Rever
   quando ele aparece: só se a pessoa notaria a diferença, e sem repetir a cada oscilação.
 
+## Sugestões
+
+### 12. Lista de grupos salvos
+- **Pedido:** em Ajustes › Grupo, guardar os códigos dos grupos e trocar entre eles sem digitar de novo.
+- **Cuidados:** os códigos ficam só no PC da pessoa (ADR 0010) e fora do diagnóstico exportado; cada um
+  com um nome, com o código escondido até pedir pra ver; confirmar antes de apagar; avisar se trocar
+  de grupo no meio de uma chamada.
+
 ## Consertado, esperando nova chamada
 
 ### 7. A câmera caía logo depois de abrir, em qualquer PC
@@ -83,3 +91,10 @@ direto (38 ms).
 ### 8. O volume da transmissão só no botão direito
 - **Pedido:** nada de controle de volume em cima do vídeo. Fica só a marca quando a tela está sem som
   ou silenciada.
+
+### 13. "Parar de ver" só existia com "Ver tela e câmera só quando eu clicar" ligado
+- Agora aparece sempre, com o mouse no quadro. Um clique no quadro traz de volta; se a pessoa parar e
+  compartilhar de novo, abre sozinho outra vez.
+
+### 14. Expandir uma tela que já estava sendo vista tocava som
+- O som agora é só de começar a ver.
