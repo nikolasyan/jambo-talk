@@ -126,3 +126,12 @@ O item 7 já foi conferido na chamada; os outros esperam a próxima.
   fila, perda ou atraso.
 - **Teste:** `tela_quase_parada_com_internet_boa_fica_inteira_e_sem_aviso` e
   `internet_ruim_de_verdade_segue_avisando_uma_vez`.
+
+### 18. A voz atrasava numa queda brusca de internet
+- **Causa:** pra tela parada acordar depressa, a medida da banda crescia 4 vezes por segundo e enchia o
+  caminho. Numa queda de 10 pra 1 Mbps, a voz chegava a atrasar 1,1 s. De volta a 1,6 por segundo, o pior
+  ficou entre 0,3 e 0,5 s. A tela parada leva uns 3 s pra ficar nítida, e não 1.
+- **Junto:** quadros largados com pouca coisa chegando não são mais perdoados por mais de 1,5 s. Num Wi-Fi que
+  perde pacotes, o app insistia na qualidade cheia e a imagem engasgava. Só provado em simulação.
+- **Junto:** trocar de rede mede a fila do zero, mesmo com o amigo no mesmo endereço.
+- **Teste:** `a_internet_piora_muito_e_a_voz_continua` e `caminho_que_perde_pacotes_nao_e_chamado_de_livre`.

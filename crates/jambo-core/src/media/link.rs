@@ -495,14 +495,14 @@ impl Link {
     }
 
     /// O caminho mudou: a fila e a ida e volta são outras. A banda também, a não ser que os dois
-    /// sejam diretos: aí é outro endereço das mesmas duas internets.
-    fn new_path(&self, now_us: u64, both_direct: bool) {
+    /// sejam diretos, ou o mesmo refeito: aí são as mesmas duas internets.
+    fn new_path(&self, now_us: u64, keeps_band: bool) {
         self.path_since.store(now_us, Ordering::Relaxed);
         *self.queue.lock().unwrap() = QueueMeter::default();
         self.flight.lock().unwrap().new_path();
         {
             let mut band = self.band.lock().unwrap();
-            if both_direct {
+            if keeps_band {
                 band.new_address();
             } else {
                 *band = Bandwidth::new(Instant::now());
@@ -1117,10 +1117,9 @@ async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
         }
         if moved {
             tracing::debug!(com = %short_id(&link.who), mesmo_endereco = same_address, continua_direto = both_direct, "o caminho mudou");
-            // Refeito no mesmo endereço, é o mesmo caminho.
-            if !same_address {
-                link.new_path(shared.now_us(), both_direct);
-            }
+            // O endereço dela pode ser o mesmo e o nosso não, como do Wi-Fi pro 4G: a banda fica, mas a
+            // fila é medida do zero. Um caminho mais longo pareceria uma fila por minutos.
+            link.new_path(shared.now_us(), both_direct || same_address);
         }
 
         // Fora da trava da banda: quem pede quadro-chave pega as duas na outra ordem.

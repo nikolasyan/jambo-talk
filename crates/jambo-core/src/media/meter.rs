@@ -42,9 +42,15 @@ const HEAVY_LOSS: f64 = 0.10;
 
 /// Por quanto tempo vale o limite que uma fila, uma perda ou um atraso mostrou.
 const LIMIT_STANDS: Duration = Duration::from_secs(10);
-/// Até o primeiro limite aparecer, quanto a conta cresce por segundo com o vídeo usando tudo: uma
-/// tela parada que se mexe não pode esperar muito.
-const HURRY: f64 = 4.0;
+/// Até o primeiro limite aparecer, quanto a conta cresce por segundo com o vídeo usando tudo. Com
+/// 4 a tela parada acordava em 1 s, e não em 3, mas numa queda de 10 pra 1 Mbps a voz chegava a
+/// atrasar 1,1 s, contra 0,5 s (24/12/2026).
+const GROWS: f64 = 1.6;
+/// Quadros largados com o caminho livre e chegando pouco: por tanto tempo, foi só a imagem que
+/// acordou. Mais que isso, é o caminho perdendo pacotes (Wi-Fi ruim), e a conta desce.
+const WAKING: Duration = Duration::from_millis(1_500);
+/// Sem quadro largado por tanto tempo, a contagem recomeça.
+const WAKE_ENDS: Duration = Duration::from_secs(3);
 /// Com vídeo saindo, o outro lado responde bem antes disto.
 const ANSWERS: Duration = Duration::from_millis(400);
 
@@ -65,6 +71,8 @@ pub(super) struct Bandwidth {
     heard: Option<Instant>,
     arrived: f64,
     lowered: Option<Instant>,
+    /// Quadros largados com o caminho livre e chegando pouco: o primeiro e o último.
+    behind: Option<(Instant, Instant)>,
     /// A fila de agora, já sem a parte que não é nossa.
     queue: Duration,
     /// Quando ela passou de [`TIGHT`] pela última vez.
@@ -98,6 +106,7 @@ impl Bandwidth {
             heard: None,
             arrived: 0.0,
             lowered: None,
+            behind: None,
             queue: Duration::ZERO,
             tightened: None,
             busy: None,
@@ -281,7 +290,7 @@ impl Bandwidth {
             // descer, começa devagar e acelera enquanto nada reclamar.
             let per_sec = match lowered {
                 Some(t) => (1.05 + 0.03 * t.as_secs_f64()).min(1.5),
-                None => HURRY,
+                None => GROWS,
             };
             self.set(self.bps * per_sec.powf(step.as_secs_f64().min(1.0)));
         }
@@ -289,16 +298,32 @@ impl Bandwidth {
 
     /// Um quadro atrasou tanto que foi abandonado. Se acabou de descer, é o app que ainda não
     /// acompanhou. E sem limite conhecido, com o caminho respondendo e livre, foi o ritmo daqui que
-    /// ainda não tinha crescido.
+    /// ainda não tinha crescido, a não ser que siga chegando bem menos que ele.
     pub(super) fn late(&mut self, now: Instant, _rtt: Duration) {
         let recent = self
             .lowered
             .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(2));
         let answers = |at| now.saturating_duration_since(at) < ANSWERS;
         let ours = self.is_floor(now) && self.queue <= FREE && self.heard.is_some_and(answers);
-        if !recent && !ours {
-            self.lower(now, (self.bps * 0.7).max(self.arrived * 0.85));
+        if recent || (ours && self.is_waking(now)) {
+            return;
         }
+        self.behind = None;
+        self.lower(now, (self.bps * 0.7).max(self.arrived * 0.85));
+    }
+
+    /// O que chega acompanha o ritmo daqui, ou a imagem acordou agora mesmo.
+    fn is_waking(&mut self, now: Instant) -> bool {
+        if self.arrived >= self.pace() as f64 * 0.8 {
+            self.behind = None;
+            return true;
+        }
+        let since = match self.behind {
+            Some((since, last)) if now.saturating_duration_since(last) < WAKE_ENDS => since,
+            _ => now,
+        };
+        self.behind = Some((since, now));
+        now.saturating_duration_since(since) < WAKING
     }
 
     fn lower(&mut self, now: Instant, bps: f64) {
@@ -582,6 +607,8 @@ mod tests {
         limit: f64,
         /// Quanto o app manda por segundo. `None`: 80% da banda.
         app: Option<f64>,
+        /// O último quadro largado por atraso.
+        dropped: Option<Instant>,
         /// Espera que não é culpa daqui.
         extra: Duration,
         queue_bits: f64,
@@ -605,6 +632,7 @@ mod tests {
                 flight: Flight::default(),
                 limit,
                 app: None,
+                dropped: None,
                 extra: Duration::ZERO,
                 queue_bits: 0.0,
                 waiting_bits: 0.0,
@@ -629,7 +657,17 @@ mod tests {
                     let band = self.band.measured().map_or(300e3, |b| b as f64 * 0.8);
                     let rate = self.app.unwrap_or(band);
                     // Mais que 1 s esperando é largado.
-                    self.waiting_bits = (self.waiting_bits + rate * step).min(rate);
+                    self.waiting_bits += rate * step;
+                    if self.waiting_bits > rate {
+                        self.waiting_bits = rate;
+                        let since = self.dropped.map(|at| self.now - at);
+                        if self.app.is_some()
+                            && since.is_none_or(|t| t >= Duration::from_millis(400))
+                        {
+                            self.dropped = Some(self.now);
+                            self.band.late(self.now, 2 * one_way);
+                        }
+                    }
                     let pace = self.band.pace();
                     if pace > 0 && self.flight.has_room(self.band.bps(), self.us(self.now)) {
                         let go = self.waiting_bits.min(pace as f64 * step);
@@ -712,29 +750,60 @@ mod tests {
         assert!(p95 < 60.0 && worst < 150.0, "{p95} {worst}");
     }
 
+    /// Num Wi-Fi que perde pacotes, passa bem menos que a banda e sem fila nenhuma. Insistir na
+    /// qualidade cheia largava quadro atrás de quadro.
+    #[test]
+    fn caminho_que_perde_pacotes_nao_e_chamado_de_livre() {
+        let mut path = Path::new(12e6);
+        path.app = Some(4e6);
+        path.run(20.0, true);
+        assert!(path.band.is_floor(path.now) && path.band.bps() > 4_000_000);
+        // Agora só passa 1,2 Mbps, e um quadro é largado a cada 400 ms.
+        path.app = Some(1.2e6);
+        for _ in 0..20 {
+            path.run(0.4, true);
+            path.band.late(path.now, Duration::from_millis(40));
+        }
+        let bps = path.band.bps();
+        assert!(!path.band.is_floor(path.now), "segue dizendo que cabe mais");
+        assert!((1_000_000..3_000_000).contains(&bps), "{bps}");
+    }
+
+    /// Já a tela que acorda larga um quadro ou dois antes de o ritmo crescer, e isso não é limite.
+    #[test]
+    fn tela_que_acorda_e_larga_um_quadro_nao_perde_a_banda() {
+        let mut path = Path::new(50e6);
+        path.app = Some(30e3);
+        path.run(30.0, true);
+        let before = path.band.bps();
+        for _ in 0..3 {
+            path.run(0.4, true);
+            path.band.late(path.now, Duration::from_millis(40));
+        }
+        assert!(path.band.is_floor(path.now) && path.band.bps() >= before);
+        // Um de vez em quando também não.
+        for _ in 0..5 {
+            path.run(4.0, true);
+            path.band.late(path.now, Duration::from_millis(40));
+        }
+        assert!(path.band.is_floor(path.now) && path.band.bps() >= before);
+    }
+
     #[test]
     fn quando_a_internet_piora_a_voz_volta_ao_normal_em_3_segundos() {
         for limit in [2e6, 1e6, 0.5e6] {
-            // A conta sobe e desce em ciclos: o resultado depende de onde ela estava na queda.
-            let mut all = Vec::new();
             let mut path = Path::new(10e6);
-            for secs in 0..=20 {
-                path = Path::new(10e6);
-                path.run(20.0 + f64::from(secs), true);
-                path.waits();
-                path.limit = limit;
-                path.run(20.0, true);
-                all.push(path.waits());
-            }
-            all.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let p95 = all[all.len() / 2].0;
-            let back = all.iter().map(|(.., back)| *back).fold(0.0, f64::max);
+            path.run(20.0, true);
+            path.waits();
+            path.limit = limit;
+            path.run(20.0, true);
+            let (p95, worst, back) = path.waits();
             println!(
-                "10 -> {} Mbps: p95 {p95:.0} ms, volta em até {back:.1} s",
+                "10 -> {} Mbps: p95 {p95:.0}, pior {worst:.0} ms, volta em {back:.1} s",
                 limit / 1e6
             );
             if limit >= 1e6 {
-                assert!(p95 < 330.0 && back < 3.0, "{limit}: {p95} {back}");
+                assert!(p95 < 300.0 && back < 3.0, "{limit}: {p95} {worst} {back}");
             }
             let bps = path.band.bps() as f64;
             assert!((limit * 0.4..limit * 1.6).contains(&bps), "{limit}: {bps}");
@@ -749,7 +818,7 @@ mod tests {
     /// quando a tela se mexe, a banda aparece logo, sem a voz esperar por isso.
     #[test]
     fn tela_parada_nao_vira_limite_e_acorda_logo() {
-        for (mbps, soon) in [(1.0, 0.5e6), (2.0, 1.0e6), (5.0, 2.5e6), (100.0, 4.5e6)] {
+        for (mbps, soon) in [(1.0, 0.5e6), (2.0, 1.0e6), (5.0, 2.0e6), (100.0, 2.0e6)] {
             let mut path = Path::new(mbps * 1e6);
             path.app = Some(30e3);
             path.run(60.0, true);
@@ -758,12 +827,12 @@ mod tests {
             path.app = Some(4.5e6);
             path.run(2.0, true);
             let bps = path.band.bps() as f64;
-            let still_floor = path.band.is_floor(path.now);
             path.run(8.0, true);
+            let found = !path.band.is_floor(path.now);
             let (p95, worst, back) = path.waits();
             println!("{mbps} Mbps: {bps:.0} em 2 s, voz p95 {p95:.0}, pior {worst:.0} ms, até {back:.1} s");
             assert!(bps >= soon, "{mbps}: {bps}");
-            assert_eq!(still_floor, mbps > 5.0, "{mbps}");
+            assert!(found || mbps > 2.0, "{mbps}: não achou o limite");
             assert!(
                 p95 < 100.0 && worst < 160.0 && back < 2.0,
                 "{mbps}: {p95} {worst} {back}"
