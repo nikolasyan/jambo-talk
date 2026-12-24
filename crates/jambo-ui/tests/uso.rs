@@ -1,0 +1,668 @@
+//! O que a pessoa faz com o mouse e o teclado, onde o erro só aparece com a tela montada:
+//! clique que atravessa, lista rolada, menu preso.
+
+#[allow(dead_code)]
+#[path = "../examples/vitrine/scenes.rs"]
+mod scenes;
+#[allow(dead_code)]
+#[path = "../examples/vitrine/stage.rs"]
+mod stage;
+#[allow(dead_code)]
+#[path = "../examples/vitrine/world.rs"]
+mod world;
+
+use std::{
+    cell::RefCell,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use iced::{
+    advanced::{
+        mouse,
+        widget::{
+            operation::{Focusable, Operation, Scrollable},
+            Id,
+        },
+    },
+    keyboard::{key::Named, Modifiers},
+    Point, Rectangle, Size, Vector,
+};
+use jambo_app::{
+    problems::ProblemId, settings::Prefs, tiles::TileKey, Action, Effect, Event, Video,
+};
+use jambo_core::CoreEvent;
+use jambo_ui::{theme, Answer, Dialog, Hand, Local, Menu, Message, NameForm, Naming};
+
+use self::{
+    scenes::{crowd, still},
+    stage::Stage,
+    world::{group, person, Fake, World},
+};
+
+fn scene(name: &str) -> World {
+    let found = scenes::ALL.iter().find(|(n, _)| *n == name);
+    found.unwrap_or_else(|| panic!("não existe {name}")).1()
+}
+
+fn stage(size: Size) -> Stage {
+    Stage::new(size).expect("uma placa de vídeo, nem que seja por software")
+}
+
+fn cam(id: &str) -> TileKey {
+    TileKey {
+        id: id.into(),
+        kind: Video::Cam,
+    }
+}
+
+// ——— Avisos ———
+
+#[test]
+fn clicar_num_aviso_nao_fecha_a_janelinha_de_tras() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("canais");
+    world.on(Event::Problem(ProblemId::NotSaving));
+    world.send(Local::Open(Dialog::Name(NameForm {
+        of: Naming::NewChannel,
+        name: "Um nome já digitado".into(),
+        deleting: false,
+    })));
+    stage.frame(&mut world);
+    // O texto do cartão, que com uma janelinha aberta fica no pé, à esquerda.
+    stage.click(&mut world, Point::new(180.0, 660.0));
+    assert!(world.ui.dialog().is_some());
+    // Fora do cartão, continua fechando.
+    stage.click(&mut world, Point::new(180.0, 300.0));
+    assert!(world.ui.dialog().is_none());
+}
+
+#[test]
+fn clicar_num_aviso_nao_clica_no_quadro_de_tras() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = crowd(8, still());
+    let at = Point::new(870.0, 130.0);
+    world.on(Event::Problem(ProblemId::NotSaving));
+    stage.frame(&mut world);
+    stage.click(&mut world, at);
+    assert!(!world.app.expanded());
+    // Sem o aviso, ali tem mesmo um quadro.
+    world.act(Action::CloseAlert(ProblemId::NotSaving));
+    stage.frame(&mut world);
+    stage.click(&mut world, at);
+    assert!(world.app.expanded());
+}
+
+#[test]
+fn clicar_no_aviso_da_rede_nao_clica_no_que_esta_atras() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("sem-internet");
+    assert!(world.app.net.notice().is_some());
+    world.enter("geral");
+    world.people(|all| all.extend((0..8).map(|i| person(&format!("p{i}"), "Ana", Some("geral")))));
+    world.run(100);
+    stage.frame(&mut world);
+    // Nas letras do cartão, com um quadro atrás.
+    let at = Point::new(500.0, 110.0);
+    stage.click(&mut world, at);
+    assert!(!world.app.expanded());
+    world.act(Action::DismissNotice);
+    stage.frame(&mut world);
+    stage.click(&mut world, at);
+    assert!(world.app.expanded(), "sem o aviso, ali tem um quadro");
+}
+
+// ——— Menus ———
+
+#[test]
+fn o_menu_some_com_a_tela_dona_dele() {
+    let quality = || {
+        let mut world = scene("chamada");
+        world.send(Local::Menu(Menu::CamQuality));
+        assert!(world.ui.menu().is_some());
+        world
+    };
+    let mut world = quality();
+    world.act(Action::Leave);
+    assert!(world.ui.menu().is_none(), "saiu da chamada");
+    world.enter("geral");
+    assert!(world.ui.menu().is_none(), "e não reabre na volta");
+
+    let mut world = quality();
+    let left = group(&[("jogos", "Jogos")]);
+    world.on(Event::Core(CoreEvent::Group(left)));
+    world.run(5000);
+    assert!(world.ui.menu().is_none(), "apagaram o canal");
+}
+
+fn volume_at(world: &World) -> Option<(String, Point)> {
+    match world.ui.menu() {
+        Some(Menu::Volume { id, at, .. }) => Some((id.clone(), *at)),
+        _ => None,
+    }
+}
+
+#[test]
+fn da_pra_abrir_o_volume_de_alguem_pelo_teclado() {
+    let keys = [
+        (Named::ContextMenu, Modifiers::empty()),
+        (Named::F10, Modifiers::SHIFT),
+    ];
+    for (key, held) in keys {
+        let mut stage = stage(theme::WINDOW);
+        let mut world = crowd(2, still());
+        stage.frame(&mut world);
+        let mut opened = std::collections::BTreeSet::new();
+        for _ in 0..focusable(&mut stage, &world).len() {
+            stage.tab(&mut world, false);
+            stage.key_with(&mut world, key, held);
+            if let Some((id, at)) = volume_at(&world) {
+                let place = focusable(&mut stage, &world);
+                let place = place.iter().find(|f| f.on).expect("alguém com foco").place;
+                assert!(
+                    place.contains(at),
+                    "abriu em {at:?}, e o foco está em {place:?}"
+                );
+                opened.insert(id);
+                world.send(Local::CloseMenu);
+            }
+        }
+        assert!(opened.contains("p00") && opened.contains("p01"));
+        assert!(!opened.contains("eu"), "você não tem volume");
+    }
+    // F10 sozinho não é a tecla de menu.
+    let mut stage = stage(theme::WINDOW);
+    let mut world = crowd(2, still());
+    stage.frame(&mut world);
+    for _ in 0..40 {
+        stage.tab(&mut world, false);
+        stage.key(&mut world, Named::F10);
+        assert_eq!(volume_at(&world), None);
+    }
+}
+
+#[test]
+fn com_a_lista_rolada_o_volume_abre_onde_o_mouse_esta() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = crowd(19, still());
+    stage.frame(&mut world);
+    let at = Point::new(1070.0, 400.0);
+    stage.scroll_at(&mut world, at, Vector::new(0.0, 300.0));
+    stage.frame(&mut world);
+    stage.click_with(&mut world, at, mouse::Button::Right);
+    assert_eq!(volume_at(&world).map(|(_, at)| at), Some(at));
+}
+
+// ——— Teclado ———
+
+/// Quem pode receber o foco: o lugar na janela, se tem o foco e se dá pra ver.
+#[derive(Debug, Clone)]
+struct Seen {
+    place: Rectangle,
+    on: bool,
+    visible: bool,
+}
+
+struct Look {
+    all: Arc<Mutex<Vec<Seen>>>,
+    clip: Rectangle,
+    shift: Vector,
+    next: Option<(Rectangle, Vector)>,
+}
+
+impl Operation for Look {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let before = (self.clip, self.shift);
+        (self.clip, self.shift) = self.next.take().unwrap_or(before);
+        operate(self);
+        (self.clip, self.shift) = before;
+    }
+
+    fn scrollable(
+        &mut self,
+        _: Option<&Id>,
+        bounds: Rectangle,
+        _: Rectangle,
+        translation: Vector,
+        _: &mut dyn Scrollable,
+    ) {
+        let bounds = bounds - self.shift;
+        let clip = bounds.intersection(&self.clip).unwrap_or_default();
+        self.next = Some((clip, self.shift + translation));
+    }
+
+    fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        let place = bounds - self.shift;
+        let seen = place.intersection(&self.clip).unwrap_or_default();
+        self.all.lock().unwrap().push(Seen {
+            place,
+            on: state.is_focused(),
+            visible: seen.area() >= 0.9 * place.area(),
+        });
+    }
+}
+
+fn focusable(stage: &mut Stage, world: &World) -> Vec<Seen> {
+    let all = Arc::default();
+    let look = Look {
+        all: Arc::clone(&all),
+        clip: Rectangle::with_size(stage.size),
+        shift: Vector::ZERO,
+        next: None,
+    };
+    stage.operate(world, Box::new(look));
+    let all = all.lock().unwrap();
+    all.clone()
+}
+
+#[test]
+fn na_faixa_de_baixo_e_nas_listas_o_tab_sempre_mostra_onde_esta() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = crowd(19, still());
+    for expanded in [false, true] {
+        if expanded {
+            world.act(Action::ToggleExpanded);
+            assert!(world.app.expanded());
+        }
+        stage.frame(&mut world);
+        for back in [false, true] {
+            for i in 0..focusable(&mut stage, &world).len() {
+                stage.tab(&mut world, back);
+                stage.frame(&mut world);
+                let all = focusable(&mut stage, &world);
+                let on: Vec<_> = all.iter().filter(|f| f.on).collect();
+                assert_eq!(on.len(), 1, "expandido {expanded}, Tab {i}");
+                assert!(on[0].visible, "expandido {expanded}, Tab {i}: {:?}", on[0]);
+            }
+        }
+    }
+}
+
+// ——— Jambos ———
+
+fn with_jambos() -> Prefs {
+    Prefs {
+        jambos: true,
+        ..still()
+    }
+}
+
+thread_local!(static THROWN: RefCell<Option<String>> = const { RefCell::new(None) });
+
+/// Guarda quem levou o jambo.
+fn thrown(effect: &Effect) -> bool {
+    let text = format!("{effect:?}");
+    if let Some((_, hit)) = text.split_once("Hit { at: \"") {
+        let who = hit.split('"').next().unwrap_or_default().to_owned();
+        THROWN.with(|t| *t.borrow_mut() = Some(who));
+    }
+    false
+}
+
+/// Solta um jambo neste ponto e diz em quem caiu.
+fn drop_at(world: &mut World, at: Point) -> Option<String> {
+    THROWN.with(|t| *t.borrow_mut() = None);
+    world.send(Local::Hand(Hand::Grab(at)));
+    std::thread::sleep(Duration::from_millis(120));
+    world.send(Local::Hand(Hand::Release(at, false)));
+    std::thread::sleep(Duration::from_millis(260));
+    world.send(Local::Alarm);
+    THROWN.with(|t| t.borrow_mut().take())
+}
+
+#[test]
+fn com_a_lista_rolada_o_jambo_acerta_quem_esta_embaixo_dele() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = crowd(19, with_jambos());
+    world.hold = thrown;
+    stage.picture(&mut world, 1.0);
+    let at = Point::new(460.0, 300.0);
+    let mut hits = Vec::new();
+    // Duas pessoas por linha, e cada linha tem 211 de altura.
+    for _ in 0..4 {
+        hits.push(drop_at(&mut world, at).expect("tem alguém ali"));
+        stage.scroll(&mut world, 422.0);
+        stage.picture(&mut world, 1.0);
+    }
+    assert_eq!(hits, ["p01", "p05", "p09", "p13"]);
+}
+
+#[test]
+fn na_faixa_rolada_pro_lado_o_jambo_acerta_quem_esta_embaixo_dele() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = crowd(19, with_jambos());
+    world.hold = thrown;
+    world.act(Action::OpenTile(cam("p00")));
+    stage.picture(&mut world, 1.0);
+    let at = Point::new(500.0, 575.0);
+    let first = drop_at(&mut world, at).expect("tem alguém ali");
+    // Um quadro e o vão: 185 + 12.
+    stage.scroll_at(&mut world, at, Vector::new(197.0 * 6.0, 0.0));
+    stage.picture(&mut world, 1.0);
+    let second = drop_at(&mut world, at).expect("tem alguém ali");
+    let number = |id: &str| id[1..].parse::<u32>().unwrap();
+    assert_eq!(number(&second), number(&first) + 6);
+}
+
+#[test]
+fn o_jambo_na_mao_cai_se_uma_janelinha_abre() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = crowd(2, with_jambos());
+    world.act(Action::ToggleBasket);
+    stage.picture(&mut world, 1.0);
+    let (basket, away) = (Point::new(1080.0, 660.0), Point::new(700.0, 400.0));
+    let left = mouse::Button::Left;
+    stage.mouse(&mut world, basket, &[mouse::Event::ButtonPressed(left)]);
+    stage.mouse(&mut world, away, &[]);
+    world.act(Action::OpenSettings);
+    stage.frame(&mut world);
+    stage.mouse(&mut world, away, &[mouse::Event::ButtonReleased(left)]);
+    world.act(Action::CloseSettings);
+    stage.frame(&mut world);
+    // Com o jambo ainda na mão, o primeiro Esc seria dele.
+    stage.mouse(&mut world, Point::new(460.0, 230.0), &[]);
+    world.act(Action::ToggleExpanded);
+    world.send(Local::Escape);
+    assert!(!world.app.expanded());
+    // E dá pra pegar outro.
+    stage.frame(&mut world);
+    stage.mouse(&mut world, basket, &[mouse::Event::ButtonPressed(left)]);
+    world.act(Action::ToggleExpanded);
+    world.send(Local::Escape);
+    assert!(world.app.expanded(), "este Esc soltou o jambo");
+    // Com o botão ainda apertado, a cesta não fica com os movimentos do mouse pra ela.
+    world.act(Action::ToggleExpanded);
+    stage.frame(&mut world);
+    let position = Point::new(480.0, 240.0);
+    let moved = iced::Event::Mouse(mouse::Event::CursorMoved { position });
+    let (messages, _) = stage.events(&world, &[moved]);
+    assert_eq!(messages, []);
+}
+
+// ——— Vídeo e textos ———
+
+#[test]
+fn o_quadro_que_chega_depois_do_fim_nao_fica_guardado() {
+    let mut world = scene("chamada-videos");
+    let slot = world.ui.slot("bia", Video::Screen);
+    world.people(|all| {
+        for m in all.iter_mut().filter(|m| m.id == "bia") {
+            m.screen = false;
+        }
+    });
+    world.run(100);
+    assert!(slot.is_empty());
+    let late = Arc::new(Fake::new((64, 36)));
+    assert!(slot.show(late.clone()), "não é um quadro estragado");
+    assert_eq!(Arc::strong_count(&late), 1);
+
+    // O primeiro pode chegar antes de o `App` saber que chegou: esse fica.
+    world.people(|all| {
+        for m in all.iter_mut().filter(|m| m.id == "bia") {
+            m.screen = true;
+        }
+    });
+    world.run(100);
+    slot.show(late.clone());
+    world.run(100);
+    assert!(!slot.is_empty());
+    world.act(Action::Leave);
+    assert!(slot.is_empty());
+}
+
+#[test]
+fn o_primeiro_quadro_vale_antes_de_o_grupo_contar_que_a_pessoa_ligou() {
+    let mut world = scene("chamada");
+    // Numa tela parada, ele pode ser o único por um bom tempo.
+    for kind in [Video::Cam, Video::Screen] {
+        let slot = world.ui.slot("bia", kind);
+        world.run(100);
+        slot.show(Arc::new(Fake::new((64, 36))));
+        world.run(100);
+        assert!(!slot.is_empty(), "{kind:?}");
+    }
+}
+
+#[test]
+fn o_seu_quadro_vale_antes_de_voce_aparecer_na_lista() {
+    let mut world = scene("chamada");
+    let slot = world.ui.slot("eu", Video::Screen);
+    world.run(100);
+    slot.show(Arc::new(Fake::new((64, 36))));
+    world.run(100);
+    assert!(!slot.is_empty());
+}
+
+/// Quantos pontos quase brancos há na bolinha desta pessoa, na lista da esquerda.
+fn letter(stage: &mut Stage, name: &str) -> usize {
+    let mut all = scenes::members();
+    all.truncate(1);
+    all.push(person("x", name, Some("geral")));
+    let mut world = scenes::lobby_with(still(), all);
+    stage.forget();
+    let (size, rgba) = stage.picture(&mut world, 1.0);
+    let row = |y: u32| (54..71).map(move |x| ((y * size.width + x) * 4) as usize);
+    let points = (234..251).flat_map(row);
+    points
+        .filter(|i| rgba[*i..i + 3].iter().all(|c| *c > 200))
+        .count()
+}
+
+#[test]
+fn a_inicial_aparece_em_qualquer_alfabeto() {
+    let mut stage = stage(theme::WINDOW);
+    for name in ["Nico", "مرحبا", "שלום", "名前"] {
+        assert!(letter(&mut stage, name) > 3, "{name}");
+    }
+}
+
+#[test]
+fn um_texto_enorme_no_codigo_e_cortado_sem_virar_um_codigo_que_vale() {
+    let mut world = scene("entrada");
+    world.send(Local::Name("Ana".into()));
+    world.send(Local::Code("abcd".repeat(50_000)));
+    world.hold = |effect| {
+        let text = format!("{effect:?}");
+        assert!(text.len() < 1000, "{} letras", text.len());
+        let max = jambo_core::config::MAX_GROUP_CODE_CHARS;
+        for code in text.split('"').filter(|part| part.starts_with("abcd")) {
+            assert!(code.len() > max, "um código cortado não pode valer");
+        }
+        false
+    };
+    world.send(Local::Submit);
+}
+
+#[test]
+fn a_foto_escolhida_que_nao_veio_diz_por_que_e_o_que_fazer() {
+    use jambo_ui::PhotoTrouble::{NotAnImage, TooBig, Unreadable, Window};
+    let mut stage = stage(theme::WINDOW);
+    let answers = [
+        (Answer::PhotoFailed(Window), "O Windows não abriu a janela"),
+        (Answer::PhotoFailed(NotAnImage), "JPG ou PNG"),
+        (Answer::PhotoFailed(TooBig), "grande demais"),
+        (Answer::PhotoFailed(Unreadable), "não deixou ler esse arquivo"),
+        (Answer::Picked(Err("0x80004005".into())), "A foto escolhida não veio"),
+    ];
+    // Em seu perfil e na entrada.
+    for start in [false, true] {
+        for (answer, words) in &answers {
+            let mut world = scene(if start { "entrada" } else { "canais" });
+            if !start {
+                world.send(Local::Open(Dialog::Profile(jambo_ui::Person::default())));
+            }
+            world.send(Message::Answer(answer.clone()));
+            stage.forget();
+            stage.frame(&mut world);
+            let all = stage.texts(&world).join("\n");
+            assert!(all.contains(words), "{answer:?}: {all}");
+            assert!(!all.contains("0x"), "o código do erro só vai pro registro");
+        }
+    }
+}
+
+#[test]
+fn a_sua_foto_que_nao_abre_tem_explicacao_em_seu_perfil() {
+    let mut stage = stage(theme::WINDOW);
+    let looks = |stage: &mut Stage, avatar: &str| {
+        let mut world = scene("canais");
+        world.send(Local::Open(Dialog::Profile(jambo_ui::Person {
+            name: "Nikolas".into(),
+            avatar: Some(avatar.into()),
+            error: None,
+        })));
+        stage.forget();
+        stage.frame(&mut world);
+        stage.texts(&world)
+    };
+    let said = |all: &[String]| {
+        all.iter()
+            .any(|t| t.contains("Não consegui abrir a sua foto"))
+    };
+    assert!(said(&looks(&mut stage, "estragada")));
+    assert!(!said(&looks(&mut stage, "foto:4")));
+}
+
+#[test]
+fn a_tela_de_erro_diz_se_foi_ao_abrir_ou_no_meio_do_uso() {
+    let mut stage = stage(theme::WINDOW);
+    let failed = |stage: &mut Stage, mut world: World| {
+        world.on(Event::NodeFailed("acesso negado (os error 5)".into()));
+        stage.forget();
+        stage.frame(&mut world);
+        stage.texts(&world).join("\n")
+    };
+    let opening = failed(&mut stage, World::closed(still()));
+    assert!(opening.contains("não conseguiu abrir"), "{opening}");
+    let using = failed(&mut stage, scene("chamada"));
+    assert!(using.contains("parou de funcionar"), "{using}");
+    for all in [opening, using] {
+        assert!(
+            !all.contains("os error"),
+            "o detalhe técnico só vai pro registro"
+        );
+        assert!(all.contains("Tentar de novo") && all.contains("Fechar"));
+    }
+}
+
+/// O contraste entre duas cores, de 1 a 21, pela conta da WCAG.
+fn contrast(a: &[u8], b: &[u8]) -> f32 {
+    let light = |c: &[u8]| {
+        let part = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(c[0]) + 0.7152 * part(c[1]) + 0.0722 * part(c[2])
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn o_erro_da_atualizacao_da_pra_ler() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("atualizacao-erro");
+    let error = world.app.updates.error.clone().expect("um erro na faixa");
+    let (size, rgba) = stage.picture(&mut world, 1.0);
+    let all = stage.placed(&world);
+    let found = all.iter().find(|(_, t)| *t == error);
+    let (place, _) = found.unwrap_or_else(|| panic!("falta {error:?} em {all:?}"));
+    let at = |x: u32, y: u32| {
+        let i = ((y * size.width + x) * 4) as usize;
+        &rgba[i..i + 3]
+    };
+    let (left, top) = (place.x as u32, place.y as u32);
+    let back = at(left - 4, top);
+    let columns = left..left + place.width as u32;
+    let points = columns.flat_map(|x| (top..top + place.height as u32).map(move |y| (x, y)));
+    // O ponto mais forte é o meio de uma letra, onde a cor é a do texto.
+    let best = points
+        .map(|(x, y)| contrast(at(x, y), back))
+        .fold(1.0, f32::max);
+    assert!(best >= 4.5, "contraste {best:.2}");
+}
+
+#[test]
+fn os_avisos_cabem_na_menor_janela() {
+    let mut stage = stage(theme::WINDOW_MIN);
+    for id in ProblemId::ALL {
+        let mut world = scene("chamada");
+        world.on(Event::Problem(*id));
+        stage.forget();
+        stage.frame(&mut world);
+        let words = id.text();
+        let all = stage.placed(&world);
+        for part in [words.title, words.why, words.fix] {
+            let (place, _) = all
+                .iter()
+                .find(|(_, t)| t == part)
+                .expect("o texto do aviso");
+            let window = Rectangle::with_size(stage.size);
+            assert!(place.is_within(&window), "{id:?}: {place:?}");
+        }
+    }
+}
+
+// ——— O mouse, como no inventário da v0.1.3 ———
+
+#[test]
+fn com_entrar_no_clique_desligado_so_o_duplo_clique_entra() {
+    let mut stage = stage(theme::WINDOW);
+    let prefs = Prefs {
+        join_on_click: false,
+        ..still()
+    };
+    let mut world = scenes::lobby_with(prefs, scenes::members());
+    stage.frame(&mut world);
+    let games = Point::new(110.0, 327.0);
+    stage.click(&mut world, games);
+    world.run(100);
+    assert_eq!(world.app.selected(), "jogos");
+    assert_eq!(world.app.call.channel, None);
+    stage.click(&mut world, games);
+    world.run(3000);
+    assert_eq!(world.app.call.channel.as_deref(), Some("jogos"));
+}
+
+#[test]
+fn o_botao_direito_abre_o_volume_dos_outros_e_nao_o_seu() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("chamada");
+    stage.frame(&mut world);
+    // Você e outra pessoa, na lista da esquerda e na da direita.
+    let rows = [((100.0, 242.0), false), ((100.0, 276.0), true)];
+    let members = [((1070.0, 68.0), false), ((1070.0, 130.0), true)];
+    for (at, opens) in rows.into_iter().chain(members) {
+        stage.click_with(&mut world, at.into(), mouse::Button::Right);
+        assert_eq!(volume_at(&world).is_some(), opens, "{at:?}");
+        world.send(Local::CloseMenu);
+        stage.frame(&mut world);
+    }
+}
+
+#[test]
+fn a_janelinha_so_fecha_com_o_clique_inteiro_fora_dela() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("canal-editar");
+    stage.frame(&mut world);
+    let left = mouse::Button::Left;
+    let (inside, outside) = (Point::new(500.0, 357.0), Point::new(100.0, 357.0));
+    // Selecionar o texto do campo e soltar fora não pode perder o que foi digitado.
+    stage.mouse(&mut world, inside, &[mouse::Event::ButtonPressed(left)]);
+    stage.mouse(&mut world, outside, &[mouse::Event::ButtonReleased(left)]);
+    assert!(world.ui.dialog().is_some());
+    stage.click(&mut world, Point::new(480.0, 300.0));
+    assert!(world.ui.dialog().is_some());
+    let channel = world.app.call.channel.clone();
+    stage.click(&mut world, Point::new(616.0, 530.0));
+    assert!(world.ui.dialog().is_none());
+    world.run(1000);
+    assert_eq!(
+        world.app.call.channel, channel,
+        "clicou no que estava atrás"
+    );
+}

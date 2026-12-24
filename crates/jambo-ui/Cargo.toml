@@ -1,0 +1,25 @@
+[package]
+name = "jambo-ui"
+description = "As telas do Jambo Talk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+jambo-app = { path = "../jambo-app" }
+jambo-core = { path = "../jambo-core" }
+# A versão fica presa de propósito: muda bastante de uma pra outra.
+iced = { version = "=0.14.0", features = ["advanced", "tokio"] }
+# Partes do próprio iced que ele não mostra: pedir só o redesenho e desenhar direto na placa.
+iced_runtime = "=0.14.0"
+iced_wgpu = "=0.14.0"
+# Os desenhos (ícones, jambo, cesta) viram imagem aqui. O iced já traz ela junto.
+tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
+tracing.workspace = true
+# Um emoji de várias partes conta como uma letra só.
+unicode-segmentation = "1"
+
+[dev-dependencies]
+png = "0.18"
