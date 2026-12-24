@@ -1069,9 +1069,6 @@ impl App {
         } else {
             (&mut self.call.stopped, &mut self.call.watched)
         };
-        if kind == Video::Screen && !on {
-            self.call.audience.stopped(&id);
-        }
         let video = (id, kind);
         from.remove(&video);
         to.insert(video);
@@ -1466,8 +1463,9 @@ impl App {
             if here.ids.difference(&before.ids).next().is_some() {
                 self.chime(Sound::Entered);
             }
-            if before.ids.difference(&here.ids).next().is_some() {
-                self.chime(Sound::Left);
+            let left = before.ids.difference(&here.ids).next().is_some();
+            if left && self.chime(Sound::Left).is_some() {
+                self.call.audience.give_way();
             }
         }
         self.call.here = Some(here);

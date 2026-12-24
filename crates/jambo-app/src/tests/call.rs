@@ -1309,6 +1309,75 @@ fn queda_curta_em_que_a_tela_volta_nao_toca() {
 }
 
 #[test]
+fn a_saida_ganha_do_som_da_tela_nunca_os_dois_juntos() {
+    // A tela da Ana acaba, e a Bia sai um pouco antes ou na hora em que o som tocaria.
+    for wait in [100, 500, 900, 1000] {
+        let mut w = seeing(&["ana", "bia"], Prefs::default());
+        ends(&mut w, "ana", vec![here("ana"), live("bia")]);
+        w.run(wait - 1);
+        w.presence(vec![here("ana")]);
+        w.run(5000);
+        assert_eq!(w.logged("toca"), ["toca Left"], "{wait}");
+        assert!(w.touches.is_empty(), "{wait}: {:?}", w.touches);
+    }
+    // Bem depois, cada um tem a sua vez.
+    let mut w = seeing(&["ana", "bia"], Prefs::default());
+    w.presence(vec![live("ana")]);
+    w.run(2000);
+    ends(&mut w, "ana", vec![here("ana")]);
+    w.run(3000);
+    assert_eq!(w.touches, [Sound::ScreenEnded]);
+}
+
+#[test]
+fn sair_e_entrar_de_novo_nao_traz_o_som_de_uma_tela_de_antes() {
+    // Via a tela; ou ela acabou de acabar.
+    for over in [false, true] {
+        let mut w = seeing(&["ana"], Prefs::default());
+        if over {
+            ends(&mut w, "ana", vec![here("ana")]);
+        }
+        w.act(Action::Leave);
+        w.presence(vec![here("ana")]);
+        w.act(Action::Join("geral".into()));
+        w.run(8000);
+        assert_eq!(w.app.call.channel.as_deref(), Some("geral"));
+        assert!(w.touches.is_empty(), "{over}: {:?}", w.touches);
+    }
+}
+
+#[test]
+fn com_o_volume_do_microfone_no_zero_o_registro_fica_vazio() {
+    let mut w = World::with(Prefs {
+        mic_volume: 0.0,
+        ..Prefs::default()
+    });
+    w.enter();
+    for _ in 0..150 {
+        w.on(Event::Levels(vec![("eu".into(), -10.0)]));
+        w.run(100);
+    }
+    assert!(w.is_logged("registro Measure"));
+    assert!(!w.app.call.talks.contains_key("eu"));
+}
+
+#[test]
+fn o_que_se_ouviu_numa_chamada_nao_entra_na_seguinte() {
+    let mut w = World::new();
+    w.enter();
+    for _ in 0..20 {
+        w.on(Event::Levels(vec![("eu".into(), -10.0)]));
+        w.run(100);
+    }
+    w.act(Action::Leave);
+    assert_eq!(w.app.call.talks["eu"].peak, -10.0, "a linha da saída conta");
+    w.run(3000);
+    w.act(Action::Join("geral".into()));
+    w.run(3000);
+    assert!(w.app.call.talks.is_empty());
+}
+
+#[test]
 fn o_som_da_tela_que_acaba_segue_os_sons_de_interacao_e_o_audio_desligado() {
     let quiet = Prefs {
         touch_sounds: false,

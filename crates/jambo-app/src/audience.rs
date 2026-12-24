@@ -129,18 +129,17 @@ impl Audience {
         Some(Sound::ScreenEnded)
     }
 
-    /// Você parou de ver a tela dessa pessoa.
-    pub fn stopped(&mut self, id: &str) {
-        self.seen.remove(id);
-        self.over.remove(id);
+    /// Tocou o aviso de saída: o som de uma tela que estava pra tocar cairia em cima dele.
+    pub fn give_way(&mut self) {
+        self.over.clear();
+        self.over_at = None;
     }
 
     /// Você saiu do canal.
     pub fn leave(&mut self) {
         self.viewing.clear();
         self.seen.clear();
-        self.over.clear();
-        self.over_at = None;
+        self.give_way();
     }
 
     pub fn wakes(&self) -> impl Iterator<Item = Duration> {

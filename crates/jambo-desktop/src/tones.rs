@@ -25,12 +25,12 @@ const fn note(hz: f32, at: f32, secs: f32) -> Note {
 
 /// Avisos e toques. Um aviso só é cortado por outro aviso; um toque, só por outro toque.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Group {
+enum Group {
     Notice,
     Touch,
 }
 
-pub fn group(sound: Sound) -> Group {
+fn group(sound: Sound) -> Group {
     match sound {
         Sound::Entered | Sound::Left | Sound::Test => Group::Notice,
         Sound::On
@@ -40,6 +40,12 @@ pub fn group(sound: Sound) -> Group {
         | Sound::ViewerLeft
         | Sound::ScreenEnded => Group::Touch,
     }
+}
+
+/// O som novo cala um que ainda toca? A saída cala também o da tela que acabou: quem desliga a tela
+/// e sai logo depois não pode soar duas vezes.
+pub fn cuts(new: Sound, old: Sound) -> bool {
+    group(new) == group(old) || (new, old) == (Sound::Left, Sound::ScreenEnded)
 }
 
 // Quem entra sobe e quem sai desce, pra não confundir. Nada abaixo de uns 500 Hz: caixinha de
@@ -107,6 +113,15 @@ pub fn render(sound: Sound) -> Arc<[f32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saida_cala_o_da_tela_e_nao_o_contrario() {
+        assert!(cuts(Sound::Left, Sound::ScreenEnded));
+        assert!(!cuts(Sound::ScreenEnded, Sound::Left));
+        // O resto segue como era: cada grupo só cala o seu.
+        assert!(!cuts(Sound::Left, Sound::Off) && !cuts(Sound::Entered, Sound::ScreenEnded));
+        assert!(cuts(Sound::On, Sound::Off) && cuts(Sound::Left, Sound::Entered));
+    }
 
     #[test]
     fn todos_comecam_e_acabam_em_silencio_e_no_volume_certo() {
