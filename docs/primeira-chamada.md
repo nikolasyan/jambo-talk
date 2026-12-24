@@ -10,14 +10,15 @@ que aparecer na chamada entra aqui e só sai quando for consertado e testado.
 - [x] A tela aparece, com o som dela (janela e tela inteira)
 - [x] O volume da tela sobe e desce
 - [ ] A câmera aparece no outro PC (falhou nos dois; ver o item 7)
-- [x] Sem ouvir a própria voz no som da tela (o computador compartilhando um jogo). Repetir por mais
-  tempo com o microfone de quem assiste ligado: o registro só pegou ele ligado uma vez
-- [ ] O notebook compartilhando a tela e o computador assistindo (só o contrário foi testado)
+- [x] Sem ouvir a própria voz no som da tela, em dois testes. Ressalva: nos registros do notebook, o
+  microfone dele nunca ficou ligado mais de 20 s seguidos com a tela no ar
+- [x] O notebook compartilhando a tela (5 minutos, até 1920x1080 a 30 quadros por segundo)
 - [x] Tecla de falar com um jogo aberto, por um botão do mouse, com a tela no ar
 - [ ] Tela e câmera juntas
 - [x] Sair do canal desliga microfone e tela (a câmera, só com o pacote novo)
 - [x] Fechar no X e voltar pelo ícone
-- [ ] Trocar de rede no meio da chamada
+- [x] Trocar de rede no meio da chamada, compartilhando: do 4G pro Wi-Fi (11h18, passou a falar pela
+  rede de casa, 2 ms) e de volta pro 4G (11h19). Deu uma travadinha e seguiu estável
 
 **Números no notebook, vendo a tela do computador pelo 4G:** 30 quadros por segundo e, com o jogo, 60 em
 1920x810 (5,8 Mbps). Nenhuma perda nem trava nas medidas, 3 a 9% de processador e 200 a 255 MB de
@@ -64,6 +65,13 @@ direto (38 ms).
 - O Windows pode soltar o gancho do mouse sem avisar se o PC engasgar, e a tecla ficaria muda.
 - Com um jogo aberto como administrador, a tecla pode não chegar ao app.
 - **Onde:** `crates/jambo-pc/src/keys.rs`.
+
+### 10. Compartilhar a tela usa bastante memória
+- De uns 250 MB, o notebook foi pra 420 a 495 MB enquanto compartilhava. Procurar o que dá pra reduzir.
+
+### 11. O aviso "Seu vídeo está indo com menos qualidade" repete demais
+- Cinco vezes em 4 minutos, inclusive no Wi-Fi, com a tela seguindo a 30 quadros por segundo. Rever
+  quando ele aparece: só se a pessoa notaria a diferença, e sem repetir a cada oscilação.
 
 ## Consertado, esperando nova chamada
 
