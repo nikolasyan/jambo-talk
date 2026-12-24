@@ -16,7 +16,7 @@ que aparecer na chamada entra aqui e só sai quando for consertado e testado.
 - [x] O notebook compartilhando a tela (5 minutos, até 1920x1080 a 30 quadros por segundo)
 - [x] Tecla de falar com um jogo aberto, por um botão do mouse, com a tela no ar
 - [x] Tecla de falar com um programa aberto como administrador
-- [ ] Tela e câmera juntas
+- [x] Tela e câmera juntas
 - [x] Sair do canal desliga microfone e tela (a câmera, falta conferir)
 - [x] Fechar no X e voltar pelo ícone
 - [x] Trocar de rede no meio da chamada, compartilhando: do 4G pro Wi-Fi (11h18, passou a falar pela
