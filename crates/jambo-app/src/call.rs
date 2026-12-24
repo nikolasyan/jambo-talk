@@ -740,7 +740,6 @@ impl App {
         call.peers.clear();
         call.last_seen.clear();
         call.loud.clear();
-        call.hearing.clear();
         call.heard_at = None;
         call.arriving.clear();
         call.sending.clear();
@@ -1286,6 +1285,8 @@ impl App {
                     OpenedBy::DefaultMoved => {}
                     OpenedBy::Asked | OpenedBy::Back | OpenedBy::Recovered => {
                         self.call.speaker_note = None;
+            // Com o volume no zero, ou no silêncio total, não há altura: a conta dá infinito.
+            let level = level.filter(|level| level.is_finite());
                     }
                 }
                 if ask == now {
