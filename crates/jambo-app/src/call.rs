@@ -71,6 +71,10 @@ const REDUCED_OVER: Duration = Duration::from_secs(10);
 
 const LOG_EVERY: Duration = Duration::from_secs(10);
 
+/// As alturas vêm umas 10 vezes por segundo. Um buraco maior que isto entre duas não conta como
+/// fala: o PC pode ter dormido.
+const LEVEL_GAP: Duration = Duration::from_millis(500);
+
 /// Se o canal não soube do seu estado, tenta de novo depois disto.
 const PUBLISH_AGAIN: Duration = Duration::from_secs(10);
 
@@ -401,6 +405,16 @@ impl Reduced {
     }
 }
 
+/// O que se ouviu de alguém desde a última linha do registro de desempenho. A média de meio
+/// segundo na hora da linha não dizia se a pessoa falou nos outros 9.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Talk {
+    /// A maior altura, em dB. No seu caso, já com o seu volume, e só do que foi pro ar.
+    pub peak: f32,
+    /// Quanto tempo falando, pela mesma regra da borda acesa.
+    pub time: Duration,
+}
+
 /// O que está pendente com cada coisa, mostrado em `Call::error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum About {
@@ -511,6 +525,12 @@ pub struct Call {
     /// O que há de errado com a saída de som.
     speaker_note: Option<String>,
     loud: BTreeMap<PeerId, Duration>,
+    /// O que se ouviu de cada um desde a última linha do registro, e quando vieram as últimas
+    /// alturas.
+    hearing: BTreeMap<PeerId, Talk>,
+    heard_at: Option<Duration>,
+    /// O mesmo, do trecho que a última linha do registro conta.
+    pub talks: BTreeMap<PeerId, Talk>,
     /// Vídeos que chegam, e os que você clicou pra ver com "ver só ao clicar" ligado.
     arriving: BTreeSet<(PeerId, Video)>,
     /// O que cada pessoa diz que manda.
@@ -720,6 +740,8 @@ impl App {
         call.peers.clear();
         call.last_seen.clear();
         call.loud.clear();
+        call.hearing.clear();
+        call.heard_at = None;
         call.arriving.clear();
         call.sending.clear();
         call.unreadable.clear();
@@ -750,6 +772,7 @@ impl App {
     }
 
     fn log_call(&mut self, moment: LogMoment) {
+        self.call.talks = std::mem::take(&mut self.call.hearing);
         let state = CallState {
             mic: self.call.mic.on && !self.call.muted(),
             cam: self.call.cam.live.is_some(),
@@ -1200,17 +1223,41 @@ impl App {
         if self.call.channel.is_none() {
             return;
         }
-        let until = self.cx.now + LOUD_HOLD;
+        let now = self.cx.now;
+        let until = now + LOUD_HOLD;
+        let since = self.call.heard_at.replace(now).unwrap_or(now);
+        let passed = now.saturating_sub(since);
+        let passed = if passed > LEVEL_GAP {
+            Duration::ZERO
+        } else {
+            passed
+        };
         let prefs = self.prefs();
         // O seu nível vem antes do corte e do volume: aqui se conta o que sai de verdade.
         let (gate, gain) = (prefs.gate(), 20.0 * prefs.mic_volume.log10());
         let on_air = self.transmitting();
         for (id, level) in levels {
-            let is_loud = if id == self.profile.id {
-                on_air && gate.is_none_or(|gate| level >= gate) && level + gain > LOUD
+            // O que ninguém ouve não conta.
+            let level = if id != self.profile.id {
+                Some(level)
+            } else if on_air && gate.is_none_or(|gate| level >= gate) {
+                Some(level + gain)
             } else {
-                level > LOUD
+                None
             };
+            let is_loud = level.is_some_and(|level| level > LOUD);
+            let talking = is_loud || self.call.loud.get(&id).is_some_and(|until| *until > now);
+            if let Some(level) = level {
+                let new = Talk {
+                    peak: level,
+                    time: Duration::ZERO,
+                };
+                let talk = self.call.hearing.entry(id.clone()).or_insert(new);
+                talk.peak = talk.peak.max(level);
+                if talking {
+                    talk.time += passed;
+                }
+            }
             if is_loud {
                 self.call.loud.insert(id, until);
             }

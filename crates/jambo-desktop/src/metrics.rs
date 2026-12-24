@@ -2,8 +2,13 @@
 //! dos logs, um arquivo por dia, guardando 7 (ADR 0014). Os campos são os da v0.1.3, com os mesmos nomes e
 //! valores. Saíram `freezes`, `dropped` e `encoder`, que não existem mais; entraram `why`,
 //! `queueMs`, `waitMs`, `upBps` e `lossOutPct`.
+//!
+//! `voiceDb` é a média do último meio segundo. Quem diz se alguém falou desde a linha de antes são
+//! `voicePeakDb`, a maior altura, e `speechSecs`, os segundos com fala. Os de `eu` contam só o que
+//! foi pro ar.
 
 use std::{
+    collections::BTreeMap,
     io::Write,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -12,7 +17,7 @@ use std::{
 use jambo_app::{
     links::{Limit, LinkPath, VideoNumbers},
     settings::VoiceMode,
-    CallState, LinkState, LogMoment,
+    CallState, LinkState, LogMoment, Talk,
 };
 use jambo_pc::usage::Meter;
 use serde_json::{json, Value};
@@ -49,12 +54,21 @@ impl Metrics {
         }
     }
 
-    pub fn write(&mut self, moment: LogMoment, me: CallState, people: &[Row]) {
+    /// `my_id` acha você em `talks`.
+    pub fn write(
+        &mut self,
+        moment: LogMoment,
+        me: CallState,
+        people: &[Row],
+        my_id: &str,
+        talks: &BTreeMap<String, Talk>,
+    ) {
         let Some(file) = &mut self.file else {
             return;
         };
         let usage = self.meter.look();
-        let mut line = line(moment, me, people, SystemTime::now());
+        let mut line = line(moment, me, people, talks, SystemTime::now());
+        add_talk(&mut line["eu"], talks.get(my_id));
         line["app"] = json!({ "cpu": usage.cpu, "memoriaMb": usage.memory_mb, "processos": 1 });
         let mut text = line.to_string();
         text.push('\n');
@@ -68,7 +82,13 @@ impl Metrics {
     }
 }
 
-fn line(moment: LogMoment, me: CallState, people: &[Row], now: SystemTime) -> Value {
+fn line(
+    moment: LogMoment,
+    me: CallState,
+    people: &[Row],
+    talks: &BTreeMap<String, Talk>,
+    now: SystemTime,
+) -> Value {
     let event = match moment {
         LogMoment::Joined => "entrou",
         LogMoment::Measure => "medida",
@@ -77,6 +97,11 @@ fn line(moment: LogMoment, me: CallState, people: &[Row], now: SystemTime) -> Va
     let voice = match me.voice {
         VoiceMode::Aberto => "aberto",
         VoiceMode::Apertar => "apertar",
+    };
+    let person = |row: &Row| {
+        let mut line = person(row);
+        add_talk(&mut line, talks.get(&row.id));
+        line
     };
     let people: Vec<_> = match moment {
         LogMoment::Left => Vec::new(),
@@ -88,6 +113,12 @@ fn line(moment: LogMoment, me: CallState, people: &[Row], now: SystemTime) -> Va
         "eu": { "mic": me.mic, "cam": me.cam, "screen": me.screen, "voice": voice },
         "pessoas": people,
     })
+}
+
+/// Vazio: não se ouviu nada dessa pessoa desde a última linha.
+fn add_talk(line: &mut Value, talk: Option<&Talk>) {
+    line["voicePeakDb"] = json!(talk.map(|t| t.peak.round() as i32));
+    line["speechSecs"] = json!(talk.map(|t| (t.time.as_secs_f64() * 10.0).round() / 10.0));
 }
 
 fn person(row: &Row) -> Value {
@@ -200,7 +231,9 @@ mod tests {
             numbers: LinkNumbers::default(),
         };
         let people = [row];
-        let joined = line(LogMoment::Joined, me, &people, UNIX_EPOCH);
+        let none = BTreeMap::new();
+        let joined = line(LogMoment::Joined, me, &people, &none, UNIX_EPOCH);
+        assert!(joined["pessoas"][0]["speechSecs"].is_null());
         assert_eq!(joined["pessoas"][0]["id"], "ot1u");
         assert!(!joined.to_string().contains("ybnd"));
         assert_eq!(joined["eu"]["voice"], "aberto");
@@ -209,11 +242,21 @@ mod tests {
             state: LinkState::Failed(LinkFailure::Unreachable),
             ..people[0].clone()
         };
-        let failed = line(LogMoment::Measure, me, &[failed], UNIX_EPOCH);
+        let failed = line(LogMoment::Measure, me, &[failed], &none, UNIX_EPOCH);
         assert_eq!(failed["pessoas"][0]["state"], "failed");
         assert_eq!(failed["pessoas"][0]["why"], "Unreachable");
-        let left = line(LogMoment::Left, me, &people, UNIX_EPOCH);
+        let left = line(LogMoment::Left, me, &people, &none, UNIX_EPOCH);
         assert_eq!(left["pessoas"].as_array().unwrap().len(), 0);
+        // O que se ouviu entra ao lado dos campos de antes.
+        let talk = Talk {
+            peak: -12.4,
+            time: Duration::from_millis(3_240),
+        };
+        let talks = BTreeMap::from([(people[0].id.clone(), talk)]);
+        let heard = line(LogMoment::Measure, me, &people, &talks, UNIX_EPOCH);
+        assert_eq!(heard["pessoas"][0]["voicePeakDb"], -12);
+        assert_eq!(heard["pessoas"][0]["speechSecs"], 3.2);
+        assert!(heard["pessoas"][0].get("voiceDb").is_some());
     }
 
     #[test]
@@ -226,8 +269,13 @@ mod tests {
             voice: VoiceMode::Apertar,
         };
         let mut metrics = Metrics::new(dir.path());
-        metrics.write(LogMoment::Joined, me, &[]);
-        metrics.write(LogMoment::Left, me, &[]);
+        let talk = Talk {
+            peak: -20.0,
+            time: Duration::from_secs(4),
+        };
+        let talks = BTreeMap::from([("eu".to_owned(), talk)]);
+        metrics.write(LogMoment::Joined, me, &[], "eu", &BTreeMap::new());
+        metrics.write(LogMoment::Left, me, &[], "eu", &talks);
         let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
         let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
         let lines: Vec<Value> = text
@@ -236,6 +284,8 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1]["o"], "saiu");
+        assert_eq!(lines[1]["eu"]["voicePeakDb"], -20);
+        assert_eq!(lines[1]["eu"]["speechSecs"], 4.0);
         assert!(lines[1]["app"]["memoriaMb"].as_u64().unwrap() > 0);
     }
 }

@@ -1,5 +1,7 @@
 //! Os casos de `call.test.ts`, um por um, com o mesmo nome quando dá.
 
+use std::time::Duration;
+
 use jambo_core::{CoreEvent, MemberView};
 
 use super::world::*;
@@ -1355,6 +1357,50 @@ fn uma_linha_ao_entrar_uma_a_cada_10_s_e_uma_ao_sair() {
     w.run(30_000);
     let expected = ["Joined", "Measure", "Measure", "Left"].map(|m| format!("registro {m}"));
     assert_eq!(w.logged("registro"), expected);
+}
+
+#[test]
+fn a_linha_do_registro_diz_quem_falou_no_trecho_inteiro() {
+    let mut w = World::new();
+    w.enter();
+    w.presence(vec![here("ana"), here("bia")]);
+    w.up(&["ana", "bia"]);
+    let hear = |w: &mut World, ana: f32, me: f32, tenths: u32| {
+        for _ in 0..tenths {
+            let levels = [("ana", ana), ("bia", -80.0), ("eu", me)];
+            let levels = levels.map(|(id, level)| (id.to_owned(), level)).to_vec();
+            w.on(Event::Levels(levels));
+            w.run(100);
+        }
+    };
+    let lines = |w: &World| w.logged("registro Measure").len();
+    // Até a primeira linha, e daí um trecho inteiro.
+    while lines(&w) == 0 {
+        hear(&mut w, -80.0, -80.0, 1);
+    }
+    hear(&mut w, -80.0, -80.0, 10);
+    hear(&mut w, -12.0, -20.0, 20);
+    w.act(Action::ToggleMute);
+    hear(&mut w, -25.0, -5.0, 10);
+    // Cala bem antes da linha: a média daquela hora não diria nada.
+    hear(&mut w, -80.0, -80.0, 70);
+    assert_eq!(lines(&w), 2);
+    let talks = &w.app.call.talks;
+    let secs = |id: &str| talks[id].time.as_secs_f32();
+    assert_eq!(talks["ana"].peak, -12.0);
+    assert!((3.0..3.6).contains(&secs("ana")), "{}", secs("ana"));
+    assert_eq!((talks["bia"].peak, secs("bia")), (-80.0, 0.0));
+    // O que falei no mudo ninguém ouviu.
+    assert_eq!(talks["eu"].peak, -20.0);
+    assert!((1.9..2.6).contains(&secs("eu")), "{}", secs("eu"));
+    // Um PC que dormiu não falou esse tempo todo.
+    hear(&mut w, -12.0, -80.0, 1);
+    w.run(5000);
+    hear(&mut w, -12.0, -80.0, 1);
+    while lines(&w) == 2 {
+        w.run(100);
+    }
+    assert!(w.app.call.talks["ana"].time < Duration::from_secs(1));
 }
 
 // ——— Tudo cruzado ———

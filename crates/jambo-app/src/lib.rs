@@ -28,7 +28,7 @@ pub use app::{
     App, Export, FailedAt, Failure, Field, Form, MicTest, Panel, Phase, Screen, SoundTest,
 };
 pub use budget::{CutReason, Plan};
-pub use call::{Call, Capture, Link, Picker};
+pub use call::{Call, Capture, Link, Picker, Talk};
 pub use io::*;
 pub use mic::{Mic, MicButton};
 
