@@ -9,7 +9,7 @@ use jambo_core::MemberView;
 use crate::{
     app::App,
     call::Link,
-    io::{LinkState, PeerId, Sound, Video, View},
+    io::{LinkState, PeerId, Video, View},
     links::LinkTone,
 };
 
