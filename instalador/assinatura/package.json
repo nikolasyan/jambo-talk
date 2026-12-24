@@ -1,0 +1,8 @@
+{
+  "name": "assinatura",
+  "private": true,
+  "description": "A ferramenta que assina o instalador. O app nao usa nada daqui.",
+  "dependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}
