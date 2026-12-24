@@ -42,6 +42,12 @@ const STUCK: &str = "O Jambo Talk já está aberto, mas não respondeu.\n\nEle p
 static LOG: Mutex<Option<LogGuard>> = Mutex::new(None);
 
 fn main() {
+    // Pelo Vulkan e pelo OpenGL, a janela escondida voltava toda branca num driver Intel antigo. O
+    // DirectX 12 vem com o Windows, e é nele que a queda da placa foi testada. Sem ele, o iced desenha no
+    // processador. Precisa vir antes de qualquer thread.
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        std::env::set_var("WGPU_BACKEND", "dx12");
+    }
     let back = Back::from_args(std::env::args());
     if let Some(back) = &back {
         comeback::wait_for_old(back);

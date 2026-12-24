@@ -16,4 +16,5 @@ if grep -qaiE 'VCRUNTIME140|MSVCP140' "$saida/jambo-teste.exe"; then
   echo "o app ainda depende do VCRUNTIME140.dll" >&2
   exit 1
 fi
+powershell -NoProfile -ExecutionPolicy Bypass -File testes/janela/conferir.ps1 -App "$saida/jambo-teste.exe"
 ls -la "$saida"
