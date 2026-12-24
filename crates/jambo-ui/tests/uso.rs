@@ -29,10 +29,13 @@ use iced::{
     Point, Rectangle, Size, Vector,
 };
 use jambo_app::{
-    problems::ProblemId, settings::Prefs, tiles::TileKey, Action, Effect, Event, Video,
+    problems::ProblemId,
+    settings::{Device, Listed, Prefs},
+    tiles::TileKey,
+    Action, Effect, Event, Video,
 };
 use jambo_core::CoreEvent;
-use jambo_ui::{theme, Answer, Dialog, Hand, Local, Menu, Message, NameForm, Naming};
+use jambo_ui::{theme, Answer, Change, Dialog, Hand, Local, Menu, Message, NameForm, Naming};
 
 use self::{
     scenes::{crowd, still},
@@ -481,8 +484,14 @@ fn a_foto_escolhida_que_nao_veio_diz_por_que_e_o_que_fazer() {
         (Answer::PhotoFailed(Window), "O Windows não abriu a janela"),
         (Answer::PhotoFailed(NotAnImage), "JPG ou PNG"),
         (Answer::PhotoFailed(TooBig), "grande demais"),
-        (Answer::PhotoFailed(Unreadable), "não deixou ler esse arquivo"),
-        (Answer::Picked(Err("0x80004005".into())), "A foto escolhida não veio"),
+        (
+            Answer::PhotoFailed(Unreadable),
+            "não deixou ler esse arquivo",
+        ),
+        (
+            Answer::Picked(Err("0x80004005".into())),
+            "A foto escolhida não veio",
+        ),
     ];
     // Em seu perfil e na entrada.
     for start in [false, true] {
@@ -605,6 +614,52 @@ fn os_avisos_cabem_na_menor_janela() {
             assert!(place.is_within(&window), "{id:?}: {place:?}");
         }
     }
+}
+
+#[test]
+fn so_diz_que_o_aparelho_sumiu_com_uma_lista_na_mao() {
+    let mut stage = stage(theme::WINDOW);
+    let mut look = |mics: Vec<Device>| {
+        let mut world = scene("ajustes-audio");
+        world.on(Event::Devices(Listed {
+            mics: Some(mics),
+            ..Listed::default()
+        }));
+        world.send(Local::Change(Change::Mic(Some("sumido".into()))));
+        stage.forget();
+        stage.frame(&mut world);
+        stage.texts(&world).join("\n")
+    };
+    let gone = "o aparelho escolhido não está conectado";
+    let other = Device {
+        id: "m1".into(),
+        name: "Outro".into(),
+    };
+    // Pra tela, a que não chegou e a que falhou são assim: vazias.
+    let empty = look(Vec::new());
+    assert!(!empty.contains(gone));
+    assert!(empty.contains("não sei se está conectado"), "{empty}");
+    assert!(look(vec![other]).contains(gone));
+}
+
+#[test]
+fn quem_fala_com_o_seu_outro_pc_nao_aparece_como_tentando_de_novo() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("avisos-de-dois-pcs");
+    stage.frame(&mut world);
+    let all = stage.texts(&world);
+    assert!(all.iter().any(|t| t == "No seu outro PC"), "{all:?}");
+}
+
+#[test]
+fn os_numeros_separam_a_variacao_da_rede_da_espera_antes_de_tocar() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("chamada");
+    world.send(Local::Open(Dialog::Links { numbers: true }));
+    stage.frame(&mut world);
+    let all = stage.texts(&world).join("\n");
+    assert!(all.contains("variação da rede de 4 ms"), "{all}");
+    assert!(all.contains("espera de 40 ms antes de tocar"), "{all}");
 }
 
 // ——— O mouse, como no inventário da v0.1.3 ———

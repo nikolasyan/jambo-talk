@@ -289,7 +289,12 @@ fn device<'a>(ui: &'a Ui, app: &'a App, s: &Settings, which: Select) -> El<'a> {
         .as_deref()
         .filter(|id| list.iter().all(|d| d.id != *id))
     {
-        let label = format!("{what}: o aparelho escolhido não está conectado");
+        // Vazia, a lista pode só não ter chegado, ou não ter dado pra ler.
+        let label = if list.is_empty() {
+            format!("{what}: o que você escolheu (não sei se está conectado)")
+        } else {
+            format!("{what}: o aparelho escolhido não está conectado")
+        };
         choices.push(choice(label, Some(id)));
     }
     // O que vale agora pode não ser o escolhido: ele pode ter sido desconectado. Enquanto a

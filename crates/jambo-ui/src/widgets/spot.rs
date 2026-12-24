@@ -1,7 +1,7 @@
 //! O lugar de um quadro na tela, pra quem precisa saber onde ele está: os jambos.
 
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Instant,
 };
@@ -24,10 +24,10 @@ struct At {
 
 /// Onde cada coisa está, como foi desenhada da última vez. O texto diz qual é.
 #[derive(Debug, Clone, Default)]
-pub struct Places(Arc<Mutex<HashMap<String, At>>>);
+pub struct Places(Arc<Mutex<BTreeMap<String, At>>>);
 
 impl Places {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, At>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, At>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

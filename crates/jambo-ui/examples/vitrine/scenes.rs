@@ -8,8 +8,8 @@ use jambo_app::{
 };
 use jambo_core::{CoreEvent, MemberView, NetStatus};
 use jambo_ui::{
-    Answer, Change, Dialog, GroupStep, Hand, Local, Menu, Message, NameForm, Naming, Person, PhotoTrouble,
-    Tab,
+    Answer, Change, Dialog, GroupStep, Hand, Local, Menu, Message, NameForm, Naming, Person,
+    PhotoTrouble, Tab,
 };
 
 use super::world::{group, person, profile, report, World};
@@ -303,6 +303,15 @@ pub const ALL: &[Scene] = &[
         w.people(|all| all.iter_mut().for_each(|m| m.online = m.is_me));
         w.on(Event::Internet(false));
         w.run(60_000);
+        w
+    }),
+    ("ajustes-sem-lista", || {
+        let mut w = find("ajustes-audio");
+        w.on(Event::Devices(settings::Listed {
+            mics: Some(Vec::new()),
+            ..settings::Listed::default()
+        }));
+        w.send(Local::Change(Change::Mic(Some("m1".into()))));
         w
     }),
     ("tecla-recusada", || {

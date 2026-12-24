@@ -21,6 +21,7 @@ pub use gpu::{
     video::{Nv12, Packed, Plane, VideoSlot},
 };
 pub use ui::{
-    Answer, Ask, Dialog, Local, Menu, Message, NameForm, Naming, Output, Person, PhotoTrouble, Select, Ui, Usage,
+    Answer, Ask, Dialog, Local, Menu, Message, NameForm, Naming, Output, Person, PhotoTrouble,
+    Select, Ui, Usage,
 };
 pub use widgets::basket::Hand;

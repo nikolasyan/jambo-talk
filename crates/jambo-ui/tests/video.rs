@@ -10,7 +10,10 @@ mod stage;
 #[path = "../examples/vitrine/world.rs"]
 mod world;
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use iced::futures::{FutureExt, StreamExt};
 use jambo_app::{problems::ProblemId, tiles::TileKey, Action, Video};
@@ -136,9 +139,13 @@ fn imagem_maior_do_que_a_placa_aceita_avisa_a_pessoa() {
     slot.show(Arc::new(Flat::new((40_000, 2), 0, (180, 128, 128))));
     stage.frame(&mut world);
     stage.snap(&world, 1.0);
-    while let Some(Some(action)) = boot.next().now_or_never() {
-        if let iced_runtime::Action::Output(message) = action {
-            world.send(message);
+    // Uma olhada só não basta: a tarefa junta várias, e nem sempre a que tem algo vem primeiro.
+    let end = Instant::now() + Duration::from_secs(3);
+    while world.app.alerts().list().is_empty() && Instant::now() < end {
+        match boot.next().now_or_never() {
+            Some(Some(iced_runtime::Action::Output(message))) => world.send(message),
+            Some(_) => {}
+            None => std::thread::sleep(Duration::from_millis(5)),
         }
     }
     assert_eq!(world.app.alerts().list(), [ProblemId::PictureUnreadable]);
