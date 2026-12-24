@@ -1,0 +1,17 @@
+# Fora do workspace de propósito: mede as bibliotecas de voz antes de entrarem no app.
+[workspace]
+
+[package]
+name = "prova-voz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+neteq = "=1.0.4"
+nnnoiseless = { version = "=0.5.2", default-features = false }
+opus = "=0.4.0"
+sonora = "=0.3.0"
+
+[profile.dev]
+opt-level = 3
