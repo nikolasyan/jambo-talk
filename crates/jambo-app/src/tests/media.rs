@@ -396,6 +396,18 @@ fn oscilacao_nao_avisa_e_depois_de_um_aviso_so_uma_queda_longa_avisa_de_novo() {
     assert_eq!(seconds(&mut w, 1.0, 90), 1);
 }
 
+/// O caminho mudou, e o `jambo-core` começa a medir a banda de novo. Nos registros isso se repete
+/// de minuto em minuto, com a banda voltando em uns 20 s (2,2, 5,7 e 11,3 Mbps, de 10 em 10 s).
+#[test]
+fn medir_a_banda_de_novo_a_cada_minuto_nao_avisa() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 12.0, 60);
+    for minute in 0..15 {
+        let times = [(2.2, 10), (5.7, 10), (11.3, 40)].map(|(mbps, s)| seconds(&mut w, mbps, s));
+        assert_eq!(times, [0; 3], "{minute}");
+    }
+}
+
 #[test]
 fn piora_que_ninguem_nota_nao_avisa_e_ver_numeros_segue_dizendo() {
     let mut w = screen_to_ana();
