@@ -51,12 +51,21 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Liga a captura e só volta quando ela abriu mesmo. `on_chunk` recebe pedaços
-    /// de 20 ms (ver [`crate::pcm`]) e devolve `false` quando ninguém mais ouve. Um
-    /// pedaço vazio é o último: a captura caiu e não deu pra reabrir.
+    /// Como [`Capture::start_timed`], sem a hora.
     pub fn start(
         source: Source,
         mut on_chunk: impl FnMut(&[i16]) -> bool + Send + 'static,
+    ) -> Result<Self, String> {
+        Self::start_timed(source, move |chunk, _| on_chunk(chunk))
+    }
+
+    /// Liga a captura e só volta quando ela abriu mesmo. `on_chunk` recebe pedaços
+    /// de 20 ms (ver [`crate::pcm`]) e a hora de cada um, em microssegundos no contador
+    /// do Windows (QPC). Devolve `false` quando ninguém mais ouve. Um pedaço vazio é o
+    /// último: a captura caiu e não deu pra reabrir.
+    pub fn start_timed(
+        source: Source,
+        mut on_chunk: impl FnMut(&[i16], u64) -> bool + Send + 'static,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
@@ -64,6 +73,7 @@ impl Capture {
         let thread = std::thread::Builder::new()
             .name("som-da-tela".into())
             .spawn(move || {
+                let _fast = crate::alone::Fast::start();
                 let mut opened = Some(opened);
                 let mut chunker = Chunker::default();
                 let mut pauses = REOPEN_PAUSES.iter();
@@ -91,7 +101,7 @@ impl Capture {
                     }
                     let Some(pause) = pauses.next() else {
                         tracing::error!("a captura do som da tela caiu de vez: {err}");
-                        on_chunk(&[]);
+                        on_chunk(&[], 0);
                         return;
                     };
                     tracing::warn!("a captura do som da tela caiu, reabrindo: {err}");
@@ -131,11 +141,13 @@ impl Drop for Capture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
-            thread.thread().unpark();
-            let _ = thread.join();
+            crate::alone::join(thread);
         }
     }
 }
+
+#[cfg(windows)]
+pub(crate) use imp::captured_at;
 
 #[cfg(windows)]
 mod imp {
@@ -147,38 +159,39 @@ mod imp {
     use windows::{
         core::{implement, Interface, Ref, Result, HRESULT},
         Win32::{
-            Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+            Foundation::WAIT_OBJECT_0,
             Media::Audio::{
                 ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
                 IActivateAudioInterfaceCompletionHandler,
                 IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
-                AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-                AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
-                AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+                AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR,
+                AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                AUDCLNT_STREAMFLAGS_LOOPBACK, AUDIOCLIENT_ACTIVATION_PARAMS,
+                AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+                AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
                 PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
                 PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-                VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX,
+                VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
             },
             System::{
                 Com::{
-                    CoInitializeEx, CoUninitialize,
                     StructuredStorage::{
                         PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
                     },
-                    BLOB, COINIT_MULTITHREADED,
+                    BLOB,
                 },
-                Threading::{CreateEventW, SetEvent, WaitForSingleObject},
+                Threading::{SetEvent, WaitForSingleObject},
                 Variant::VT_BLOB,
             },
         },
     };
 
     use super::Source;
-    use crate::pcm::{Chunker, CHANNELS, RATE};
-
-    /// `WAVE_FORMAT_IEEE_FLOAT`, que o crate só tem numa parte que não usamos.
-    const FLOAT: u16 = 3;
+    use crate::{
+        clock::{Clock, SystemClock},
+        pcm::{micros, Chunker, CHANNELS},
+        win::{format, Com, Event},
+    };
 
     /// Quanto som o Windows guarda pra nós, em unidades de 100 ns (200 ms).
     const BUFFER: i64 = 2_000_000;
@@ -194,9 +207,9 @@ mod imp {
         stop: &AtomicBool,
         chunker: &mut Chunker,
         opened: &mut dyn FnMut(),
-        on_chunk: &mut dyn FnMut(&[i16]) -> bool,
+        on_chunk: &mut dyn FnMut(&[i16], u64) -> bool,
     ) -> std::result::Result<(), String> {
-        let _com = Com::start()?;
+        let _com = Com::start().map_err(|e| e.to_string())?;
         capture(source, stop, chunker, opened, on_chunk).map_err(|e| e.to_string())
     }
 
@@ -205,17 +218,9 @@ mod imp {
         stop: &AtomicBool,
         chunker: &mut Chunker,
         opened: &mut dyn FnMut(),
-        on_chunk: &mut dyn FnMut(&[i16]) -> bool,
+        on_chunk: &mut dyn FnMut(&[i16], u64) -> bool,
     ) -> Result<()> {
-        let format = WAVEFORMATEX {
-            wFormatTag: FLOAT,
-            nChannels: CHANNELS as u16,
-            nSamplesPerSec: RATE,
-            nAvgBytesPerSec: RATE * CHANNELS as u32 * 4,
-            nBlockAlign: CHANNELS as u16 * 4,
-            wBitsPerSample: 32,
-            cbSize: 0,
-        };
+        let format = format(CHANNELS);
         // Antes do `client`: o que é criado primeiro é solto por último.
         let ready = Event::new()?;
         let client = activate(source)?;
@@ -240,19 +245,30 @@ mod imp {
                 WaitForSingleObject(ready.0, WAKE_MS);
                 while packets.GetNextPacketSize()? > 0 {
                     let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
-                    packets.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
-                    let emit = |chunk: &[i16]| heard = heard && on_chunk(chunk);
+                    let mut qpc = 0;
+                    packets.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
+                    let at = captured_at(qpc, flags, frames as usize);
+                    let emit = |chunk: &[i16], at| heard = heard && on_chunk(chunk, at);
                     if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
-                        chunker.push_silence(frames as usize, emit);
+                        chunker.push_silence(frames as usize, at, emit);
                     } else {
                         let count = frames as usize * CHANNELS;
-                        chunker.push(std::slice::from_raw_parts(data.cast(), count), emit);
+                        chunker.push(std::slice::from_raw_parts(data.cast(), count), at, emit);
                     }
                     packets.ReleaseBuffer(frames)?;
                 }
             }
             client.Stop()
         }
+    }
+
+    /// A hora da primeira amostra de um trecho, em microssegundos. O Windows dá ela em
+    /// unidades de 100 ns; quando avisa que não sabe, vale a de agora, menos o trecho.
+    pub fn captured_at(qpc: u64, flags: u32, frames: usize) -> u64 {
+        if qpc == 0 || flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 {
+            return SystemClock.now().saturating_sub(micros(frames));
+        }
+        qpc / 10
     }
 
     /// Pede ao Windows a captura de `source` e espera ele montar.
@@ -327,47 +343,6 @@ mod imp {
             unsafe { SetEvent(self.0 .0) }
         }
     }
-
-    /// Um sinal do Windows, fechado quando ninguém mais usa.
-    struct Event(HANDLE);
-
-    // SAFETY: um evento pode ser sinalizado e esperado de qualquer thread.
-    unsafe impl Send for Event {}
-    unsafe impl Sync for Event {}
-
-    impl Event {
-        fn new() -> Result<Self> {
-            // SAFETY: sem nome nem atributos; o próprio `Event` fecha.
-            unsafe { CreateEventW(None, false, false, None).map(Self) }
-        }
-    }
-
-    impl Drop for Event {
-        fn drop(&mut self) {
-            // SAFETY: aberto em `new` e fechado só aqui.
-            let _ = unsafe { CloseHandle(self.0) };
-        }
-    }
-
-    /// O COM ligado nesta thread.
-    struct Com;
-
-    impl Com {
-        fn start() -> std::result::Result<Self, String> {
-            // SAFETY: cada `start` que dá certo tem o seu `CoUninitialize`.
-            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-                .ok()
-                .map_err(|e| e.to_string())?;
-            Ok(Self)
-        }
-    }
-
-    impl Drop for Com {
-        fn drop(&mut self) {
-            // SAFETY: ver `start`.
-            unsafe { CoUninitialize() };
-        }
-    }
 }
 
 #[cfg(not(windows))]
@@ -382,7 +357,7 @@ mod imp {
         _: &AtomicBool,
         _: &mut Chunker,
         _: &mut dyn FnMut(),
-        _: &mut dyn FnMut(&[i16]) -> bool,
+        _: &mut dyn FnMut(&[i16], u64) -> bool,
     ) -> Result<(), String> {
         Err("só funciona no Windows".into())
     }
