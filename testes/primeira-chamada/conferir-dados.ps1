@@ -22,7 +22,7 @@ try {
   do {
     if ((Get-Date) -gt $fim) { throw "o app não usou a pasta dados ao lado dele" }
     Start-Sleep -Milliseconds 200
-    $linhas = Get-Content $registro -Encoding UTF8 -ErrorAction SilentlyContinue
+    $linhas = Get-ChildItem $registro -ErrorAction SilentlyContinue | Get-Content -Encoding UTF8
   } while (-not ($linhas | Select-String -SimpleMatch "Jambo Talk pronto"))
   $abrindo = ($linhas | Select-String -SimpleMatch "Jambo Talk abrindo" | Select-Object -First 1).Line
   if (-not $abrindo.Contains($dados)) { throw "o registro fala de outra pasta: $abrindo" }
