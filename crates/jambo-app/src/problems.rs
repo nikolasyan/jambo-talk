@@ -317,7 +317,7 @@ problems! {
     }
     VideoReduced + repeats {
         "Seu vídeo está indo com menos qualidade pra alguém",
-        "A internet entre vocês não aguenta a imagem inteira, e a voz vem primeiro.",
+        "A internet entre vocês parece não aguentar a imagem inteira, e a voz vem primeiro.",
         "A qualidade volta sozinha quando a internet melhorar. Pra ajudar, feche downloads ou escolha uma qualidade menor."
     }
     VideoStopped + repeats {

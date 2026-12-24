@@ -340,7 +340,9 @@ fn seconds(w: &mut World, mbps: f64, secs: u32) -> u32 {
             numbers: links::LinkNumbers::default(),
         });
         w.run(1000);
-        times += u32::from(!before && shown(w));
+        let new = !before && shown(w);
+        assert!(!new || w.app.call.plans["ana"].visible, "avisou já boa");
+        times += u32::from(new);
     }
     times
 }
@@ -406,6 +408,190 @@ fn medir_a_banda_de_novo_a_cada_minuto_nao_avisa() {
         let times = [(2.2, 10), (5.7, 10), (11.3, 40)].map(|(mbps, s)| seconds(&mut w, mbps, s));
         assert_eq!(times, [0; 3], "{minute}");
     }
+}
+
+/// A ligação com a ana cai de tempos em tempos, por esses ms. Devolve quantas vezes avisou e por
+/// quantos segundos o aviso ficou na tela, em 30 minutos.
+fn dropping(mbps: f64, every: u32, gone_ms: u64) -> (u32, u32) {
+    let mut w = screen_to_ana();
+    let (mut times, mut on_screen) = (0, 0);
+    for _ in 0..1800 / every {
+        for _ in 0..every {
+            times += seconds(&mut w, mbps, 1);
+            on_screen += u32::from(w.alerts().contains(&ProblemId::VideoReduced));
+        }
+        w.link("ana", LinkState::Reconnecting);
+        let before = w.alerts().contains(&ProblemId::VideoReduced);
+        w.run(gone_ms);
+        times += u32::from(!before && w.alerts().contains(&ProblemId::VideoReduced));
+        w.up(&["ana"]);
+        w.run(100);
+        w.tells("ana", false, &[]);
+    }
+    (times, on_screen)
+}
+
+#[test]
+fn ligacao_que_cai_toda_hora_nao_cala_o_aviso_nem_o_repete() {
+    // Cai por 2 s, e por 8 s, quando o app já esqueceu o que a pessoa queria ver.
+    for (mbps, gone_ms) in [(1.5, 2000), (1.5, 8000), (0.8, 2000), (0.8, 8000)] {
+        for every in [20, 75] {
+            let (times, on_screen) = dropping(mbps, every, gone_ms);
+            assert!((1..=2).contains(&times), "{mbps}, {every} s: {times}");
+            assert!(on_screen > 1500, "{mbps}, {every} s: {on_screen}");
+        }
+    }
+    // Com internet boa, a imagem se refaz a cada queda e não há o que dizer.
+    for every in [20, 75] {
+        assert_eq!(dropping(20.0, every, 2000), (0, 0), "{every} s");
+    }
+}
+
+#[test]
+fn ligacao_que_nao_volta_tira_o_aviso() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 1.0, 90);
+    assert_eq!(w.alerts(), [ProblemId::VideoReduced]);
+    w.link("ana", LinkState::Reconnecting);
+    w.run(20_000);
+    assert_eq!(w.alerts(), [ProblemId::VideoReduced], "ainda pode voltar");
+    w.run(45_000);
+    assert!(!w.alerts().contains(&ProblemId::VideoReduced));
+}
+
+#[test]
+fn todo_480p_longo_que_ninguem_escolheu_tem_motivo_e_aviso() {
+    let long = |w: &mut World, mbps: f64, how: &str| {
+        assert_eq!(seconds(w, mbps, 120), 1, "{how}, {mbps} Mbps");
+        assert_eq!(w.sends["ana"].screen, Level::Light, "{how}, {mbps} Mbps");
+        let why = w.app.limited("ana", Video::Screen);
+        assert_eq!(why, Some(links::Limit::Internet), "{how}, {mbps} Mbps");
+    };
+    // Desde o começo.
+    for mbps in [0.8, 0.9, 1.0] {
+        long(&mut screen_to_ana(), mbps, "desde o começo");
+    }
+    // Fechou a tela por 45 s e abriu de novo, com a internet na mesma.
+    let mut w = screen_to_ana();
+    seconds(&mut w, 1.0, 200);
+    assert_eq!(w.alerts(), [ProblemId::VideoReduced]);
+    let state = PeerState::default();
+    w.on(Event::Peer {
+        id: "ana".into(),
+        state,
+    });
+    seconds(&mut w, 1.0, 45);
+    assert!(w.alerts().is_empty());
+    w.tells("ana", false, &[]);
+    long(&mut w, 1.0, "reabriu");
+    // Saiu do canal e entrou de novo.
+    w.act(Action::Leave);
+    w.run(3000);
+    w.enter_noisy();
+    w.presence(vec![here("ana")]);
+    w.up(&["ana"]);
+    w.tells("ana", false, &[]);
+    w.share();
+    long(&mut w, 1.0, "voltou pro canal");
+}
+
+#[test]
+fn preso_na_leve_sem_saber_da_internet_diz_que_nao_sabe() {
+    let mut w = screen_to_ana();
+    for _ in 0..60 {
+        let measure = Measure {
+            queue_ms: Some(1.0),
+            loss: Some(0.0),
+            ..Measure::default()
+        };
+        w.on(Event::Measure {
+            id: "ana".into(),
+            measure,
+            numbers: Default::default(),
+        });
+        w.run(1000);
+    }
+    assert_eq!(w.sends["ana"].screen, Level::Light);
+    let why = w.app.limited("ana", Video::Screen);
+    assert_eq!(why, Some(links::Limit::Held));
+    // A imagem está chegando: não é o aviso de vídeo que não chega.
+    assert_eq!(w.alerts(), [ProblemId::VideoReduced]);
+}
+
+#[test]
+fn em_1080p_com_menos_de_metade_da_taxa_tambem_avisa() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 20.0, 60);
+    assert_eq!(seconds(&mut w, 1.9, 120), 1);
+    assert_eq!(w.sends["ana"].screen, Level::Good);
+}
+
+#[test]
+fn quem_fecha_a_tela_leva_a_conta_junto() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 20.0, 60);
+    let state = PeerState::default();
+    for _ in 0..5 {
+        // Quase deu pra avisar, e ela fechou.
+        assert_eq!(seconds(&mut w, 1.0, 17), 0);
+        let (id, state) = ("ana".into(), state.clone());
+        w.on(Event::Peer { id, state });
+        w.run(1000);
+        w.tells("ana", false, &[]);
+        assert_eq!(seconds(&mut w, 20.0, 20), 0);
+    }
+}
+
+#[test]
+fn conta_antiga_nao_vira_aviso_com_a_imagem_ja_boa() {
+    let mut w = screen_to_ana();
+    seconds(&mut w, 20.0, 60);
+    assert_eq!(seconds(&mut w, 1.0, 40), 1);
+    let mut good = 0;
+    while !w.alerts().is_empty() {
+        seconds(&mut w, 20.0, 1);
+        good += 1;
+        assert!(good < 60);
+    }
+    // Faltando pouco pros 10 minutos, uma queda que quase avisa.
+    seconds(&mut w, 20.0, 545);
+    assert_eq!(seconds(&mut w, 1.0, 45), 0);
+    assert_eq!(seconds(&mut w, 20.0, 120), 0);
+    // Seja qual for o tamanho da queda, `seconds` confere que o aviso não chega depois dela.
+    for secs in 10..40 {
+        let mut w = screen_to_ana();
+        seconds(&mut w, 20.0, 60);
+        seconds(&mut w, 1.0, secs);
+        seconds(&mut w, 20.0, 60);
+    }
+}
+
+#[test]
+fn com_varias_pessoas_basta_uma_mal_e_e_um_aviso_so() {
+    let mut w = sharing(3);
+    assert!(w.alerts().is_empty());
+    let count = |w: &mut World, secs: u32| {
+        let shown = |w: &World| w.alerts().contains(&ProblemId::VideoReduced);
+        let mut times = 0;
+        for _ in 0..secs {
+            let before = shown(w);
+            w.run(1000);
+            times += u32::from(!before && shown(w));
+        }
+        times
+    };
+    w.internet("bia", 1.5, false);
+    assert_eq!(count(&mut w, 60), 1, "só a Bia mal");
+    w.internet("ana", 1.5, false);
+    assert_eq!(count(&mut w, 60), 0, "a Ana também: o aviso já está lá");
+    // A Bia melhora, e a Ana continua mal.
+    w.internet("bia", 100.0, false);
+    assert_eq!(count(&mut w, 60), 0);
+    assert_eq!(w.alerts(), [ProblemId::VideoReduced]);
+    // A Ana sai: quem ficou recebe bem.
+    w.presence(vec![here("bia"), here("caio")]);
+    w.run(15_000);
+    assert!(w.alerts().is_empty());
 }
 
 #[test]

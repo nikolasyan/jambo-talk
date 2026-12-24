@@ -68,6 +68,8 @@ const REDUCED_AGAIN: Duration = Duration::from_secs(60);
 const REDUCED_RECENT: Duration = Duration::from_secs(10 * 60);
 /// Quanto tempo boa até o aviso sair: assim ele não pisca com a internet indo e voltando.
 const REDUCED_OVER: Duration = Duration::from_secs(10);
+/// Por quanto tempo a conta espera quem caiu.
+const REDUCED_LOST: Duration = Duration::from_secs(60);
 
 const LOG_EVERY: Duration = Duration::from_secs(10);
 
@@ -364,18 +366,59 @@ pub struct Picker {
 /// internet que vai e volta só avisa se passar a maior parte do tempo ruim.
 #[derive(Debug, Default)]
 struct Reduced {
-    /// Como estava na última conta, e quando foi.
-    bad: bool,
+    /// Como estava na última conta, e quando foi. `None`: não dava pra saber.
+    bad: Option<bool>,
     at: Duration,
     worn: Duration,
     shown: bool,
     /// Quando o último aviso saiu.
     ended: Option<Duration>,
+    /// Quem queria o seu vídeo da última vez que a ligação estava de pé.
+    wanting: BTreeMap<PeerId, Wanting>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Wanting {
+    at: Duration,
+    /// Recebia bem menos do que pediu.
+    poor: bool,
 }
 
 impl Reduced {
-    /// Devolve se é pra estar avisando.
-    fn step(&mut self, bad: bool, now: Duration) -> bool {
+    /// Uma conta nova. `plans`: de quem está ligado e quer o vídeo. `linked`: está ligado e já
+    /// disse o que quer. `inside`: a pessoa ainda está no canal, e você ainda manda vídeo. Devolve
+    /// se é pra estar avisando.
+    fn count<'a>(
+        &mut self,
+        plans: impl Iterator<Item = (&'a PeerId, &'a Plan)>,
+        linked: impl Fn(&PeerId) -> bool,
+        inside: impl Fn(&PeerId) -> bool,
+        now: Duration,
+    ) -> bool {
+        // Quem está ligado e não aparece em `plans` não quer mais. Quem caiu pode voltar.
+        self.wanting
+            .retain(|id, last| !linked(id) && inside(id) && now < last.at + REDUCED_LOST);
+        let lost_poor = self.wanting.values().any(|last| last.poor);
+        let lost = !self.wanting.is_empty();
+        let (mut any, mut bad, mut starting) = (false, false, false);
+        for (id, plan) in plans {
+            // Pelo servidor do meio do caminho o motivo é outro, e o aviso também.
+            let poor = plan.visible && plan.cut != Some(CutReason::Relay);
+            any = true;
+            starting |= poor && plan.starting();
+            bad |= poor && !plan.starting();
+            self.wanting.insert(id.clone(), Wanting { at: now, poor });
+        }
+        if !any && !lost {
+            self.stop(now);
+            return false;
+        }
+        let unknown = starting || lost_poor || !any;
+        self.step((bad || !unknown).then_some(bad), now)
+    }
+
+    /// `bad`: `None` se não dá pra saber, e a conta fica parada onde está.
+    fn step(&mut self, bad: Option<bool>, now: Duration) -> bool {
         let passed = now.saturating_sub(std::mem::replace(&mut self.at, now));
         let recent = self.ended.is_some_and(|at| now < at + REDUCED_RECENT);
         let most = match (self.shown, recent) {
@@ -383,12 +426,13 @@ impl Reduced {
             (false, true) => REDUCED_AGAIN,
             (false, false) => REDUCED_NOTICE,
         };
-        self.worn = if std::mem::replace(&mut self.bad, bad) {
-            (self.worn + passed).min(most)
-        } else {
-            self.worn.saturating_sub(passed)
+        self.worn = match std::mem::replace(&mut self.bad, bad) {
+            Some(true) => (self.worn + passed).min(most),
+            Some(false) => self.worn.saturating_sub(passed),
+            None => self.worn,
         };
-        if !self.shown && self.worn >= most {
+        // Só com a imagem ruim agora: o limite pode ter baixado, ou ela acabado de voltar.
+        if !self.shown && self.worn >= most && bad == Some(true) {
             (self.shown, self.worn) = (true, REDUCED_OVER);
         } else if self.shown && self.worn.is_zero() {
             self.stop(now);
@@ -401,7 +445,7 @@ impl Reduced {
         if std::mem::take(&mut self.shown) {
             self.ended = Some(now);
         }
-        (self.bad, self.worn) = (false, Duration::ZERO);
+        (self.bad, self.worn) = (None, Duration::ZERO);
     }
 }
 
@@ -1241,6 +1285,8 @@ impl App {
             } else {
                 None
             };
+            // Com o volume no zero, ou no silêncio total, não há altura: a conta dá infinito.
+            let level = level.filter(|level| level.is_finite());
             let is_loud = level.is_some_and(|level| level > LOUD);
             let talking = is_loud || self.call.loud.get(&id).is_some_and(|until| *until > now);
             if let Some(level) = level {
@@ -1282,8 +1328,6 @@ impl App {
                     OpenedBy::DefaultMoved => {}
                     OpenedBy::Asked | OpenedBy::Back | OpenedBy::Recovered => {
                         self.call.speaker_note = None;
-            // Com o volume no zero, ou no silêncio total, não há altura: a conta dá infinito.
-            let level = level.filter(|level| level.is_finite());
                     }
                 }
                 if ask == now {
@@ -1747,28 +1791,26 @@ impl App {
                 self.cx.send(Effect::Send { to, sends });
             }
         }
-        let wanted = asks
-            .values()
-            .any(|(ask, ..)| ask.cam.or(ask.screen).is_some());
-        self.tell_cuts(&plans, wanted);
+        let wants = |(ask, ..): &(Ask, _, _)| ask.cam.or(ask.screen).is_some();
+        let wanted = plans
+            .iter()
+            .filter(|(id, _)| asks.get(*id).is_some_and(wants));
+        let live = live.iter().any(Option::is_some);
+        let here = self.call.here.as_ref();
+        let inside = |id: &PeerId| live && here.is_some_and(|here| here.ids.contains(id));
+        // Quem acabou de voltar ainda não disse o que quer.
+        let linked = |id: &PeerId| asks.contains_key(id) && self.call.peers.contains_key(id);
+        let reduced = self.call.reduced.count(wanted, linked, inside, now);
+        self.tell_cuts(&plans, reduced);
         self.call.plans = plans;
     }
 
     /// Avisa que alguém recebe menos vídeo, se dá pra notar e durar. Um aviso só: o pior.
-    fn tell_cuts(&mut self, plans: &BTreeMap<PeerId, Plan>, wanted: bool) {
+    fn tell_cuts(&mut self, plans: &BTreeMap<PeerId, Plan>, reduced: bool) {
         let now = self.cx.now;
-        let cut = |why| plans.values().any(|plan| plan.cut == Some(why));
-        let held = cut(CutReason::Held);
-        let stopped = plans
-            .values()
-            .any(|plan| plan.stopped && plan.cut != Some(CutReason::Held));
-        let reduced = if wanted {
-            let bad = |plan: &Plan| plan.visible && plan.cut != Some(CutReason::Relay);
-            self.call.reduced.step(plans.values().any(bad), now)
-        } else {
-            self.call.reduced.stop(now);
-            false
-        };
+        let is_held = |plan: &Plan| plan.cut == Some(CutReason::Held);
+        let held = plans.values().any(|plan| plan.stopped && is_held(plan));
+        let stopped = plans.values().any(|plan| plan.stopped && !is_held(plan));
         // Pelo servidor vai a leve, mesmo que a internet também tenha piorado um pouco.
         let relayed = |id: &PeerId| {
             let link = self.call.links.get(id);
