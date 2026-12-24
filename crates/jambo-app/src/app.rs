@@ -293,6 +293,7 @@ impl App {
                 name: None,
                 avatar: None,
                 group_code: None,
+                groups: Vec::new(),
             },
             group: GroupView {
                 name: "Nosso grupo".into(),
@@ -466,6 +467,12 @@ impl App {
                 }
             }
             Action::UseCode { code, created } => self.use_code(&code, created),
+            Action::ForgetGroup(code) => {
+                let done = "Pronto, o grupo e o código dele saíram deste PC.";
+                if self.begin(FormStep::Code(done), true) {
+                    self.node(NodeCmd::ForgetGroup(code));
+                }
+            }
             Action::CreateChannel(name) => self.name_form(&name, NodeCmd::CreateChannel),
             Action::RenameChannel { id, name } => {
                 self.name_form(&name, |name| NodeCmd::RenameChannel { id, name });
@@ -883,6 +890,7 @@ impl App {
             NodeCmd::Media { .. } => self.published(done()),
             NodeCmd::Recheck => self.cx.outcome(ProblemId::NetTest, done()),
             NodeCmd::SetCode(_)
+            | NodeCmd::ForgetGroup(_)
             | NodeCmd::SaveProfile { .. }
             | NodeCmd::CreateChannel(_)
             | NodeCmd::RenameChannel { .. }

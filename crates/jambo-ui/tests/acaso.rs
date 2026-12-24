@@ -27,7 +27,8 @@ use jambo_app::{
 };
 use jambo_core::CoreEvent;
 use jambo_ui::{
-    theme, Change, Dialog, GroupStep, Hand, Local, Menu, NameForm, Naming, Person, Select, Tab,
+    theme, Change, Dialog, GroupStep, Hand, Local, Menu, NameForm, Naming, OtherStep, Person,
+    Select, Tab,
 };
 
 use self::{
@@ -145,7 +146,7 @@ fn action(dice: &mut Dice) -> Action {
 fn local(dice: &mut Dice) -> Local {
     let id = dice.pick(&IDS).to_owned();
     let name = dice.pick(&NAMES).to_owned();
-    match dice.below(27) {
+    match dice.below(30) {
         0 | 1 => Local::Escape,
         2 => Local::Step { back: dice.coin() },
         3 => Local::Blur,
@@ -188,6 +189,12 @@ fn local(dice: &mut Dice) -> Local {
         23 => Local::Group(dice.pick(&[None, Some(GroupStep::Join), Some(GroupStep::Create)])),
         24 => Local::Go(dice.pick(&[View::Start, View::Diagnostics])),
         25 => Local::Share(dice.below(8) as u64),
+        26 => Local::Other(
+            dice.pick(&[None, Some(OtherStep::Code), Some(OtherStep::Forget)])
+                .map(|s| ("codigo-guardado".into(), s)),
+        ),
+        27 => Local::EnterOther("codigo-guardado".into()),
+        28 => Local::ForgetOther("codigo-guardado".into()),
         _ => Local::Hand(match dice.below(3) {
             0 => Hand::Grab(Point::new(1080.0, 650.0)),
             1 => Hand::Move(Point::new(600.0, 300.0)),

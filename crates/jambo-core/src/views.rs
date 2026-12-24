@@ -21,6 +21,8 @@ pub enum Problem {
     GroupReset,
     /// O arquivo dos canais existe, mas não abriu. O app tenta de novo sozinho.
     GroupUnread,
+    /// A lista de grupos guardados estragou ou não abriu.
+    GroupsUnread,
     /// Não dá pra gravar no disco.
     NotSaving,
     /// O app fechou por um erro na última vez. Daqui pra baixo, quem avisa é o `src-tauri`.
@@ -44,6 +46,30 @@ pub struct ProfileView {
     pub avatar: Option<String>,
     /// Código do grupo salvo neste PC, ou `None` antes de digitar.
     pub group_code: Option<String>,
+    /// Os outros grupos em que a pessoa já esteve, do mais recente pro mais antigo.
+    #[serde(skip)]
+    pub groups: Vec<OtherGroup>,
+}
+
+impl ProfileView {
+    /// Todos os códigos guardados neste PC. Nenhum pode ir no diagnóstico.
+    pub fn codes(&self) -> Vec<&str> {
+        let others = self.groups.iter().map(|g| g.code.as_str());
+        self.group_code
+            .as_deref()
+            .into_iter()
+            .chain(others)
+            .collect()
+    }
+}
+
+/// Um grupo guardado, pra voltar sem digitar o código.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherGroup {
+    pub code: String,
+    pub name: String,
+    /// Os nomes dos canais: dois grupos podem ter o mesmo nome.
+    pub channels: Vec<String>,
 }
 
 /// Um membro do grupo, como aparece nas listas.

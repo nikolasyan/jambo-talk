@@ -333,6 +333,7 @@ Média 720p30, Leve 480p10. Os tetos de banda estão em `crates/jambo-app/src/se
 | Gravar a tecla: a próxima apertada; Esc cancela | `comp/AjustesAudio.svelte` | interface |
 | Grupo: mostrar, esconder e copiar o código | `comp/AjustesGrupo.svelte` | interface |
 | Grupo: entrar em outro ou criar um, com o resultado | `comp/AjustesGrupo.svelte` | `trocar_de_grupo_sai_do_canal_e_o_mesmo_codigo_nao` |
+| Grupo: lista dos outros grupos, com entrar, ver o código e apagar | novo, pedido em 24/12/2026 | `na_lista_de_grupos_apagar_e_sair_da_chamada_pedem_confirmacao` |
 | Grupo: voltar pra tela inicial | `comp/AjustesGrupo.svelte` | regra |
 | Sobre: versão e procurar atualizações, com o andamento | `comp/AjustesSobre.svelte` | `download_que_cai_avisa_quem_clicou_e_da_pra_tentar_de_novo` |
 | Sobre: testar conexão e abrir a pasta dos logs | `comp/AjustesSobre.svelte` | regra |

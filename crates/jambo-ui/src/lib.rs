@@ -14,7 +14,7 @@ pub mod theme;
 mod ui;
 mod widgets;
 
-pub use draft::{Change, GroupStep, Tab};
+pub use draft::{Change, GroupStep, OtherStep, Tab};
 pub use gpu::{
     is_lost, on_lost,
     sprites::Photo,

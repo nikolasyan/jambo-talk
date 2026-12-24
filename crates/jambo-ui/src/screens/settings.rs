@@ -14,6 +14,7 @@ use jambo_app::{
     updates::CheckResult,
     Action, App, Field, MicTest, View,
 };
+use jambo_core::OtherGroup;
 
 use super::{
     dialogs::{radio, tick},
@@ -22,7 +23,7 @@ use super::{
 };
 use crate::{
     art::Icon,
-    draft::{Change, GroupStep, Settings, Tab},
+    draft::{Change, GroupStep, OtherStep, Settings, Tab},
     theme::{self, *},
     ui::{code_ok, Local, Menu, Message, Select, Ui, CODE_FIELD},
     widgets::{anchor::Place, catch::Catch, icon, meter::Meter, Anchor, Face, Line, Press, Range},
@@ -662,7 +663,9 @@ fn group<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
             ]
             .spacing(8)
             .align_y(Alignment::Center);
-            let about = format!("Você sai do grupo {name}: canais e membros dele somem deste PC. Pra voltar, é só usar o código dele de novo.");
+            let about = format!(
+                "Você sai do grupo {name}, e ele fica guardado aqui em Seus outros grupos."
+            );
             let all = column![title("Entrar em outro grupo"), line, help(about)].push(error);
             boxed(all.spacing(8)).into()
         }
@@ -672,7 +675,9 @@ fn group<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
                 .height(32.0)
                 .padding(sides(0.0, 12.0))
                 .on_press((!busy).then(|| Local::AskCode.into()));
-            let about = format!("Você sai do grupo {name}, e canais e membros dele somem deste PC. Se quiser voltar depois, copie o código atual antes.");
+            let about = format!(
+                "Você sai do grupo {name}, e ele fica guardado aqui em Seus outros grupos."
+            );
             let all = column![
                 title("Criar um grupo novo?"),
                 help(about),
@@ -710,7 +715,76 @@ fn group<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
             .into()
         }
     };
-    page().push(boxed(mine)).push(more).into()
+    let groups = &app.profile.groups;
+    let others = (!groups.is_empty()).then(|| {
+        let rows = groups.iter().map(|g| other_group(app, s, g));
+        // Com "Entrar em outro" ou "Criar" aberto, o erro é de lá.
+        let error = s.group.is_none().then_some(app.form.error.as_deref());
+        let error = error.flatten().map(|e| error_text(e, 12.0));
+        let about = "Os códigos ficam só neste PC.";
+        let all = column![title("Seus outros grupos"), help(about)]
+            .extend(rows)
+            .push(error);
+        boxed(all.spacing(12))
+    });
+    page().push(boxed(mine)).push(others).push(more).into()
+}
+
+fn other_group<'a>(app: &'a App, s: &'a Settings, g: &'a OtherGroup) -> El<'a> {
+    let busy = app.form.busy;
+    let step = s.other.as_ref().filter(|(code, _)| *code == g.code);
+    let step = step.map(|(_, step)| *step);
+    let to = |step| Message::from(Local::Other(Some((g.code.clone(), step))));
+    let close = |label| small(label).on_press(Message::from(Local::Other(None)));
+    let enter = |label| {
+        let go = || Local::EnterOther(g.code.clone()).into();
+        small(label).on_press((!busy).then(go))
+    };
+    let code = if step == Some(OtherStep::Code) {
+        close("Esconder")
+    } else {
+        small("Ver código").on_press(to(OtherStep::Code))
+    };
+    let words = column![
+        theme::bold(&g.name, 14.0),
+        help(format!("Canais: {}", g.channels.join(", ")))
+    ]
+    .spacing(2)
+    .width(Length::Fill);
+    let line = row![
+        words,
+        enter("Entrar"),
+        code,
+        small("Apagar").on_press(to(OtherStep::Forget))
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let more: Option<El<'a>> = step.map(|step| match step {
+        OtherStep::Code => text_input("", &g.code)
+            .on_input(|_| Local::Alarm.into())
+            .font(CODE)
+            .size(13)
+            .padding(0)
+            .style(plain_field)
+            .into(),
+        OtherStep::Enter => column![
+            help("Você está numa chamada. Entrar neste grupo tira você dela."),
+            row![enter("Sair e entrar"), close("Cancelar")].spacing(8)
+        ]
+        .spacing(8)
+        .into(),
+        OtherStep::Forget => {
+            let go = || Local::ForgetOther(g.code.clone()).into();
+            let forget = small("Apagar deste PC").on_press((!busy).then(go));
+            column![
+                help("O código some deste PC. Pra voltar, só pedindo ele a alguém do grupo. Pros outros, nada muda."),
+                row![forget, close("Cancelar")].spacing(8)
+            ]
+            .spacing(8)
+            .into()
+        }
+    });
+    column![line].push(more).spacing(8).into()
 }
 
 // ——— Sobre ———

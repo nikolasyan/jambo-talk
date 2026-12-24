@@ -496,6 +496,7 @@ async fn run(node: &Node, cmd: NodeCmd) -> Result<NodeReply, String> {
             Ok(NodeReply::Done)
         }
         NodeCmd::SetCode(code) => node.set_group_code(code).await.map(NodeReply::Profile),
+        NodeCmd::ForgetGroup(code) => node.forget_group(code).await.map(NodeReply::Profile),
         NodeCmd::SaveProfile { name, avatar } => {
             let saved = node.save_profile(name, avatar).await;
             saved.map(NodeReply::Profile)

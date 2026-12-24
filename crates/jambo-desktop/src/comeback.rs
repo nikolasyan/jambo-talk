@@ -142,7 +142,7 @@ pub struct Rescue {
     pub shut: Box<dyn Fn() + Send + Sync>,
     now: Mutex<Now>,
     /// Pra tirar do diagnóstico.
-    code: Mutex<Option<String>>,
+    codes: Mutex<Vec<String>>,
     done: AtomicBool,
 }
 
@@ -165,7 +165,7 @@ impl Rescue {
             leave: Box::new(leave),
             shut: Box::new(shut),
             now: Mutex::default(),
-            code: Mutex::default(),
+            codes: Mutex::default(),
             done: AtomicBool::new(false),
         }
     }
@@ -175,19 +175,19 @@ impl Rescue {
     }
 
     /// Como tudo está agora. `unsaved` são os ajustes que ainda não foram pro disco.
-    pub fn note(&self, place: Place, unsaved: Option<Saved>, code: Option<&String>) {
+    pub fn note(&self, place: Place, unsaved: Option<Saved>, codes: &[&str]) {
         *self.lock() = Now { place, unsaved };
-        let mut known = self.code.lock().unwrap_or_else(PoisonError::into_inner);
-        if known.as_ref() != code {
-            *known = code.cloned();
+        let mut known = self.codes.lock().unwrap_or_else(PoisonError::into_inner);
+        if *known != codes {
+            *known = codes.iter().map(|&code| code.to_owned()).collect();
         }
     }
 
-    /// O código do grupo, se há um.
-    pub fn code(&self) -> Result<Option<String>, Held> {
-        match self.code.try_lock() {
-            Ok(code) => Ok(code.clone()),
-            Err(TryLockError::Poisoned(code)) => Ok(code.into_inner().clone()),
+    /// O código de cada grupo guardado neste PC.
+    pub fn codes(&self) -> Result<Vec<String>, Held> {
+        match self.codes.try_lock() {
+            Ok(codes) => Ok(codes.clone()),
+            Err(TryLockError::Poisoned(codes)) => Ok(codes.into_inner().clone()),
             Err(TryLockError::WouldBlock) => Err(Held),
         }
     }
@@ -378,7 +378,7 @@ mod tests {
             move || say_too.send("saiu").unwrap(),
             move || say_last.send("soltou").unwrap(),
         ));
-        rescue.note(there(), Some(Saved::default()), None);
+        rescue.note(there(), Some(Saved::default()), &[]);
         let back = rescue.prepare(true, 5).unwrap().unwrap();
         assert_eq!(back.place, there());
         assert!(back.card);
@@ -406,7 +406,7 @@ mod tests {
             move || say.send("saiu").unwrap(),
             move || say_too.send("soltou").unwrap(),
         ));
-        rescue.note(there(), Some(Saved::default()), None);
+        rescue.note(there(), Some(Saved::default()), &[]);
         let started = Instant::now();
         let back = rescue.prepare(true, 5).unwrap().unwrap();
         assert_eq!(back.place, there());

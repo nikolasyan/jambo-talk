@@ -23,8 +23,10 @@ use crate::{
     media::{self, Media},
     neighbors::Neighbors,
     presence::PresenceBook,
-    store::{KnownMember, KnownMembers, SavedProfile, Store},
-    views::{CheckState, GroupView, MemberView, NetReport, NetStatus, Problem, SignalFrom},
+    store::{KnownMember, KnownMembers, SavedGroup, SavedProfile, Store},
+    views::{
+        CheckState, GroupView, MemberView, NetReport, NetStatus, OtherGroup, Problem, SignalFrom,
+    },
     wire::{self, Abilities, Message, Presence, Profile},
 };
 
@@ -83,6 +85,8 @@ pub(super) struct Inner {
     pub(super) book: Mutex<PresenceBook>,
     pub(super) known: Mutex<KnownMembers>,
     pub(super) group: Mutex<GroupState>,
+    /// Os outros grupos em que a pessoa já esteve. Eles inteiros ficam só no disco.
+    pub(super) others: Mutex<Vec<OtherGroup>>,
     /// O `group.json` existe e ainda não abriu. Até abrir, nada é gravado por
     /// cima dele.
     pub(super) group_unread: AtomicBool,
@@ -455,19 +459,33 @@ impl Inner {
     /// Guarda o código do grupo. Trocando de grupo, esquece o antigo: ou tudo
     /// muda, ou nada muda. Devolve se trocou.
     ///
-    /// O código vai por último pro disco. Se o app morrer no meio, ele abre no
-    /// grupo antigo sem a lista de canais, que os amigos devolvem; nunca com os
-    /// canais de um grupo no outro.
+    /// O antigo fica guardado no `groups.json` com os canais e os membros, e um
+    /// que já estava lá volta como era. O código vai por último pro disco, com os
+    /// canais ainda vazios: se o app morrer no meio, ele abre num dos dois e busca
+    /// os canais no `groups.json`; nunca com os canais de um grupo no outro.
     pub(super) fn set_group_code(&self, code: String) -> Result<bool> {
         let turn = self.store.turn();
         let mut profile = self.local.lock().unwrap().profile.clone();
-        let switched = profile.group_code.replace(code.clone()).is_some();
-        if switched {
+        let old = profile.group_code.replace(code.clone());
+        let switched = old.is_some();
+        let mut back = None;
+        if let Some(old) = old {
             self.read_group_again()?;
             let group = self.group.lock().unwrap().clone();
             let known = self.known.lock().unwrap().clone();
+            let mut groups = self.store.load_groups()?;
+            groups.retain(|g| g.code != old);
+            let old = SavedGroup {
+                code: old,
+                group: group.clone(),
+                members: known.clone(),
+            };
+            groups.insert(0, old);
+            back = groups.iter().find(|g| g.code == code).cloned();
+            let others = others(&groups, Some(&code));
             let saved = turn
-                .save_group(&GroupState::default())
+                .save_groups(&groups)
+                .and_then(|()| turn.save_group(&GroupState::default()))
                 .and_then(|()| turn.save_members(&KnownMembers::new()))
                 .and_then(|()| turn.save_profile(&profile));
             if let Err(err) = saved {
@@ -477,8 +495,20 @@ impl Inner {
                 }
                 return Err(err);
             }
+            *self.others.lock().unwrap() = others;
         } else {
             turn.save_profile(&profile)?;
+        }
+        let (group, mut known) = back.map(|b| (b.group, b.members)).unwrap_or_default();
+        if switched && group != GroupState::default() {
+            // Se falhar, o que vale continua no `groups.json`, e o laço tenta de novo.
+            let saved = turn
+                .save_group(&group)
+                .and_then(|()| turn.save_members(&known));
+            if let Err(err) = saved {
+                tracing::warn!("ainda não gravei os canais do grupo de volta: {err}");
+                self.group_unsaved.store(true, Ordering::Relaxed);
+            }
         }
 
         // O código muda antes: daí em diante o que ainda chega do grupo antigo
@@ -491,11 +521,24 @@ impl Inner {
             local.cam = false;
             local.screen = false;
             drop(local);
-            *self.group.lock().unwrap() = GroupState::default();
-            *self.book.lock().unwrap() = PresenceBook::default();
-            self.known.lock().unwrap().clear();
+            let book = PresenceBook::from_known(&known);
+            known.retain(|id, _| book.contains(id));
+            *self.group.lock().unwrap() = group;
+            *self.book.lock().unwrap() = book;
+            *self.known.lock().unwrap() = known;
         }
         Ok(switched)
+    }
+
+    /// Tira um grupo guardado deste PC, com o código dele.
+    pub(super) fn forget_group(&self, code: &str) -> Result<()> {
+        let turn = self.store.turn();
+        let mut groups = self.store.load_groups()?;
+        groups.retain(|g| g.code != code);
+        turn.save_groups(&groups)?;
+        let current = self.local.lock().unwrap().profile.group_code.clone();
+        *self.others.lock().unwrap() = others(&groups, current.as_deref());
+        Ok(())
     }
 
     /// Recomeça a busca do grupo do zero, se ninguém estiver conectado. Com
@@ -622,6 +665,17 @@ impl Inner {
 
 /// Faz um trabalho de disco, que pode demorar com um antivírus no caminho, sem
 /// parar o resto do app.
+/// Os grupos guardados, menos o de agora.
+pub(super) fn others(groups: &[SavedGroup], current: Option<&str>) -> Vec<OtherGroup> {
+    let others = groups.iter().filter(|g| Some(g.code.as_str()) != current);
+    let view = |g: &SavedGroup| OtherGroup {
+        code: g.code.clone(),
+        name: g.group.name.value.clone(),
+        channels: g.group.views().into_iter().map(|c| c.name).collect(),
+    };
+    others.map(view).collect()
+}
+
 pub(super) fn on_disk<T>(work: impl FnOnce() -> T) -> T {
     tokio::task::block_in_place(work)
 }

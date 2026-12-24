@@ -161,6 +161,7 @@ fn da_pra_fechar_na_tela_de_erro() {
         name: None,
         avatar: None,
         group_code: None,
+        groups: Vec::new(),
     };
     let mut w = World::closed(Loaded::default(), new);
     w.on(Event::NodeFailed("a porta está ocupada".into()));

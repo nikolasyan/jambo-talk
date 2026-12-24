@@ -4,4 +4,4 @@
  * Algo falhou neste PC e a pessoa precisa saber. O texto de cada um, com o motivo e o
  * que fazer, fica no front (`src/lib/problems.ts`).
  */
-export type Problem = "identity_reset" | "profile_reset" | "group_reset" | "group_unread" | "not_saving" | "crashed" | "no_log" | "mic_watch";
+export type Problem = "identity_reset" | "profile_reset" | "group_reset" | "group_unread" | "groups_unread" | "not_saving" | "crashed" | "no_log" | "mic_watch";

@@ -217,6 +217,7 @@ impl Rig {
                 name: Some("eu".into()),
                 avatar: None,
                 group_code: Some("codigo-do-grupo".into()),
+                groups: Vec::new(),
             },
             group: group(&["geral"]),
             members: vec![person("eu", None)],

@@ -261,7 +261,7 @@ async fn canais_e_membros_que_nao_abrem_nao_impedem_o_app_de_abrir() {
 #[tokio::test(flavor = "multi_thread")]
 async fn trocar_de_grupo_acontece_inteiro_ou_nao_acontece() {
     let other = "codigo-do-outro-grupo";
-    for file in ["group.json", "members.json", "profile.json"] {
+    for file in ["group.json", "groups.json", "members.json", "profile.json"] {
         let ana = Pc::open("Ana", &MemoryLookup::new()).await;
         ana.node.create_channel("Antigo".into()).await.unwrap();
         ana.node.join_channel(GENERAL_ID.into()).await.unwrap();
@@ -294,6 +294,42 @@ async fn trocar_de_grupo_acontece_inteiro_ou_nao_acontece() {
         assert_eq!(profile.group_code.as_deref(), Some(other));
         assert_eq!(saved, GroupState::default());
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voltar_pra_um_grupo_guardado_traz_os_canais_dele() {
+    let other = "codigo-do-outro-grupo";
+    let ana = Pc::open("Ana", &MemoryLookup::new()).await;
+    ana.node.create_channel("Jogos".into()).await.unwrap();
+    assert!(ana.node.profile().groups.is_empty());
+
+    ana.node.set_group_code(other.into()).await.unwrap();
+    ana.node.create_channel("Trabalho".into()).await.unwrap();
+    assert_eq!(ana.channels(), ["Geral", "Trabalho"]);
+    let groups = ana.node.profile().groups;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].code, CODE);
+    assert_eq!(groups[0].channels, ["Geral", "Jogos"]);
+    assert_eq!(ana.node.profile().codes(), [other, CODE]);
+
+    let back = ana.node.set_group_code(CODE.into()).await.unwrap();
+    assert_eq!(ana.channels(), ["Geral", "Jogos"]);
+    assert_eq!(ana.saved().1.views().len(), 2);
+    assert_eq!(back.groups.len(), 1, "o de agora não aparece na lista");
+    assert_eq!(back.groups[0].channels, ["Geral", "Trabalho"]);
+
+    // Fechou no meio da troca, com os canais ainda vazios: voltam da lista.
+    let store = Store::new(ana.dir.path());
+    store.turn().save_group(&GroupState::default()).unwrap();
+    drop(store);
+    let ana = Pc::open_in(ana.dir, &MemoryLookup::new()).await;
+    assert_eq!(ana.channels(), ["Geral", "Jogos"]);
+
+    let left = ana.node.forget_group(other.into()).await.unwrap();
+    assert!(left.groups.is_empty());
+    let disk = std::fs::read_to_string(ana.dir.path().join("groups.json")).unwrap();
+    assert!(!disk.contains(other), "o código apagado ficou no disco");
+    assert_eq!(ana.channels(), ["Geral", "Jogos"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

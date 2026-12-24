@@ -91,6 +91,11 @@ problems! {
         "Outro programa, como um antivírus ou um backup, pode estar segurando o arquivo.",
         "Por enquanto aparece só o Geral, e o app tenta de novo sozinho. Se demorar, feche o app pelo ícone perto do relógio e abra de novo."
     }
+    GroupsUnread {
+        "Não consegui abrir a lista dos seus outros grupos",
+        "O arquivo dela estragou, ou outro programa, como um antivírus, está segurando ele.",
+        "O grupo em que você está continua normal. Feche o app pelo ícone perto do relógio e abra de novo. Se os outros não voltarem, entre neles com o código, que um amigo de lá tem."
+    }
     NotSaving {
         "O app não está conseguindo salvar",
         "O disco pode estar cheio, ou um antivírus pode estar bloqueando.",
@@ -394,6 +399,7 @@ impl From<Problem> for ProblemId {
             Problem::ProfileReset => Self::ProfileReset,
             Problem::GroupReset => Self::GroupReset,
             Problem::GroupUnread => Self::GroupUnread,
+            Problem::GroupsUnread => Self::GroupsUnread,
             Problem::NotSaving => Self::NotSaving,
             Problem::Crashed => Self::Crashed,
             Problem::NoLog => Self::NoLog,

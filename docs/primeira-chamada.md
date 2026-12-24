@@ -64,14 +64,6 @@ direto (38 ms).
   envio, e a câmera recebida travou 1,3 s nesse trecho.
 - **Falta saber:** por que a ligação direta demora tanto, e se dá pra segurar o vídeo até ela sair.
 
-## Sugestões
-
-### 12. Lista de grupos salvos
-- **Pedido:** em Ajustes › Grupo, guardar os códigos dos grupos e trocar entre eles sem digitar de novo.
-- **Cuidados:** os códigos ficam só no PC da pessoa (ADR 0010) e fora do diagnóstico exportado; cada um
-  com um nome, com o código escondido até pedir pra ver; confirmar antes de apagar; avisar se trocar
-  de grupo no meio de uma chamada.
-
 ## Consertado
 
 O item 7 já foi conferido na chamada; os outros esperam a próxima.
@@ -104,3 +96,12 @@ O item 7 já foi conferido na chamada; os outros esperam a próxima.
 
 ### 14. Expandir uma tela que já estava sendo vista tocava som
 - O som agora é só de começar a ver.
+
+### 12. Lista de grupos salvos
+- **Pedido:** guardar os códigos dos grupos e trocar entre eles sem digitar de novo.
+- Em Ajustes › Grupo, "Seus outros grupos" se enche sozinha: ao trocar, o grupo de antes fica guardado com
+  os canais e os membros, e voltar pra ele traz tudo de volta. Antes os canais eram esquecidos.
+- O código fica escondido até pedir pra ver, só neste PC, e todos os guardados saem do diagnóstico
+  exportado. Apagar pede confirmação; entrar no meio de uma chamada também.
+- **Teste:** `voltar_pra_um_grupo_guardado_traz_os_canais_dele` e
+  `na_lista_de_grupos_apagar_e_sair_da_chamada_pedem_confirmacao`.

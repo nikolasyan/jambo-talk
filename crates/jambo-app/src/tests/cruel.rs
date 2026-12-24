@@ -104,6 +104,7 @@ impl Cruel {
             name: Some("eu".into()),
             avatar: None,
             group_code: Some("codigo-do-grupo".into()),
+            groups: Vec::new(),
         };
         self.node = None;
         self.on(Event::NodeReady {

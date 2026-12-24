@@ -20,6 +20,7 @@ fn primeira_vez_codigo_nome_e_diagnostico_antes_dos_canais() {
         name: None,
         avatar: None,
         group_code: None,
+        groups: Vec::new(),
     };
     let mut w = World::closed(Loaded::default(), new.clone());
     assert_eq!(w.app.screen(), Screen::Loading);
@@ -59,6 +60,7 @@ fn o_nucleo_que_nao_liga_mostra_o_motivo_e_ainda_procura_atualizacao() {
         name: None,
         avatar: None,
         group_code: None,
+        groups: Vec::new(),
     };
     let mut w = World::closed(Loaded::default(), new);
     w.on(Event::NodeFailed("a porta está ocupada".into()));
@@ -83,6 +85,7 @@ fn nucleo_que_demora_vira_erro_com_o_que_fazer_e_se_ligar_depois_segue() {
         name: Some("eu".into()),
         avatar: None,
         group_code: Some("codigo-do-grupo".into()),
+        groups: Vec::new(),
     };
     let mut w = World::closed(Loaded::default(), profile.clone());
     w.run(14_000);

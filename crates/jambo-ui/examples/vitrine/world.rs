@@ -64,6 +64,7 @@ pub fn profile(name: Option<&str>, code: Option<&str>) -> ProfileView {
         name: name.map(Into::into),
         avatar: None,
         group_code: code.map(Into::into),
+        groups: Vec::new(),
     }
 }
 
@@ -337,6 +338,11 @@ impl World {
                     NodeCmd::SetCode(code) => {
                         let mut new = self.app.profile.clone();
                         new.group_code = Some(code);
+                        NodeReply::Profile(new)
+                    }
+                    NodeCmd::ForgetGroup(code) => {
+                        let mut new = self.app.profile.clone();
+                        new.groups.retain(|g| g.code != code);
                         NodeReply::Profile(new)
                     }
                     NodeCmd::Join(id) => {

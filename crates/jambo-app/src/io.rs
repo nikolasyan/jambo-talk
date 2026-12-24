@@ -86,6 +86,8 @@ pub enum Action {
         code: String,
         created: bool,
     },
+    /// Apaga um dos outros grupos deste PC, pelo código.
+    ForgetGroup(String),
     CreateChannel(String),
     RenameChannel {
         id: String,
@@ -197,6 +199,7 @@ pub enum NodeCmd {
         screen: bool,
     },
     SetCode(String),
+    ForgetGroup(String),
     SaveProfile {
         name: String,
         avatar: Option<String>,
@@ -216,7 +219,7 @@ pub enum NodeReply {
     Done,
     /// O id do canal criado.
     Channel(String),
-    /// De `SetCode` e `SaveProfile`.
+    /// De `SetCode`, `ForgetGroup` e `SaveProfile`.
     Profile(ProfileView),
 }
 

@@ -5,6 +5,7 @@
 //! - `profile.json`: o próprio nome e foto.
 //! - `members.json`: membros já vistos, pra mostrar quem está offline.
 //! - `group.json`: nome do grupo e canais, como a galera deixou.
+//! - `groups.json`: os grupos em que a pessoa já esteve, pra voltar sem digitar o código.
 //!
 //! Arquivo ilegível não é jogado fora: fica guardado com outro nome ao lado e
 //! o app segue com o padrão. Os cuidados de leitura e gravação estão em
@@ -44,6 +45,16 @@ pub struct KnownMember {
 
 /// Membros conhecidos, pelo id.
 pub type KnownMembers = BTreeMap<String, KnownMember>;
+
+/// Um grupo em que a pessoa já esteve, como estava quando ela saiu.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedGroup {
+    /// Fica só neste PC.
+    pub code: String,
+    pub group: GroupState,
+    #[serde(default)]
+    pub members: KnownMembers,
+}
 
 #[derive(Debug)]
 pub struct Store {
@@ -100,6 +111,15 @@ impl Store {
         Ok(self.read::<GroupState>("group.json")?.clean())
     }
 
+    /// Os grupos guardados, do mais recente pro mais antigo.
+    pub fn load_groups(&self) -> Result<Vec<SavedGroup>> {
+        let mut groups: Vec<SavedGroup> = self.read("groups.json")?;
+        for saved in &mut groups {
+            saved.group = std::mem::take(&mut saved.group).clean();
+        }
+        Ok(groups)
+    }
+
     /// Lê um arquivo, ou o padrão se ele não existe ou está estragado.
     fn read<T: DeserializeOwned + Default>(&self, file: &str) -> Result<T> {
         let path = self.dir.join(file);
@@ -118,6 +138,7 @@ impl Store {
                 match file {
                     "profile.json" => self.problems.lock().unwrap().push(Problem::ProfileReset),
                     "group.json" => self.problems.lock().unwrap().push(Problem::GroupReset),
+                    "groups.json" => self.problems.lock().unwrap().push(Problem::GroupsUnread),
                     _ => {}
                 }
                 Ok(T::default())
@@ -137,6 +158,10 @@ impl Turn<'_> {
 
     pub fn save_group(&self, group: &GroupState) -> Result<()> {
         self.write("group.json", group)
+    }
+
+    pub fn save_groups(&self, groups: &[SavedGroup]) -> Result<()> {
+        self.write("groups.json", &groups)
     }
 
     fn write<T: Serialize>(&self, file: &str, value: &T) -> Result<()> {

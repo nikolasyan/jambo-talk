@@ -229,7 +229,7 @@ fn code<'a>(form: &'a Start, switching: bool) -> El<'a> {
         all = all.push(create).push(help("Recebeu um código da galera? Cole no campo. Se é você quem está montando o grupo, crie um novo."));
     }
     if switching {
-        let text = "Ao entrar, você sai do grupo atual: canais e membros dele somem deste PC. Pra voltar, é só usar o código dele de novo.";
+        let text = "Ao entrar, você sai do grupo atual: ele fica guardado em Ajustes, na aba Grupo, pra você voltar quando quiser.";
         all = all.push(theme::body(text, 12.0).color(AMBER));
     }
     labeled("Código do grupo", all)

@@ -49,6 +49,11 @@ const FROM_RUST: Record<Problem, ProblemText> = {
     why: "Outro programa, como um antivírus ou um backup, pode estar segurando o arquivo.",
     fix: "Por enquanto aparece só o Geral, e o app tenta de novo sozinho. Se demorar, feche o app pelo ícone perto do relógio e abra de novo.",
   },
+  groups_unread: {
+    title: "Não consegui abrir a lista dos seus outros grupos",
+    why: "O arquivo dela estragou, ou outro programa, como um antivírus, está segurando ele.",
+    fix: "O grupo em que você está continua normal. Feche o app pelo ícone perto do relógio e abra de novo. Se os outros não voltarem, entre neles com o código, que um amigo de lá tem.",
+  },
   not_saving: {
     title: "O app não está conseguindo salvar",
     why: "O disco pode estar cheio, ou um antivírus pode estar bloqueando.",

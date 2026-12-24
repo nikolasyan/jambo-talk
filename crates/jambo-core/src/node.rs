@@ -48,7 +48,7 @@ use tokio::sync::{mpsc, Notify};
 
 use self::{
     checks::{check_dht, check_relay, clock_loop},
-    inner::{on_disk, Inner, Local},
+    inner::{on_disk, others, Inner, Local},
     loops::{connect_loop, heartbeat_loop},
 };
 use crate::{
@@ -204,9 +204,26 @@ impl Node {
                 (GroupState::default(), true)
             }
         };
+        let groups = store.load_groups().unwrap_or_else(|err| {
+            tracing::error!("seguindo sem a lista de grupos: {err}");
+            let _ = tell(Problem::GroupsUnread);
+            Vec::new()
+        });
         for problem in store.take_problems() {
             let _ = tell(problem);
         }
+        // O app fechou no meio de uma troca de grupo: os canais estão na lista.
+        let mine = groups.iter().find(|g| Some(&g.code) == group_code.as_ref());
+        let group = match mine {
+            Some(mine) if !group_unread && group == GroupState::default() => {
+                if known.is_empty() {
+                    known.clone_from(&mine.members);
+                }
+                mine.group.clone()
+            }
+            _ => group,
+        };
+        let others = others(&groups, group_code.as_deref());
         let book = PresenceBook::from_known(&known);
         known.retain(|id, _| book.contains(id));
 
@@ -233,6 +250,7 @@ impl Node {
             book: Mutex::new(book),
             known: Mutex::new(known),
             group: Mutex::new(group),
+            others: Mutex::new(others),
             group_unread: AtomicBool::new(group_unread),
             group_unsaved: AtomicBool::new(group_unread),
             told_not_saving: AtomicBool::new(false),
@@ -290,6 +308,7 @@ impl Node {
             name: local.profile.name.clone(),
             avatar: local.profile.avatar.clone(),
             group_code: local.profile.group_code.clone(),
+            groups: self.inner.others.lock().unwrap().clone(),
         }
     }
 
@@ -323,7 +342,7 @@ impl Node {
     }
 
     /// Guarda o código do grupo e entra nele. Trocar de código troca de grupo:
-    /// canais, membros conhecidos e presença do grupo antigo são esquecidos.
+    /// o antigo fica guardado neste PC, e voltar pra ele traz de volta canais e membros.
     /// Digitar o mesmo código recomeça a busca. Com erro, nada muda: continua no
     /// grupo em que estava.
     pub async fn set_group_code(&self, code: String) -> Result<ProfileView> {
@@ -337,6 +356,12 @@ impl Node {
         tracing::info!(trocou = switched, "código do grupo definido");
         self.inner.emit_group();
         self.inner.emit_presence();
+        Ok(self.profile())
+    }
+
+    /// Tira um dos outros grupos da lista deste PC. Não muda nada pros amigos.
+    pub async fn forget_group(&self, code: String) -> Result<ProfileView> {
+        on_disk(|| self.inner.forget_group(&code))?;
         Ok(self.profile())
     }
 

@@ -35,7 +35,9 @@ use jambo_app::{
     Action, Effect, Event, SoundOf, Video,
 };
 use jambo_core::CoreEvent;
-use jambo_ui::{theme, Answer, Change, Dialog, Hand, Local, Menu, Message, NameForm, Naming};
+use jambo_ui::{
+    theme, Answer, Change, Dialog, Hand, Local, Menu, Message, NameForm, Naming, OtherStep,
+};
 
 use self::{
     scenes::{crowd, still},
@@ -57,6 +59,33 @@ fn cam(id: &str) -> TileKey {
         id: id.into(),
         kind: Video::Cam,
     }
+}
+
+// ——— Grupos ———
+
+#[test]
+fn na_lista_de_grupos_apagar_e_sair_da_chamada_pedem_confirmacao() {
+    let (family, work) = ("codigo-da-familia", "codigo-do-trabalho");
+    let mut world = scene("ajustes-grupo-outros");
+    let codes = |w: &World| w.app.profile.codes().join(" ");
+    let before = codes(&world);
+    // A confirmação aberta é a do outro: nada some.
+    world.send(Local::ForgetOther(family.into()));
+    assert_eq!(codes(&world), before);
+    world.send(Local::ForgetOther(work.into()));
+    assert!(!codes(&world).contains(work));
+    assert!(codes(&world).contains(family));
+    assert!(world.app.form.message.is_some());
+
+    world.act(Action::Join("geral".into()));
+    assert!(world.app.call.channel.is_some());
+    world.send(Local::EnterOther(family.into()));
+    assert!(world.app.call.channel.is_some(), "saiu sem perguntar");
+    assert_ne!(world.app.profile.group_code.as_deref(), Some(family));
+    world.send(Local::Other(Some((family.into(), OtherStep::Enter))));
+    world.send(Local::EnterOther(family.into()));
+    assert!(world.app.call.channel.is_none());
+    assert_eq!(world.app.profile.group_code.as_deref(), Some(family));
 }
 
 // ——— Avisos ———

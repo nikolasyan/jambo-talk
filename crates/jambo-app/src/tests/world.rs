@@ -312,6 +312,7 @@ impl World {
             name: Some("eu".into()),
             avatar: None,
             group_code: Some("codigo-do-grupo".into()),
+            groups: Vec::new(),
         };
         let mut world = Self::closed(loaded, profile.clone());
         world.on(Event::NodeReady {
@@ -903,6 +904,10 @@ impl World {
             }
             NodeCmd::SetCode(code) => {
                 self.profile.group_code = Some(code);
+                form(NodeReply::Profile(self.profile.clone()))
+            }
+            NodeCmd::ForgetGroup(code) => {
+                self.profile.groups.retain(|g| g.code != code);
                 form(NodeReply::Profile(self.profile.clone()))
             }
             NodeCmd::SaveProfile { name, avatar } => {

@@ -59,6 +59,17 @@ pub enum GroupStep {
     Create,
 }
 
+/// O que está aberto num dos outros grupos da lista.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherStep {
+    /// O código à mostra.
+    Code,
+    /// Confirmando a entrada, que derruba a chamada de agora.
+    Enter,
+    /// Confirmando que é pra apagar.
+    Forget,
+}
+
 /// O que Ajustes guarda enquanto está aberto.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
@@ -79,6 +90,8 @@ pub struct Settings {
     pub copied: Option<bool>,
     pub group: Option<GroupStep>,
     pub new_code: String,
+    /// O código do grupo da lista em que a pessoa mexe.
+    pub other: Option<(String, OtherStep)>,
     /// Criando um grupo: o código aparece quando der certo.
     pub creating: bool,
     /// O Windows não conseguiu sortear o código.

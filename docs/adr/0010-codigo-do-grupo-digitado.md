@@ -25,6 +25,11 @@ protegia nada.
 - O instalador e a atualização automática continuam públicos no GitHub, sem
   segredo nenhum dentro.
 
+**Mudou em 24/12/2026:** trocar não esquece mais o grupo antigo. Ele fica no
+`groups.json`, com o código, os canais e os membros, e aparece em Ajustes ›
+Grupo pra voltar com um clique. A pessoa pode apagar cada um. O diagnóstico
+exportado sai sem nenhum desses códigos.
+
 ## Consequências
 
 - Quem tem o código entra no grupo, como antes. A diferença é que agora só

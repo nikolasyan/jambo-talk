@@ -8,8 +8,8 @@ use jambo_app::{
 };
 use jambo_core::{CoreEvent, MemberView, NetStatus};
 use jambo_ui::{
-    Answer, Change, Dialog, GroupStep, Hand, Local, Menu, Message, NameForm, Naming, Person,
-    PhotoTrouble, Tab,
+    Answer, Change, Dialog, GroupStep, Hand, Local, Menu, Message, NameForm, Naming, OtherStep,
+    Person, PhotoTrouble, Tab,
 };
 
 use super::world::{group, person, profile, report, World};
@@ -257,6 +257,27 @@ pub const ALL: &[Scene] = &[
         w
     }),
     ("ajustes-grupo", || settings(Tab::Group)),
+    ("ajustes-grupo-outros", || {
+        let mut w = settings(Tab::Group);
+        let other = |code: &str, name: &str, channels: &[&str]| jambo_core::OtherGroup {
+            code: code.into(),
+            name: name.into(),
+            channels: channels.iter().map(|&c| c.into()).collect(),
+        };
+        w.app.profile.groups = vec![
+            other("codigo-da-familia", "Família", &["Geral"]),
+            other(
+                "codigo-do-trabalho",
+                "Trabalho",
+                &["Geral", "Reunião", "Café"],
+            ),
+        ];
+        w.send(Local::Other(Some((
+            "codigo-do-trabalho".into(),
+            OtherStep::Forget,
+        ))));
+        w
+    }),
     ("ajustes-grupo-entrar", || {
         let mut w = settings(Tab::Group);
         w.send(Local::ShowCode(true));

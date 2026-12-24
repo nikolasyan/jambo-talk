@@ -31,7 +31,7 @@ use jambo_core::{
 };
 
 use crate::{
-    draft::{Change, GroupStep, Settings, Tab},
+    draft::{Change, GroupStep, OtherStep, Settings, Tab},
     gpu::{self, sprites::Photo, video::VideoSlot, Wake},
     jambos::{self, Jambos},
     widgets::{basket::Hand, focus, spot::Places},
@@ -196,6 +196,11 @@ pub enum Local {
     ApplyAndClose,
     ShowCode(bool),
     Group(Option<GroupStep>),
+    /// Um dos outros grupos, pelo código. `None` fecha o que estiver aberto.
+    Other(Option<(String, OtherStep)>),
+    /// Entra num dos outros grupos. No meio de uma chamada, confirma antes.
+    EnterOther(String),
+    ForgetOther(String),
     /// Sai de Ajustes e vai pra outra tela.
     Go(View),
     // Escolha do que compartilhar.
@@ -726,11 +731,32 @@ impl Ui {
             }
             Local::ShowCode(show) => settings.show_code = show,
             Local::Group(step) => {
-                (settings.group, settings.no_random) = (step, false);
+                (settings.group, settings.no_random, settings.other) = (step, false, None);
                 settings.new_code.clear();
                 out.actions.push(Action::ClearForm);
                 if step == Some(GroupStep::Join) {
                     out.task(operation::focus(CODE_FIELD));
+                }
+            }
+            Local::Other(step) => {
+                (settings.group, settings.other) = (None, step);
+                out.actions.push(Action::ClearForm);
+            }
+            Local::EnterOther(code) => {
+                let asked = settings.other == Some((code.clone(), OtherStep::Enter));
+                let talking = app.call.channel.is_some() || app.call.joining.is_some();
+                if talking && !asked {
+                    (settings.group, settings.other) = (None, Some((code, OtherStep::Enter)));
+                    out.actions.push(Action::ClearForm);
+                } else if !app.form.busy {
+                    let created = false;
+                    out.actions.push(Action::UseCode { code, created });
+                }
+            }
+            Local::ForgetOther(code) => {
+                // Só depois de confirmar.
+                if settings.other == Some((code.clone(), OtherStep::Forget)) && !app.form.busy {
+                    out.actions.push(Action::ForgetGroup(code));
                 }
             }
             Local::Go(view) => {
@@ -950,6 +976,9 @@ impl Ui {
             .settings
             .get_or_insert_with(|| Settings::new(app.prefs()));
         settings.follow(app.prefs());
+        if app.form.done && settings.other.is_some() {
+            (settings.other, settings.copied) = (None, None);
+        }
         if app.form.done && settings.group.is_some() {
             settings.show_code |= settings.creating;
             (settings.group, settings.copied) = (None, None);

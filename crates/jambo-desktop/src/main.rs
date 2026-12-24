@@ -203,14 +203,14 @@ fn offer(rescue: &Rescue, text: &str) {
     }
     flush();
     let logs = outside::data_dir(ID).map(|dir| logs::dir(&dir));
-    let saved = match (logs, rescue.code()) {
-        (Some(logs), Ok(code)) => {
+    let saved = match (logs, rescue.codes()) {
+        (Some(logs), Ok(codes)) => {
             let summary = outside::describe(VERSION, "não perguntei: o app estava caindo", text);
-            let secrets: Vec<_> = code.as_deref().into_iter().collect();
+            let secrets: Vec<_> = codes.iter().map(String::as_str).collect();
             outside::Windows::default().export(&logs, &summary, &secrets)
         }
         (None, _) => Err("não achei a pasta dos registros".into()),
-        // Sem saber o código, não dá pra garantir que ele fica de fora.
+        // Sem saber os códigos, não dá pra garantir que eles ficam de fora.
         (_, Err(Held)) => Err("o app travou no meio".into()),
     };
     if let Err(err) = saved {

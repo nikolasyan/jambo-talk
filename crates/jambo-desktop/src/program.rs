@@ -529,8 +529,7 @@ impl Program {
             },
         };
         let unsaved = (*self.app.saved() != self.on_disk).then(|| self.app.saved().clone());
-        self.rescue
-            .note(place, unsaved, self.app.profile.group_code.as_ref());
+        self.rescue.note(place, unsaved, &self.app.profile.codes());
     }
 
     // Os três abaixo não têm `_ =>`: um caso novo no `jambo-app` ou no `jambo-ui` para a
@@ -640,8 +639,9 @@ impl Program {
                 );
             }
             Effect::Export(text) => {
-                let code = self.app.profile.group_code.clone();
-                hands.export(mail, self.app.version.clone(), text, code);
+                let codes = self.app.profile.codes();
+                let codes = codes.into_iter().map(str::to_owned).collect();
+                hands.export(mail, self.app.version.clone(), text, codes);
             }
             Effect::LogCall(moment, state) => {
                 let (metrics, mut rows) = (hands.metrics.clone(), hands.net.rows());
@@ -921,7 +921,7 @@ impl Hands {
         });
     }
 
-    fn export(&self, mail: &Mail, version: String, text: String, code: Option<String>) {
+    fn export(&self, mail: &Mail, version: String, text: String, codes: Vec<String>) {
         let (pc, logs, graphics) = (self.pc.clone(), self.logs.clone(), self.graphics.clone());
         let to = mail.clone();
         let started = aside("diagnostico", move || {
@@ -930,7 +930,7 @@ impl Hands {
                 Err(err) => format!("não respondeu ({err})"),
             };
             let summary = outside::describe(&version, &card, &text);
-            let secrets: Vec<_> = code.as_deref().into_iter().collect();
+            let secrets: Vec<_> = codes.iter().map(String::as_str).collect();
             to.event(Event::Exported(pc.export(&logs, &summary, &secrets)));
         });
         if let Err(err) = started {
