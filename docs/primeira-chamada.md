@@ -15,6 +15,7 @@ que aparecer na chamada entra aqui e só sai quando for consertado e testado.
   microfone dele nunca ficou ligado mais de 20 s seguidos com a tela no ar
 - [x] O notebook compartilhando a tela (5 minutos, até 1920x1080 a 30 quadros por segundo)
 - [x] Tecla de falar com um jogo aberto, por um botão do mouse, com a tela no ar
+- [x] Tecla de falar com um programa aberto como administrador
 - [ ] Tela e câmera juntas
 - [x] Sair do canal desliga microfone e tela (a câmera, falta conferir)
 - [x] Fechar no X e voltar pelo ícone
@@ -43,9 +44,9 @@ direto (38 ms).
 - Mais de mil linhas de `wgpu_hal`/`naga` só pra abrir, e o que importa some no meio.
 - A altura da voz é de meio segundo a cada 10 s: não serve pra dizer se alguém falou.
 
-### 9. Tecla de falar no mouse: dois riscos ainda sem teste
+### 9. Tecla de falar no mouse: um risco ainda sem teste
 - O Windows pode soltar o gancho do mouse sem avisar se o PC engasgar, e a tecla ficaria muda.
-- Com um jogo aberto como administrador, a tecla pode não chegar ao app.
+- O outro risco, um programa aberto como administrador na frente, foi testado em 24/12 e funcionou.
 - **Onde:** `crates/jambo-pc/src/keys.rs`.
 
 ### 10. Compartilhar a tela usa bastante memória
