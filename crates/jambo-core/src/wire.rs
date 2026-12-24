@@ -51,6 +51,28 @@ pub struct Signal {
     pub payload: String,
 }
 
+/// Número da versão da mídia em [`Abilities`].
+pub const ABILITY_MEDIA: u16 = 1;
+
+/// Máximo de itens em [`Abilities`].
+const MAX_ABILITIES: usize = 32;
+
+/// Pares de número e valor. Número desconhecido é ignorado, então dá pra acrescentar sem
+/// outra mensagem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Abilities {
+    /// Sem ele duas iguais seriam a mesma pro gossip, e a segunda não sairia.
+    pub seq: u64,
+    pub items: Vec<(u16, u32)>,
+}
+
+impl Abilities {
+    pub fn get(&self, ability: u16) -> Option<u32> {
+        let mut found = self.items.iter().filter(|(n, _)| *n == ability);
+        found.next().map(|(_, value)| *value)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     Presence(Presence),
@@ -58,6 +80,9 @@ pub enum Message {
     Signal(Signal),
     /// Nome do grupo e canais, pra cada PC fundir com a própria cópia.
     Group(GroupState),
+    /// O que o app de quem manda sabe fazer. Até a 0.1.3 não existe: essas versões não
+    /// conhecem o número desta mensagem e descartam só ela. Uma nova também entra no fim.
+    Abilities(Abilities),
 }
 
 /// Mensagem assinada.
@@ -125,6 +150,12 @@ fn check(message: Message) -> Result<Message> {
             Message::Signal(s)
         }
         Message::Group(state) => Message::Group(state.clean()),
+        Message::Abilities(a) => {
+            if a.items.len() > MAX_ABILITIES {
+                return Err(CoreError::OutOfLimits("o que o app sabe fazer"));
+            }
+            Message::Abilities(a)
+        }
     })
 }
 
@@ -214,6 +245,43 @@ mod tests {
             encode(&Message::Group(group)),
             b"\x03\x01G\x04\x01a\x01\x05geral\x05Geral\x00\x00\x00\x00\x00\x00"
         );
+    }
+
+    /// As mensagens que a 0.1.3 conhece, copiadas dela.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum OldMessage {
+        Presence(Presence),
+        Profile(Profile),
+        Signal(Signal),
+        Group(GroupState),
+    }
+
+    #[test]
+    fn a_0_1_3_descarta_so_a_mensagem_nova() {
+        let new = Message::Abilities(Abilities {
+            seq: 5,
+            items: vec![(ABILITY_MEDIA, 1), (900, u32::MAX)],
+        });
+        let bytes = postcard::to_stdvec(&new).unwrap();
+        assert_eq!(bytes[0], 4, "a mensagem nova tem que ficar no fim");
+        assert!(postcard::from_bytes::<OldMessage>(&bytes).is_err());
+        // As outras continuam iguais nos dois sentidos.
+        let bytes = postcard::to_stdvec(&presence()).unwrap();
+        let old: OldMessage = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(postcard::to_stdvec(&old).unwrap(), bytes);
+
+        let key = SecretKey::generate();
+        let (_, opened) = open(&seal(&key, &new).unwrap()).unwrap();
+        let Message::Abilities(abilities) = opened else {
+            panic!("{opened:?}");
+        };
+        assert_eq!(abilities.get(ABILITY_MEDIA), Some(1));
+        assert_eq!(abilities.get(2), None);
+        let crowd = Message::Abilities(Abilities {
+            seq: 1,
+            items: vec![(1, 1); MAX_ABILITIES + 1],
+        });
+        assert!(open(&seal(&key, &crowd).unwrap()).is_err());
     }
 
     #[test]

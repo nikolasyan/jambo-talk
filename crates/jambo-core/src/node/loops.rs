@@ -15,6 +15,7 @@ use crate::{
     config::{self, HEARTBEAT_SECS, PROFILE_EVERY_N_HEARTBEATS, RETRY_MAX_SECS, RETRY_MIN_SECS},
     error::Result,
     neighbors::{next_step, Neighbors, Step},
+    presence::short_id,
     views::{CheckState, NetStatus},
 };
 
@@ -24,6 +25,20 @@ const KNOWN_PEERS_EVERY_SECS: u64 = 20;
 
 /// Entra no tópico do grupo, com a DHT procurando os outros em segundo plano.
 async fn join_group(inner: &Inner, code: &str) -> Result<(GossipSender, GossipReceiver)> {
+    #[cfg(any(test, feature = "lab"))]
+    if let Some(lab) = &inner.lab {
+        let topic = TopicId::new(config::topic_name(code)).hash();
+        let topic = inner
+            .gossip
+            .subscribe(topic.into(), lab.others(inner.endpoint.id()))
+            .await
+            .map_err(network)?;
+        let (sender, receiver) = topic.split();
+        return Ok((
+            GossipSender::new(sender, Default::default()),
+            GossipReceiver::new(receiver, Default::default()),
+        ));
+    }
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&inner.key.to_bytes());
     let publisher = RecordPublisher::new(
         TopicId::new(config::topic_name(code)),
@@ -149,13 +164,13 @@ pub(super) async fn receive_loop(
         match next_step(event) {
             Step::Message(message) => inner.on_message(&message.content, code),
             Step::Up(peer) => {
-                tracing::info!(%peer, "amigo conectado");
+                tracing::info!(peer = %short_id(&peer.to_z32()), "amigo conectado");
                 neighbors.up(peer);
                 inner.set_neighbors(&neighbors);
                 inner.greet().await;
             }
             Step::Down(peer) => {
-                tracing::info!(%peer, "amigo desconectado");
+                tracing::info!(peer = %short_id(&peer.to_z32()), "amigo desconectado");
                 neighbors.down(&peer);
                 inner.set_neighbors(&neighbors);
             }

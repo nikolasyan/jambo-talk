@@ -13,9 +13,12 @@
 //! - [`presence`]: quem está online, em qual canal, com mic e câmera.
 //! - `files`: ler e gravar sem perder o que já existia.
 //! - `neighbors`: quem está conectado direto e o que fazer com cada evento.
+//! - `photo`: o tamanho de uma foto, lido sem abrir a imagem.
 //! - [`privacy`]: esconde IPs e segredos de um log antes de ele sair do PC.
 //! - [`views`]: os tipos que atravessam a ponte pro front.
 //! - [`error`]: os erros, já com o texto que a tela mostra.
+//! - `lab`: nós de teste dentro do próprio PC. Só com a feature `lab`.
+//! - [`media`]: voz, câmera e tela direto entre os PCs do mesmo canal.
 //! - [`node`]: liga tudo à rede: endpoint do iroh, gossip e descoberta pela DHT.
 //!
 //! O app Tauri (`src-tauri`) só traduz os comandos do front em chamadas ao
@@ -27,9 +30,13 @@ pub mod config;
 pub mod error;
 mod files;
 pub mod identity;
+#[cfg(any(test, feature = "lab"))]
+pub mod lab;
+pub mod media;
 pub mod names;
 mod neighbors;
 pub mod node;
+mod photo;
 pub mod presence;
 pub mod privacy;
 pub mod store;

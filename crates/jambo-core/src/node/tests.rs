@@ -45,6 +45,7 @@ impl Pc {
             .bind_addr("127.0.0.1:0")
             .unwrap()
             .address_lookup(addresses.clone())
+            .transport_config(crate::media::transport_config())
             .secret_key(key.clone())
             .bind()
             .await
@@ -55,7 +56,8 @@ impl Pc {
         let store = Store::new(dir.path());
         let profile = store.load_profile().unwrap();
         let code = profile.group_code.clone();
-        let (node, mut events) = Node::open(store, profile, code, key, endpoint);
+        let (node, mut events) =
+            Node::open(store, profile, code, key, endpoint, Timing::default(), None);
         // Ninguém lê os eventos aqui: só esvazia o canal.
         tokio::spawn(async move { while events.recv().await.is_some() {} });
         Self { node, dir }
@@ -439,5 +441,157 @@ async fn acertar_o_relogio_adiantado_traz_as_mudancas_pro_presente() {
                 assert!(at_ms < ahead && at_ms <= now_ms(), "sntp: {sntp}");
             }
         }
+    }
+}
+
+mod with_media {
+    //! A mídia seguindo a presença de verdade, com o gossip junto.
+
+    use super::*;
+    use crate::media::{Down, LinkState, MediaEvent, OutSound, SoundTrack, Track};
+
+    type Events = mpsc::UnboundedReceiver<MediaEvent>;
+
+    fn up(me: &Pc, other: &Pc) -> bool {
+        let links = me.node.media().links();
+        links
+            .iter()
+            .any(|l| *l.who == *other.node.id() && l.state == LinkState::Direct)
+    }
+
+    async fn heard(from: &Pc, to: &Pc) {
+        let sound = to.node.media().sound();
+        wait("a voz chegar", PATIENCE, || {
+            let voice = from.node.media();
+            let packet = OutSound {
+                time_us: 0,
+                level_db: -20.0,
+                last: false,
+                data: b"oi",
+            };
+            voice.send_sound(SoundTrack::Voice, packet).unwrap();
+            std::iter::from_fn(|| sound.try_next().unwrap()).any(|p| *p.who == *from.node.id())
+        })
+        .await;
+    }
+
+    /// Ligados na mídia e no mesmo grupo, ainda fora de qualquer canal.
+    async fn people<const N: usize>() -> ([Pc; N], [Events; N]) {
+        let addresses = MemoryLookup::new();
+        let mut pcs = Vec::new();
+        for n in 0..N {
+            pcs.push(Pc::open(&format!("Pessoa {n}"), &addresses).await);
+        }
+        let events = pcs
+            .iter()
+            .map(|pc| pc.node.media().enable())
+            .collect::<Vec<_>>();
+        for (n, pc) in pcs.iter().enumerate() {
+            pc.join(&pcs[..n].iter().collect::<Vec<_>>()).await;
+            pc.node.media().start(Track::Sound(SoundTrack::Voice));
+        }
+        let (Ok(pcs), Ok(events)) = (pcs.try_into(), events.try_into()) else {
+            unreachable!()
+        };
+        (pcs, events)
+    }
+
+    fn downs(events: &mut Events) -> Vec<Down> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|e| match e {
+                MediaEvent::Down { why, .. } => Some(why),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn entrar_e_sair_rapido_do_canal_termina_certo() {
+        let ([ana, beto, caio], _events) = people::<3>().await;
+        let channel = ana.node.create_channel("Jogatina".into()).await.unwrap();
+        wait("o canal chegar", PATIENCE, || {
+            [&beto, &caio].iter().all(|pc| pc.channels().len() == 2)
+        })
+        .await;
+        for _ in 0..10 {
+            for pc in [&ana, &beto, &caio] {
+                pc.node.join_channel(GENERAL_ID.into()).await.unwrap();
+                pc.node.join_channel(channel.clone()).await.unwrap();
+                pc.node.leave_channel().await;
+            }
+        }
+        ana.node.join_channel(GENERAL_ID.into()).await.unwrap();
+        beto.node.join_channel(GENERAL_ID.into()).await.unwrap();
+        caio.node.join_channel(channel).await.unwrap();
+        wait("a Ana e o Beto conectarem", PATIENCE, || {
+            up(&ana, &beto) && up(&beto, &ana)
+        })
+        .await;
+        heard(&ana, &beto).await;
+        heard(&beto, &ana).await;
+        wait("o Caio ficar sozinho", PATIENCE, || {
+            caio.node.media().links().is_empty()
+                && [&ana, &beto]
+                    .iter()
+                    .all(|pc| pc.node.media().links().len() == 1)
+        })
+        .await;
+        for (a, b) in [(&ana, &beto), (&beto, &caio)] {
+            wait("saber a versão do outro", PATIENCE, || {
+                a.node.media().needs_update(b.node.id()) == Some(false)
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sair_do_canal_do_grupo_ou_do_app_corta_na_hora() {
+        for leave in ["canal", "grupo", "app"] {
+            let ([ana, beto], [_, mut events]) = people::<2>().await;
+            for pc in [&ana, &beto] {
+                pc.node.join_channel(GENERAL_ID.into()).await.unwrap();
+            }
+            wait("conectarem", PATIENCE, || {
+                up(&ana, &beto) && up(&beto, &ana)
+            })
+            .await;
+            assert_eq!(downs(&mut events), []);
+            let start = Instant::now();
+            let leaving = {
+                let node = ana.node.clone();
+                tokio::spawn(async move {
+                    match leave {
+                        "canal" => node.leave_channel().await,
+                        "grupo" => {
+                            let other = "codigo-do-outro-grupo".to_owned();
+                            node.set_group_code(other).await.unwrap();
+                        }
+                        _ => node.shutdown().await,
+                    }
+                })
+            };
+            wait("o Beto notar", Duration::from_secs(2), || !up(&beto, &ana)).await;
+            let took = start.elapsed();
+            assert!(took < Duration::from_millis(300), "{leave}: {took:?}");
+            leaving.await.unwrap();
+            assert!(ana.node.media().links().is_empty());
+            assert_eq!(downs(&mut events), [Down::Left], "{leave}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sem_ligar_a_midia_nada_muda_pros_outros() {
+        let (ana, beto) = connected_pair().await;
+        ana.node.join_channel(GENERAL_ID.into()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(ana.node.media().links().is_empty());
+        // Quem ligou vê quem não ligou como antigo.
+        let _events = ana.node.media().enable();
+        wait("a Ana notar", PATIENCE, || {
+            let links = ana.node.media().links();
+            links.first().map(|l| l.state) == Some(LinkState::NeedsUpdate)
+        })
+        .await;
+        assert_eq!(ana.node.media().needs_update(beto.node.id()), Some(true));
     }
 }

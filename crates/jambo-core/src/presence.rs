@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    config::{MAX_MEMBERS, OFFLINE_AFTER_SECS},
+    config::{self, MAX_MEMBERS, OFFLINE_AFTER_SECS},
     names,
     store::KnownMembers,
     views::MemberView,
@@ -46,7 +46,8 @@ impl PresenceBook {
             .map(|(id, m)| {
                 let entry = Entry {
                     name: Some(names::fit(&m.name)),
-                    avatar: m.avatar.clone(),
+                    // Pode ser de uma versão que conferia menos.
+                    avatar: m.avatar.clone().filter(|a| config::is_valid_avatar(a)),
                     last_seen_ms: m.last_seen_ms,
                     ..Entry::default()
                 };
@@ -202,8 +203,8 @@ fn presence_state(p: &Presence) -> Presence {
     }
 }
 
-/// Mostra o fim do id enquanto o nome não chegou.
-fn short_id(id: &str) -> String {
+/// Só o fim do id: na tela enquanto o nome não chegou, e no registro, que não guarda o inteiro.
+pub(crate) fn short_id(id: &str) -> String {
     let tail: String = id
         .chars()
         .rev()

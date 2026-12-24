@@ -11,6 +11,7 @@
 //! - manda nome e foto de tempos em tempos e quando chega alguém novo;
 //! - espalha o nome do grupo e os canais, e funde o que chega dos outros;
 //! - repassa pro front as mensagens do WebRTC endereçadas a este PC;
+//! - conta pra [`Media`] quem está no canal, que é com quem ela conversa;
 //! - se a conexão com o grupo cair, refaz sozinho, esperando cada vez mais
 //!   entre as tentativas (de [`config::RETRY_MIN_SECS`] até
 //!   [`config::RETRY_MAX_SECS`]);
@@ -54,8 +55,10 @@ use crate::{
     channels::GroupState,
     config::{self, CLOSE_MS, MAX_AVATAR_BYTES, MAX_GOSSIP_MESSAGE_BYTES, MAX_SIGNAL_BYTES},
     error::{CoreError, Result},
-    identity, names,
-    presence::PresenceBook,
+    identity,
+    media::{self, Media, Timing},
+    names,
+    presence::{short_id, PresenceBook},
     store::{SavedProfile, Store},
     views::{
         CheckState, GroupView, MemberView, NetReport, NetStatus, Problem, ProfileView, SignalFrom,
@@ -117,12 +120,22 @@ impl Node {
         let store = Store::new(&cfg.data_dir);
         let profile = store.load_profile()?;
         let endpoint = Endpoint::builder(presets::N0)
+            .transport_config(media::transport_config())
             .secret_key(key.clone())
             .bind()
             .await
             .map_err(network)?;
         let group_code = cfg.group_code.or_else(|| profile.group_code.clone());
-        let (node, rx) = Node::open(store, profile, group_code, key, endpoint);
+        let (node, rx) = Node::open(
+            store,
+            profile,
+            group_code,
+            key,
+            endpoint,
+            Timing::default(),
+            #[cfg(any(test, feature = "lab"))]
+            None,
+        );
 
         let inner = &node.inner;
         if broken_key {
@@ -134,8 +147,36 @@ impl Node {
         tokio::spawn(check_dht(inner.clone()));
         tokio::spawn(clock_loop(inner.clone()));
 
-        tracing::info!(id = %inner.id, "nó iniciado");
+        tracing::info!(id = %short_id(&inner.id), "nó iniciado");
         Ok((node, rx))
+    }
+
+    /// O mesmo que [`start`](Self::start), num endpoint que já abriu e sem os testes que usam
+    /// a internet.
+    #[cfg(any(test, feature = "lab"))]
+    pub(crate) fn start_in_lab(
+        cfg: NodeConfig,
+        key: SecretKey,
+        broken_key: bool,
+        endpoint: Endpoint,
+        lab: crate::lab::Lab,
+    ) -> Result<(Node, mpsc::UnboundedReceiver<CoreEvent>)> {
+        let store = Store::new(&cfg.data_dir);
+        let profile = store.load_profile()?;
+        let code = cfg.group_code.or_else(|| profile.group_code.clone());
+        let timing = Timing::default();
+        let (node, rx) = Node::open(store, profile, code, key, endpoint, timing, Some(lab));
+        if broken_key {
+            node.inner.tell(Problem::IdentityReset);
+        }
+        tokio::spawn(connect_loop(node.inner.clone()));
+        tokio::spawn(heartbeat_loop(node.inner.clone()));
+        Ok((node, rx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.inner.endpoint
     }
 
     /// Monta o nó em cima de um endpoint já aberto, sem começar a procurar
@@ -147,6 +188,8 @@ impl Node {
         group_code: Option<String>,
         key: SecretKey,
         endpoint: Endpoint,
+        timing: Timing,
+        #[cfg(any(test, feature = "lab"))] lab: Option<crate::lab::Lab>,
     ) -> (Node, mpsc::UnboundedReceiver<CoreEvent>) {
         let (events, rx) = mpsc::unbounded_channel();
         let _ = events.send(CoreEvent::Net(NetStatus::Starting));
@@ -170,8 +213,10 @@ impl Node {
         let gossip = Gossip::builder()
             .max_message_size(MAX_GOSSIP_MESSAGE_BYTES)
             .spawn(endpoint.clone());
+        let media = Media::new(endpoint.clone(), timing);
         let router = Router::builder(endpoint.clone())
             .accept(iroh_gossip::ALPN, gossip.clone())
+            .accept(media::ALPN, media.protocol())
             .spawn();
 
         let inner = Arc::new(Inner {
@@ -214,7 +259,11 @@ impl Node {
             check_clock: Notify::new(),
             started: Instant::now(),
             closed: AtomicBool::new(false),
+            twin: Mutex::default(),
             router,
+            media,
+            #[cfg(any(test, feature = "lab"))]
+            lab,
         });
         inner.emit_presence();
         inner.emit_group();
@@ -224,6 +273,11 @@ impl Node {
     /// Id deste PC.
     pub fn id(&self) -> &str {
         &self.inner.id
+    }
+
+    /// A voz, a câmera e a tela. Começa desligada: veja [`Media::enable`].
+    pub fn media(&self) -> &Media {
+        &self.inner.media
     }
 
     /// O próprio perfil.
@@ -290,6 +344,7 @@ impl Node {
             return Err(CoreError::UnknownChannel(channel));
         }
         self.inner.local.lock().unwrap().channel = Some(channel);
+        self.inner.follow_presence();
         self.inner.announce(false).await;
         self.inner.emit_presence();
         Ok(())
@@ -303,6 +358,8 @@ impl Node {
             local.cam = false;
             local.screen = false;
         }
+        // Antes do anúncio, que espera a rede.
+        self.inner.follow_presence();
         self.inner.announce(false).await;
         self.inner.emit_presence();
     }
@@ -379,6 +436,18 @@ impl Node {
         Ok(())
     }
 
+    /// A identidade deste PC está em uso em outro PC agora. Volta a `false` 30 s depois de o
+    /// outro fechar.
+    ///
+    /// É pra perguntar de tempos em tempos. Só vira `true` depois de 10 s ouvindo o outro, pra
+    /// não confundir com o próprio app reabrindo ou trocando de rede. Nem sempre dá pra
+    /// perceber: quem conta são os amigos, e um amigo só não repassa pra mim o que veio de
+    /// alguém com o meu id. Com um amigo no canal, quem avisa é
+    /// [`LinkFailure::OpenElsewhere`](crate::media::LinkFailure::OpenElsewhere).
+    pub fn is_open_elsewhere(&self) -> bool {
+        self.inner.twin.lock().unwrap().is_here(Instant::now())
+    }
+
     /// A lista atual de membros.
     pub fn members(&self) -> Vec<MemberView> {
         self.inner.snapshot()
@@ -397,6 +466,11 @@ impl Node {
     /// Refaz os testes do diagnóstico e, se ninguém estiver conectado,
     /// recomeça a busca do zero agora em vez de esperar.
     pub fn recheck(&self) {
+        #[cfg(any(test, feature = "lab"))]
+        if self.inner.lab.is_some() {
+            self.inner.search_again("pedido da pessoa");
+            return;
+        }
         let inner = self.inner.clone();
         tokio::spawn(async move {
             // Faz o iroh olhar a rede de novo (trocou de Wi-Fi, ligou VPN).
@@ -421,6 +495,7 @@ impl Node {
         if self.inner.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.inner.media.close();
         if let Some(sender) = sender {
             self.inner.say_goodbye(&sender).await;
         }

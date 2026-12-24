@@ -20,11 +20,12 @@ use crate::{
     clock,
     config::GOODBYE_MS,
     error::Result,
+    media::{self, Media},
     neighbors::Neighbors,
     presence::PresenceBook,
     store::{KnownMember, KnownMembers, SavedProfile, Store},
     views::{CheckState, GroupView, MemberView, NetReport, NetStatus, Problem, SignalFrom},
-    wire::{self, Message, Presence, Profile},
+    wire::{self, Abilities, Message, Presence, Profile},
 };
 
 /// Estado local: o que este PC anuncia.
@@ -35,6 +36,38 @@ pub(super) struct Local {
     pub(super) mic: bool,
     pub(super) cam: bool,
     pub(super) screen: bool,
+}
+
+/// Outro PC com a mesma chave que este, percebido pelas mensagens dele.
+#[derive(Debug, Default)]
+pub(super) struct Twin {
+    /// A primeira e a última presença dele, e o número da última.
+    heard: Option<(Instant, Instant, u64)>,
+}
+
+/// Sem ouvir mais nada por isso, o outro fechou.
+const TWIN_GONE: Duration = Duration::from_secs(30);
+/// Sobras de antes de o app reabrir chegam de uma vez. Só um PC aberto segue anunciando.
+const TWIN_SURE: Duration = Duration::from_secs(10);
+
+impl Twin {
+    fn hear(&mut self, now: Instant, seq: u64) {
+        match &mut self.heard {
+            Some((_, last, number)) if now.saturating_duration_since(*last) < TWIN_GONE => {
+                if seq > *number {
+                    (*last, *number) = (now, seq);
+                }
+            }
+            heard => *heard = Some((now, now, seq)),
+        }
+    }
+
+    pub(super) fn is_here(&self, now: Instant) -> bool {
+        self.heard.is_some_and(|(first, last, _)| {
+            last.saturating_duration_since(first) >= TWIN_SURE
+                && now.saturating_duration_since(last) < TWIN_GONE
+        })
+    }
 }
 
 pub(super) struct Inner {
@@ -73,7 +106,12 @@ pub(super) struct Inner {
     /// Quando o nó abriu. Base do contador que só anda pra frente.
     pub(super) started: Instant,
     pub(super) closed: AtomicBool,
+    pub(super) twin: Mutex<Twin>,
     pub(super) router: Router,
+    pub(super) media: Media,
+    /// Num teste, quem acha os outros no lugar da DHT.
+    #[cfg(any(test, feature = "lab"))]
+    pub(super) lab: Option<crate::lab::Lab>,
 }
 
 impl Inner {
@@ -123,6 +161,12 @@ impl Inner {
                 return;
             };
             let mut messages = vec![self.presence_of(&local)];
+            if self.media.shared().is_enabled() {
+                messages.push(Message::Abilities(Abilities {
+                    seq: self.next_seq(),
+                    items: vec![(wire::ABILITY_MEDIA, media::VERSION)],
+                }));
+            }
             if with_profile {
                 messages.push(Message::Profile(Profile {
                     seq: self.next_seq(),
@@ -242,6 +286,14 @@ impl Inner {
     /// Sem resposta dos servidores de hora, vale a de um amigo: o número de
     /// sequência da presença nasce do relógio dele. Dois PCs com a mesma hora
     /// errada é bem mais raro que uma rede que barra o SNTP.
+    /// Uma presença assinada com a minha chave. Acima do último número que saiu daqui, só pode
+    /// ser de outro PC.
+    fn hear_myself(&self, seq: u64) {
+        if seq > self.seq.load(Ordering::Relaxed) {
+            self.twin.lock().unwrap().hear(Instant::now(), seq);
+        }
+    }
+
     fn compare_clock(&self, their_seq: u64) {
         if self.report.lock().unwrap().clock != CheckState::Pending {
             return;
@@ -298,8 +350,14 @@ impl Inner {
                 return;
             }
         };
+        if self.media.shared().is_cut(from.as_bytes()) {
+            return;
+        }
         let from = from.to_z32();
         if from == self.id {
+            if let Message::Presence(presence) = message {
+                self.hear_myself(presence.seq);
+            }
             return;
         }
         let left = || self.group_code.lock().unwrap().as_deref() != Some(code);
@@ -331,6 +389,12 @@ impl Inner {
                         from,
                         payload: signal.payload,
                     }));
+                }
+            }
+            Message::Abilities(theirs) => {
+                if !left() {
+                    self.media
+                        .heard_version(&from, theirs.get(wire::ABILITY_MEDIA));
                 }
             }
             Message::Group(theirs) => {
@@ -484,7 +548,13 @@ impl Inner {
         }
     }
 
+    /// Conta pra mídia quem está no canal: ela liga pra quem entrou e corta quem saiu.
+    pub(super) fn follow_presence(&self) {
+        self.media.follow(|| self.snapshot());
+    }
+
     pub(super) fn emit_presence(&self) {
+        self.follow_presence();
         let _ = self.events.send(CoreEvent::Presence(self.snapshot()));
     }
 
@@ -557,4 +627,29 @@ pub(super) fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn so_outro_pc_aberto_conta_como_a_mesma_identidade() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut twin = Twin::default();
+        // Sobras de antes de reabrir: chegam juntas, e repetidas mais tarde.
+        for (secs, seq) in [(0, 5), (0, 6), (2, 7), (12, 7), (20, 6)] {
+            twin.hear(at(secs), seq);
+            assert!(!twin.is_here(at(secs)));
+        }
+        // Outro PC segue anunciando.
+        for n in 0..4 {
+            twin.hear(at(40 + n * 5), 100 + n);
+        }
+        assert!(twin.is_here(at(56)));
+        assert!(!twin.is_here(at(86)), "fechou");
+        twin.hear(at(90), 200);
+        assert!(!twin.is_here(at(90)), "começa a contar de novo");
+    }
 }

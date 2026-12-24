@@ -57,7 +57,7 @@ pub enum CoreError {
     #[error("o código do grupo passou de {max} letras")]
     GroupCodeTooLong { max: usize },
 
-    #[error("a foto precisa ser uma imagem JPEG, PNG ou WebP")]
+    #[error("a foto precisa ser uma imagem JPEG, PNG ou WebP de até 1024 × 1024")]
     InvalidAvatar,
 }
 
