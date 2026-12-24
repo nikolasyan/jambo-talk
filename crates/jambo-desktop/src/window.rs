@@ -147,6 +147,7 @@ impl Shell {
             Message::Mail => self.program.collect(),
             Message::Opened(id) => {
                 self.window = Some(id);
+                self.program.window_ready();
                 // A prova do instalador procura esta linha: não mude o texto.
                 tracing::info!("Jambo Talk pronto");
                 let known = window::raw_id::<Message>(id).map(Message::Known);

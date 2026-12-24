@@ -28,6 +28,16 @@ impl Size {
         self.width == 0 || self.height == 0
     }
 
+    /// Uma imagem deste outro tamanho cabe neste?
+    pub(crate) const fn covers(self, other: Size) -> bool {
+        self.width >= other.width && self.height >= other.height
+    }
+
+    /// O menor tamanho em que cabem os dois.
+    pub(crate) fn join(self, other: Size) -> Size {
+        Size::new(self.width.max(other.width), self.height.max(other.height))
+    }
+
     /// O maior tamanho com a mesma proporção que cabe em `max`, sem nunca aumentar.
     fn shrink(self, max: Size) -> Size {
         if self.width <= max.width && self.height <= max.height {
@@ -96,6 +106,14 @@ mod tests {
             );
             assert!(got.width % 2 == 0 && got.height % 2 == 0);
         }
+    }
+
+    #[test]
+    fn so_cabe_se_couber_nos_dois_lados() {
+        let (wide, tall) = (Size::new(900, 400), Size::new(400, 900));
+        assert!(!wide.covers(tall) && !tall.covers(wide) && wide.covers(wide));
+        let both = wide.join(tall);
+        assert!(both == Size::new(900, 900) && both.covers(wide) && both.covers(tall));
     }
 
     #[test]

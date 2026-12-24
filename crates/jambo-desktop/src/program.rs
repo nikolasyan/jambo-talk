@@ -432,6 +432,13 @@ impl Program {
         }
     }
 
+    /// A janela abriu. Só agora a placa de vídeo pode abrir pro resto do app.
+    pub fn window_ready(&self) {
+        if let Some(hands) = &self.hands {
+            hands.graphics.window_ready();
+        }
+    }
+
     /// A janela apareceu, foi pra bandeja ou foi minimizada. Escondida, nada é desenhado.
     pub fn set_shown(&mut self, shown: bool) {
         if std::mem::replace(&mut self.shown, shown) == shown {

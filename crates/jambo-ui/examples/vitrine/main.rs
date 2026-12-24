@@ -9,7 +9,8 @@
 //!
 //! No retrato, `--rolar 600` desce a lista do meio e `--jambo bia` arremessa um no quadro
 //! dessa pessoa. Com `--tamanho 960x560`, `--escala 1.5` e, na janela, `--parado 8`: ela fica fora da vista
-//! por esses segundos e fecha, pra medir a memória e o processador.
+//! por esses segundos e fecha, pra medir a memória e o processador. Com `--refazer 100`, a tela é
+//! refeita até esse tanto de vezes por segundo, com a altura das vozes mudando: numa chamada são 10.
 
 mod scenes;
 // Os testes usam mais dela.
@@ -25,7 +26,7 @@ use std::{
 
 use iced::{window, Point, Size, Subscription, Task};
 use jambo_app::{Event, Hit, Video};
-use jambo_ui::{theme, Message};
+use jambo_ui::{theme, Local, Message};
 
 use self::{stage::Stage, world::World};
 
@@ -38,6 +39,7 @@ struct Args {
     scroll: f32,
     jambo: Option<String>,
     idle: Option<u64>,
+    again: Option<u64>,
 }
 
 fn args() -> Result<Args, Box<dyn Error>> {
@@ -50,6 +52,7 @@ fn args() -> Result<Args, Box<dyn Error>> {
         scroll: 0.0,
         jambo: None,
         idle: None,
+        again: None,
     };
     let mut words = std::env::args().skip(1);
     while let Some(word) = words.next() {
@@ -61,6 +64,7 @@ fn args() -> Result<Args, Box<dyn Error>> {
             "--rolar" => args.scroll = value()?.parse()?,
             "--jambo" => args.jambo = Some(value()?),
             "--parado" => args.idle = Some(value()?.parse()?),
+            "--refazer" => args.again = Some(value()?.parse()?),
             "--tamanho" => {
                 let text = value()?;
                 let (w, h) = text.split_once('x').ok_or("use --tamanho 960x560")?;
@@ -122,7 +126,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn open(scene: fn() -> World, args: &Args) -> iced::Result {
-    let idle = args.idle;
+    let (idle, again) = (args.idle, args.again);
     let position = match idle {
         Some(_) => window::Position::Specific(Point::new(-8000.0, -8000.0)),
         None => window::Position::Centered,
@@ -150,7 +154,13 @@ fn open(scene: fn() -> World, args: &Args) -> iced::Result {
             let end = idle.map(|secs| {
                 iced::time::every(Duration::from_secs(secs)).map(|_| std::process::exit(0))
             });
-            Subscription::batch([world.ui.subscription(), Subscription::batch(end)])
+            // `Alarm` não muda nada: quem mexe na tela é o `update`.
+            let again = again.map(|per_sec| {
+                iced::time::every(Duration::from_micros(1_000_000 / per_sec.max(1)))
+                    .map(|_| Local::Alarm.into())
+            });
+            let extra = Subscription::batch(end.into_iter().chain(again));
+            Subscription::batch([world.ui.subscription(), extra])
         });
     for font in theme::fonts() {
         app = app.font(font);
@@ -163,6 +173,9 @@ fn view(world: &World) -> iced::Element<'_, Message> {
 }
 
 fn update(world: &mut World, message: Message) -> Task<Message> {
+    if message == Message::Local(Local::Alarm) {
+        world.voices();
+    }
     world.send(message);
     Task::batch(world.tasks.drain(..))
 }

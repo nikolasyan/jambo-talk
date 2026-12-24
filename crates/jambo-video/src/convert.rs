@@ -1,18 +1,25 @@
 //! Muda o tamanho e a cor da imagem, na placa de vídeo quando dá. Se não, no processador.
 
-use std::mem::ManuallyDrop;
+use std::{
+    mem::ManuallyDrop,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError,
+    },
+};
 
 use windows::Win32::{
     Foundation::RECT,
     Graphics::{
         Direct3D11::{
-            ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator, D3D11_TEX2D_VPIV,
-            D3D11_TEX2D_VPOV, D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0, D3D11_VIDEO_COLOR_RGBA,
-            D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
-            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
-            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
-            D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
-            D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
+            ID3D11VideoContext1, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+            D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0,
+            D3D11_VIDEO_COLOR_RGBA, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
+            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
+            D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
+            D3D11_VPOV_DIMENSION_TEXTURE2D,
         },
         Dxgi::Common::{
             DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_TYPE,
@@ -33,16 +40,23 @@ use crate::{
 /// quadro e outro, então vale ter um pra cada destino.
 pub struct Converter {
     gpu: Option<Gpu>,
-    ready: Option<Ready>,
+    machine: Option<Arc<Machine>>,
     pool: Option<Pool>,
 }
 
-/// O conversor da placa, montado pra um par de tamanhos.
-struct Ready {
-    from: (Size, Format),
-    to: (Size, Format),
+/// O conversor da placa. Todos os `Converter` de uma placa dividem o mesmo, e ele se solta com
+/// o último: cada um montado custa uns 40 MB no driver da Intel, até pra uma imagem pequena
+/// (medido em 24/12/2026). As medidas e as cores são ditas de novo a cada uso.
+pub(crate) struct Machine {
+    /// Os maiores tamanhos pra que ele foi montado.
+    from: Size,
+    to: Size,
     layout: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
+    /// Dizer as medidas e converter é uma coisa só: outra thread não pode entrar no meio.
+    turn: Mutex<()>,
+    /// Falhou uma vez: quem ainda o tem na mão troca por outro no próximo quadro.
+    broken: AtomicBool,
 }
 
 impl Converter {
@@ -50,7 +64,7 @@ impl Converter {
     pub fn new(gpu: Option<&Gpu>) -> Self {
         Self {
             gpu: gpu.filter(|gpu| gpu.video().is_some()).cloned(),
-            ready: None,
+            machine: None,
             pool: None,
         }
     }
@@ -85,8 +99,12 @@ impl Converter {
         let texture = if from.size() == size && from.format() == format {
             from
         } else {
-            self.on_gpu(&gpu, &from, size, format)
-                .map_err(|e| gpu.explain(e))?
+            self.on_gpu(&gpu, &from, size, format).map_err(|e| {
+                if let Some(machine) = self.machine.take() {
+                    machine.broken.store(true, Ordering::Relaxed);
+                }
+                gpu.explain(e)
+            })?
         };
         Ok(Frame {
             image: Image::Texture(texture),
@@ -97,11 +115,8 @@ impl Converter {
     fn on_gpu(&mut self, gpu: &Gpu, from: &Texture, size: Size, format: Format) -> Result<Texture> {
         let what = "converter a imagem na placa";
         let (device, context) = gpu.video().ok_or(VideoError::Unsupported(what))?;
-        let key = ((from.size(), from.format()), (size, format));
-        let ready = match &mut self.ready {
-            Some(ready) if (ready.from, ready.to) == key => ready,
-            slot => slot.insert(Ready::new(gpu, key.0, key.1)?),
-        };
+        let machine = Machine::of(gpu, self.machine.take(), from.size(), size)?;
+        self.machine = Some(machine.clone());
         let pool = match &mut self.pool {
             Some(pool) if pool.fits(gpu, size, format) => pool,
             slot => slot.insert(Pool::new(gpu, size, format)),
@@ -125,12 +140,17 @@ impl Converter {
         // são variáveis daqui. A placa segura sozinha o que ainda estiver usando.
         unsafe {
             device
-                .CreateVideoProcessorInputView(from.raw(), &ready.layout, &source, Some(&mut input))
+                .CreateVideoProcessorInputView(
+                    from.raw(),
+                    &machine.layout,
+                    &source,
+                    Some(&mut input),
+                )
                 .doing(what)?;
             device
                 .CreateVideoProcessorOutputView(
                     out.raw(),
-                    &ready.layout,
+                    &machine.layout,
                     &target,
                     Some(&mut output),
                 )
@@ -141,12 +161,15 @@ impl Converter {
                 pInputSurface: ManuallyDrop::new(input),
                 ..Default::default()
             };
+            let turn = machine.turn.lock().unwrap_or_else(PoisonError::into_inner);
+            machine.aim(context, (from.size(), from.format()), (size, format));
             let done = context.VideoProcessorBlt(
-                &ready.processor,
+                &machine.processor,
                 &output,
                 0,
                 std::slice::from_ref(&stream),
             );
+            drop(turn);
             // O campo não se solta sozinho.
             ManuallyDrop::drop(&mut stream.pInputSurface);
             done.doing(what)?;
@@ -155,10 +178,35 @@ impl Converter {
     }
 }
 
-impl Ready {
-    fn new(gpu: &Gpu, from: (Size, Format), to: (Size, Format)) -> Result<Self> {
+impl Machine {
+    /// O que já existe nesta placa, ou um novo se estas medidas não cabem nele. `mine` é o que
+    /// quem pede usou no quadro anterior: vale se o da placa já se soltou, como o de uma
+    /// miniatura que durou um instante.
+    fn of(gpu: &Gpu, mine: Option<Arc<Self>>, from: Size, to: Size) -> Result<Arc<Self>> {
+        let mut now = gpu.machine().lock().unwrap_or_else(PoisonError::into_inner);
+        let works = |one: &Arc<Self>| !one.broken.load(Ordering::Relaxed);
+        let old = now.upgrade().filter(works).or(mine.filter(works));
+        if let Some(old) = &old {
+            if old.from.covers(from) && old.to.covers(to) {
+                *now = Arc::downgrade(old);
+                return Ok(old.clone());
+            }
+        }
+        // A saída quase nunca passa do tamanho da fonte. Já montado pra ela, não precisa de outro
+        // quando a versão maior ligar.
+        let room = to.join(from);
+        let (all_from, all_to) =
+            old.map_or((from, room), |old| (old.from.join(from), old.to.join(room)));
+        // Juntas, as medidas podem passar do limite da placa: aí vale só o que se pediu.
+        let new = Self::new(gpu, all_from, all_to).or_else(|_| Self::new(gpu, from, to))?;
+        let new = Arc::new(new);
+        *now = Arc::downgrade(&new);
+        Ok(new)
+    }
+
+    fn new(gpu: &Gpu, from: Size, to: Size) -> Result<Self> {
         let what = "preparar a conversão na placa";
-        let (device, context) = gpu.video().ok_or(VideoError::Unsupported(what))?;
+        let (device, _) = gpu.video().ok_or(VideoError::Unsupported(what))?;
         let rate = DXGI_RATIONAL {
             Numerator: 60,
             Denominator: 1,
@@ -166,13 +214,31 @@ impl Ready {
         let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputFrameRate: rate,
-            InputWidth: from.0.width,
-            InputHeight: from.0.height,
+            InputWidth: from.width,
+            InputHeight: from.height,
             OutputFrameRate: rate,
-            OutputWidth: to.0.width,
-            OutputHeight: to.0.height,
+            OutputWidth: to.width,
+            OutputHeight: to.height,
             Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
         };
+        // SAFETY: os ponteiros são de variáveis daqui.
+        unsafe {
+            let layout = device.CreateVideoProcessorEnumerator(&desc).doing(what)?;
+            let processor = device.CreateVideoProcessor(&layout, 0).doing(what)?;
+            Ok(Self {
+                from,
+                to,
+                layout,
+                processor,
+                turn: Mutex::default(),
+                broken: AtomicBool::new(false),
+            })
+        }
+    }
+
+    /// Diz as medidas e as cores do próximo uso. Só com a vez na mão.
+    fn aim(&self, context: &ID3D11VideoContext1, from: (Size, Format), to: (Size, Format)) {
+        let processor = &self.processor;
         let place = from.0.place_in(to.0);
         let source = rect(0, 0, from.0);
         let target = rect(place.x, place.y, place.size);
@@ -186,29 +252,21 @@ impl Ready {
                 },
             },
         };
-        // SAFETY: os ponteiros são de variáveis daqui, e o conversor é só nosso.
+        // SAFETY: os ponteiros são de variáveis daqui.
         unsafe {
-            let layout = device.CreateVideoProcessorEnumerator(&desc).doing(what)?;
-            let processor = device.CreateVideoProcessor(&layout, 0).doing(what)?;
             // Sem dizer a cor, cada placa escolhe a sua conforme o tamanho.
-            context.VideoProcessorSetStreamColorSpace1(&processor, 0, colour(from.1));
-            context.VideoProcessorSetOutputColorSpace1(&processor, colour(to.1));
+            context.VideoProcessorSetStreamColorSpace1(processor, 0, colour(from.1));
+            context.VideoProcessorSetOutputColorSpace1(processor, colour(to.1));
             // Nada de "melhorar" a imagem por conta própria.
-            context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+            context.VideoProcessorSetStreamAutoProcessingMode(processor, 0, false);
             context.VideoProcessorSetStreamFrameFormat(
-                &processor,
+                processor,
                 0,
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             );
-            context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&source));
-            context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&target));
-            context.VideoProcessorSetOutputBackgroundColor(&processor, false, &black);
-            Ok(Self {
-                from,
-                to,
-                layout,
-                processor,
-            })
+            context.VideoProcessorSetStreamSourceRect(processor, 0, true, Some(&source));
+            context.VideoProcessorSetStreamDestRect(processor, 0, true, Some(&target));
+            context.VideoProcessorSetOutputBackgroundColor(processor, false, &black);
         }
     }
 }
@@ -236,6 +294,7 @@ mod tests {
         pattern::bars,
         pixels::{likeness, Pixels},
     };
+    use std::ptr;
 
     /// A placa tem que dar a mesma imagem que a conta feita aqui, na cor e no lugar.
     #[test]
@@ -266,6 +325,197 @@ mod tests {
                 assert!(same > least, "{from:?} → {to:?} {format:?}: {same:.1} dB");
             }
         }
+    }
+
+    /// O app converte a mesma imagem pra se ver e pra cada versão que manda. Um conversor da
+    /// placa pra cada uma custava 40 MB por cabeça.
+    #[test]
+    fn todos_dividem_o_mesmo_conversor_da_placa() {
+        let gpu = Gpu::open().unwrap();
+        // Numa máquina sem placa que converta, não há o que dividir.
+        if gpu.video().is_none() {
+            return;
+        }
+        let frame = Frame::in_memory(bars(Size::new(640, 360), 1), 0);
+        let sizes = [(320, 180), (640, 360), (160, 96)].map(|(w, h)| Size::new(w, h));
+        let mut all = sizes.map(|size| {
+            let mut one = Converter::new(Some(&gpu));
+            one.convert(&frame, size, Format::Nv12).unwrap();
+            one
+        });
+        let of = |one: &Converter| one.machine.as_ref().map(Arc::as_ptr).unwrap();
+        assert!(all.iter().all(|one| ptr::eq(of(one), of(&all[0]))));
+        // Uma imagem maior monta outro, e todos passam pra ele.
+        let big = Frame::in_memory(bars(Size::new(800, 600), 1), 0);
+        for (one, size) in all.iter_mut().zip(sizes) {
+            one.convert(&big, size, Format::Nv12).unwrap();
+        }
+        assert!(all.iter().all(|one| ptr::eq(of(one), of(&all[0]))));
+        // Sem ninguém usando, ele se solta.
+        drop(all);
+        assert!(gpu.machine().lock().unwrap().upgrade().is_none());
+    }
+
+    /// A lista de telas tira miniaturas com a câmera no ar: a dela não pode jogar fora o conversor
+    /// de quem segue usando.
+    #[test]
+    fn quem_passa_um_instante_nao_troca_o_conversor_dos_outros() {
+        let gpu = Gpu::open().unwrap();
+        if gpu.video().is_none() {
+            return;
+        }
+        let small = Frame::in_memory(bars(Size::new(640, 360), 1), 0);
+        let tall = Frame::in_memory(bars(Size::new(400, 900), 1), 0);
+        let to = Size::new(320, 180);
+        let mut camera = Converter::new(Some(&gpu));
+        camera.convert(&small, to, Format::Nv12).unwrap();
+        let of = |one: &Converter| one.machine.as_ref().map(Arc::as_ptr).unwrap();
+        let before = of(&camera);
+        let mut thumbnail = Converter::new(Some(&gpu));
+        thumbnail.convert(&tall, to, Format::Bgra).unwrap();
+        assert!(!ptr::eq(of(&thumbnail), before), "não cabia no da câmera");
+        drop(thumbnail);
+        camera.convert(&small, to, Format::Nv12).unwrap();
+        assert!(ptr::eq(of(&camera), before));
+        // E quem chega depois divide o da câmera de novo.
+        let mut next = Converter::new(Some(&gpu));
+        next.convert(&small, to, Format::Nv12).unwrap();
+        assert!(ptr::eq(of(&next), before));
+    }
+
+    /// O montado pra um serve pros dois formatos: em pé e deitado se alternando não trocam.
+    #[test]
+    fn o_conversor_cresce_pra_caber_todos() {
+        let gpu = Gpu::open().unwrap();
+        if gpu.video().is_none() {
+            return;
+        }
+        let wide = Frame::in_memory(bars(Size::new(900, 400), 1), 0);
+        let tall = Frame::in_memory(bars(Size::new(400, 900), 1), 0);
+        let to = Size::new(320, 180);
+        let (mut a, mut b) = (Converter::new(Some(&gpu)), Converter::new(Some(&gpu)));
+        let of = |one: &Converter| one.machine.as_ref().map(Arc::as_ptr).unwrap();
+        a.convert(&wide, to, Format::Nv12).unwrap();
+        b.convert(&tall, to, Format::Nv12).unwrap();
+        a.convert(&wide, to, Format::Nv12).unwrap();
+        let both = of(&b);
+        assert!(ptr::eq(of(&a), both));
+        for _ in 0..3 {
+            a.convert(&wide, to, Format::Nv12).unwrap();
+            b.convert(&tall, to, Format::Nv12).unwrap();
+            assert!(ptr::eq(of(&a), both) && ptr::eq(of(&b), both));
+        }
+    }
+
+    /// Um conversor quebrado não pode voltar pela mão de quem ainda o segura.
+    #[test]
+    fn conversor_que_falhou_e_trocado_por_todos() {
+        let gpu = Gpu::open().unwrap();
+        if gpu.video().is_none() {
+            return;
+        }
+        let frame = Frame::in_memory(bars(Size::new(640, 360), 1), 0);
+        let to = Size::new(320, 180);
+        let mut all = [Converter::new(Some(&gpu)), Converter::new(Some(&gpu))];
+        for one in &mut all {
+            one.convert(&frame, to, Format::Nv12).unwrap();
+        }
+        let bad = all[0].machine.clone().unwrap();
+        bad.broken.store(true, Ordering::Relaxed);
+        for one in &mut all {
+            one.convert(&frame, to, Format::Nv12).unwrap();
+            assert!(!Arc::ptr_eq(one.machine.as_ref().unwrap(), &bad));
+        }
+        let of = |one: &Converter| one.machine.as_ref().map(Arc::as_ptr).unwrap();
+        assert!(ptr::eq(of(&all[0]), of(&all[1])));
+    }
+
+    /// Numa janela que encolheu, a textura segue do tamanho antigo e o resto dela é lixo.
+    #[test]
+    fn o_que_sobra_na_textura_nao_aparece() {
+        let gpu = Gpu::open().unwrap();
+        if gpu.video().is_none() {
+            return;
+        }
+        let (whole, seen) = (Size::new(640, 480), Size::new(320, 240));
+        let mut data = Vec::new();
+        for y in 0..whole.height {
+            for x in 0..whole.width {
+                let inside = x < seen.width && y < seen.height;
+                data.extend(if inside {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                });
+            }
+        }
+        let pixels = Pixels::new(whole, Format::Bgra, data).unwrap();
+        let full = Texture::upload(&gpu, &pixels).unwrap();
+        let part = Texture::wrap(&gpu, full.raw().clone(), seen, Format::Bgra, None);
+        let frame = Frame {
+            image: Image::Texture(part),
+            time_us: 0,
+        };
+        let out = Converter::new(Some(&gpu))
+            .convert(&frame, Size::new(160, 120), Format::Bgra)
+            .unwrap();
+        let out = out.to_memory().unwrap();
+        let red = out.data().chunks(4).filter(|p| p[2] > 40).count();
+        assert_eq!(red, 0, "pontos com o que estava fora da janela");
+    }
+
+    /// Sem dizer a cor, a placa escolhe outra conta, e a imagem chega com o tom errado.
+    #[test]
+    fn a_cor_da_placa_e_a_da_nossa_conta() {
+        let gpu = Gpu::open().unwrap();
+        let (size, to) = (Size::new(640, 360), Size::new(320, 180));
+        let (mut on_gpu, mut on_cpu) = (Converter::new(Some(&gpu)), Converter::new(None));
+        for bgr in [[0, 0, 255], [0, 255, 0], [255, 0, 0], [90, 120, 30]] {
+            let data = [bgr[0], bgr[1], bgr[2], 255].repeat(640 * 360);
+            let flat = Pixels::new(size, Format::Bgra, data).unwrap();
+            let nv12 = flat.convert(size, Format::Nv12);
+            for (from, format) in [(flat, Format::Nv12), (nv12, Format::Bgra)] {
+                let frame = Frame::in_memory(from, 0);
+                let of = |one: &mut Converter| {
+                    let out = one.convert(&frame, to, format).unwrap();
+                    out.to_memory().unwrap().data().to_vec()
+                };
+                let (a, b) = (of(&mut on_gpu), of(&mut on_cpu));
+                let worst = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(worst <= Some(4), "{bgr:?} pra {format:?}: {worst:?}");
+            }
+        }
+    }
+
+    /// Dividir não pode misturar: cada thread pede um tamanho e uma cor, ao mesmo tempo.
+    #[test]
+    fn varias_threads_ao_mesmo_tempo_nao_trocam_as_medidas() {
+        let gpu = Gpu::open().unwrap();
+        let frame = Frame::in_memory(bars(Size::new(1280, 720), 3), 0);
+        let jobs = [
+            (Size::new(640, 360), Format::Nv12),
+            (Size::new(1280, 720), Format::Nv12),
+            (Size::new(300, 400), Format::Bgra),
+        ];
+        std::thread::scope(|scope| {
+            for (size, format) in jobs {
+                let (gpu, frame) = (&gpu, &frame);
+                scope.spawn(move || {
+                    let mut mine = Converter::new(Some(gpu));
+                    let mut picture = || {
+                        let out = mine.convert(frame, size, format).unwrap();
+                        out.to_memory().unwrap().data().to_vec()
+                    };
+                    let first = picture();
+                    let want = frame.to_memory().unwrap().convert(size, format);
+                    let got = Pixels::new(size, format, first.clone()).unwrap();
+                    assert!(likeness(&got, &want).unwrap() > 20.0);
+                    for _ in 0..100 {
+                        assert!(picture() == first, "{size:?} {format:?} mudou");
+                    }
+                });
+            }
+        });
     }
 
     #[test]

@@ -3,8 +3,9 @@
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex, OnceLock, PoisonError,
+    Arc, Condvar, Mutex, OnceLock, PoisonError, Weak,
 };
+use std::time::Duration;
 
 use windows::{
     core::Interface,
@@ -29,7 +30,10 @@ use windows::{
     },
 };
 
-use crate::error::{Doing, Result, VideoError};
+use crate::{
+    convert::Machine,
+    error::{Doing, Result, VideoError},
+};
 
 /// Liga o COM e o Media Foundation pro processo todo, uma vez só. Nunca desliga: ligar e
 /// desligar a cada chamada só daria chance de alguém usar no meio.
@@ -60,6 +64,7 @@ struct Inner {
     context: ID3D11DeviceContext,
     video: Option<(ID3D11VideoDevice, ID3D11VideoContext1)>,
     manager: IMFDXGIDeviceManager,
+    machine: Mutex<Weak<Machine>>,
     lost: AtomicBool,
 }
 
@@ -161,6 +166,7 @@ impl Gpu {
                 context,
                 video,
                 manager,
+                machine: Mutex::default(),
                 lost: AtomicBool::new(false),
             })))
         }
@@ -192,6 +198,11 @@ impl Gpu {
 
     pub(crate) fn video(&self) -> Option<&(ID3D11VideoDevice, ID3D11VideoContext1)> {
         self.0.video.as_ref()
+    }
+
+    /// O conversor de imagem desta placa, que todos dividem.
+    pub(crate) fn machine(&self) -> &Mutex<Weak<Machine>> {
+        &self.0.machine
     }
 
     pub(crate) fn luid(&self) -> LUID {
@@ -239,7 +250,21 @@ impl Gpu {
 /// A placa que todo mundo usa agora. Quando ela se perde, o primeiro que pedir abre outra, e
 /// os seguintes recebem essa mesma.
 #[derive(Default)]
-pub struct Graphics(Mutex<Option<Gpu>>);
+pub struct Graphics {
+    now: Mutex<Option<Gpu>>,
+    window: Option<Window>,
+}
+
+/// Se a janela já abriu. Abrir o D3D11 no mesmo instante em que ela abre o D3D12 derruba o
+/// programa dentro do driver da Intel (`ControlLib.dll`, 7 vezes em 8, medido em 24/12/2026).
+#[derive(Default)]
+struct Window {
+    ready: Mutex<bool>,
+    bell: Condvar,
+}
+
+/// Se a janela não avisar nesse tempo, segue sem ela: melhor o risco que ficar sem vídeo.
+const WINDOW_LIMIT: Duration = Duration::from_secs(10);
 
 impl Graphics {
     pub fn new() -> Self {
@@ -248,12 +273,47 @@ impl Graphics {
 
     /// Começa com esta placa, já aberta.
     pub fn with(gpu: Gpu) -> Self {
-        Self(Mutex::new(Some(gpu)))
+        Self {
+            now: Mutex::new(Some(gpu)),
+            window: None,
+        }
     }
 
-    /// A placa que vale agora, aberta de novo se a anterior se perdeu.
+    /// Pra um programa com janela: a placa só abre depois de [`Self::window_ready`].
+    pub fn after_window() -> Self {
+        Self {
+            now: Mutex::default(),
+            window: Some(Window::default()),
+        }
+    }
+
+    /// A janela abriu, e a placa já pode abrir.
+    pub fn window_ready(&self) {
+        if let Some(window) = &self.window {
+            *window.ready.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            window.bell.notify_all();
+        }
+    }
+
+    fn wait_for_window(&self) {
+        let Some(window) = &self.window else { return };
+        let ready = window.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut ready, _) = window
+            .bell
+            .wait_timeout_while(ready, WINDOW_LIMIT, |ready| !*ready)
+            .unwrap_or_else(PoisonError::into_inner);
+        if !*ready {
+            tracing::warn!("a janela não avisou que abriu; abrindo a placa de vídeo assim mesmo");
+            // Uma espera só: os próximos não pagam de novo.
+            *ready = true;
+        }
+    }
+
+    /// A placa que vale agora, aberta de novo se a anterior se perdeu. Antes de a janela abrir,
+    /// espera por ela: não chame da thread das telas.
     pub fn current(&self) -> Result<Gpu> {
-        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        self.wait_for_window();
+        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(gpu) = now.as_ref() {
             if gpu.check().is_ok() {
                 return Ok(gpu.clone());
@@ -282,6 +342,20 @@ mod tests {
 
     use super::*;
     use crate::{pattern::bars, Converter, Format, Frame, Size};
+
+    #[test]
+    fn a_placa_so_abre_depois_da_janela() {
+        let graphics = Graphics::after_window();
+        std::thread::scope(|scope| {
+            let early = scope.spawn(|| graphics.current().map(|gpu| gpu.id()));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!early.is_finished(), "abriu junto com a janela");
+            assert!(graphics.now.lock().unwrap().is_none());
+            graphics.window_ready();
+            let first = early.join().unwrap().unwrap();
+            assert_eq!(graphics.current().unwrap().id(), first);
+        });
+    }
 
     /// Arranca de verdade um dispositivo, sem mexer no driver nem nos outros programas: o
     /// D3D12 deixa remover só o próprio, e o D3D11 montado em cima dele cai junto.

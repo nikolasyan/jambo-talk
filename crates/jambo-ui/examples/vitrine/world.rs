@@ -26,6 +26,8 @@ pub struct World {
     pub hold: fn(&Effect) -> bool,
     /// O que a tela pediu ao iced, pra janela de verdade.
     pub tasks: Vec<iced::Task<Message>>,
+    /// Quantas vezes a altura das vozes já mudou.
+    turn: usize,
 }
 
 pub fn person(id: &str, name: &str, channel: Option<&str>) -> MemberView {
@@ -95,6 +97,7 @@ impl World {
             capture: None,
             hold: |_| false,
             tasks: Vec::new(),
+            turn: 0,
         };
         world.exec(first);
         world.sync();
@@ -307,6 +310,16 @@ impl World {
             measure,
             numbers: Self::numbers(),
         });
+    }
+
+    /// A altura das vozes de todos, diferente a cada vez.
+    #[allow(dead_code)] // Só a janela usa.
+    pub fn voices(&mut self) {
+        self.turn += 1;
+        let level = |i: usize| -60.0 + ((self.turn + i * 7) % 40) as f32;
+        let all = self.members.iter().enumerate();
+        let levels = all.map(|(i, m)| (m.id.clone(), level(i))).collect();
+        self.on(Event::Levels(levels));
     }
 
     pub fn screen_sound(&mut self, id: &str) {
