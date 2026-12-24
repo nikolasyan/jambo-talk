@@ -29,20 +29,10 @@ direto (38 ms).
 
 ## Pra consertar
 
-### 3. Conexões recusadas por "authentication failed"
-- **O que houve:** 16 recusas no notebook entre 10h38 e 10h43, com o computador conectado.
-- **Causa e efeito:** desconhecidos. Descobrir quem está tentando e se isso atrapalha a voz.
-
 ### 9. Tecla de falar no mouse: um risco ainda sem teste
 - O Windows pode soltar o gancho do mouse sem avisar se o PC engasgar, e a tecla ficaria muda.
 - O outro risco, um programa aberto como administrador na frente, foi testado em 24/12 e funcionou.
 - **Onde:** `crates/jambo-pc/src/keys.rs`.
-
-### 15. O começo da chamada pode ficar preso no servidor de reserva
-- **O que houve:** às 11h35 a conversa passou uns 2 minutos pelo servidor de reserva (cerca de 300 ms de ida
-  e volta) até virar direta (56 ms). O registro diz que esse servidor, público, estava limitando o nosso
-  envio, e a câmera recebida travou 1,3 s nesse trecho.
-- **Falta saber:** por que a ligação direta demora tanto, e se dá pra segurar o vídeo até ela sair.
 
 ## Consertado
 
@@ -117,3 +107,22 @@ O item 7 já foi conferido na chamada; os outros esperam a próxima.
 - **Falta conferir:** uma chamada longa no notebook, e placas NVIDIA e AMD.
 - **Teste:** `redesenhar_igual_nao_grava_nada_na_placa`, `todos_dividem_o_mesmo_conversor_da_placa` e
   `a_placa_so_abre_depois_da_janela`.
+
+### 3. Conexões recusadas por "authentication failed"
+- **Causa:** não era ninguém tentando entrar. Eram respostas atrasadas dos servidores de reserva, que o iroh
+  tomava por ligações novas. Não atrapalhavam a voz; agora são descartadas na entrada e só contadas.
+
+### 15. O começo da chamada podia ficar preso no servidor de reserva
+- **Causa:** se o caminho direto falha, o iroh só tenta de novo de minuto em minuto. Agora o app procura
+  sozinho depois de 5, 10, 20, 40, 80 e 160 s. Uma pessoa por vez: todas juntas atrasavam a voz em meio
+  segundo com 8 PCs na reserva; assim fica em cerca de 0,1 s.
+- **Não sabemos:** por que as primeiras tentativas falham no 4G. Na próxima chamada, olhar "por onde passa
+  a conversa" e "procurei o caminho direto" no registro **dos dois PCs**.
+
+### 17. Tela quase parada presa em 480p, com internet sobrando
+- **Causa:** a medida da banda só sobe com uso. Uma tela parada usa pouco, e a medida baixa virava teto.
+  Trocar de endereço também apagava a medida.
+- **Agora:** a medida diz quando é só um piso (`upFloor` no registro), e o app experimenta subir até aparecer
+  fila, perda ou atraso.
+- **Teste:** `tela_quase_parada_com_internet_boa_fica_inteira_e_sem_aviso` e
+  `internet_ruim_de_verdade_segue_avisando_uma_vez`.

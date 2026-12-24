@@ -147,6 +147,7 @@ fn person(row: &Row) -> Value {
         "rttMs": row.measure.rtt_ms,
         "queueMs": row.measure.queue_ms,
         "upBps": row.measure.up_bps,
+        "upFloor": row.measure.up_floor,
         "lossPct": row.measure.loss_in.map(|loss| loss * 100.0),
         "lossOutPct": row.measure.loss.map(|loss| loss * 100.0),
         "jitterMs": n.jitter_ms,
