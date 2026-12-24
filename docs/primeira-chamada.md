@@ -66,10 +66,9 @@ direto (38 ms).
 - **Falta saber:** por que a ligação direta demora tanto, e se dá pra segurar o vídeo até ela sair.
 
 ### 16. Som ao desligar a transmissão
-- **Pedido:** tocar um som quando uma transmissão é desligada.
+- **Pedido:** quem está assistindo ouve um som quando a transmissão do amigo acaba (confirmado em 24/12).
 - **Hoje:** quem compartilha já ouve um toque curto ao desligar a própria tela (volume 0,09, igual ao do
   microfone). Quem está assistindo não ouve nada quando a tela do outro acaba.
-- **Falta saber:** se é pra quem assiste, pra quem compartilha (outro som, ou mais alto) ou pros dois.
 - **Onde:** `toggle_screen` e a lista de quem parou o vídeo em `crates/jambo-app/src/call.rs`; o som em
   `crates/jambo-desktop/src/tones.rs`. Segue o ajuste "Sons de interação".
 
