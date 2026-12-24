@@ -3,7 +3,7 @@
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex, OnceLock, PoisonError,
+    Arc, Mutex, OnceLock, PoisonError, Weak,
 };
 
 use windows::{
@@ -29,7 +29,10 @@ use windows::{
     },
 };
 
-use crate::error::{Doing, Result, VideoError};
+use crate::{
+    convert::Machine,
+    error::{Doing, Result, VideoError},
+};
 
 /// Liga o COM e o Media Foundation pro processo todo, uma vez só. Nunca desliga: ligar e
 /// desligar a cada chamada só daria chance de alguém usar no meio.
@@ -60,6 +63,7 @@ struct Inner {
     context: ID3D11DeviceContext,
     video: Option<(ID3D11VideoDevice, ID3D11VideoContext1)>,
     manager: IMFDXGIDeviceManager,
+    machine: Mutex<Weak<Machine>>,
     lost: AtomicBool,
 }
 
@@ -161,6 +165,7 @@ impl Gpu {
                 context,
                 video,
                 manager,
+                machine: Mutex::default(),
                 lost: AtomicBool::new(false),
             })))
         }
@@ -192,6 +197,11 @@ impl Gpu {
 
     pub(crate) fn video(&self) -> Option<&(ID3D11VideoDevice, ID3D11VideoContext1)> {
         self.0.video.as_ref()
+    }
+
+    /// O conversor de imagem desta placa, que todos dividem.
+    pub(crate) fn machine(&self) -> &Mutex<Weak<Machine>> {
+        &self.0.machine
     }
 
     pub(crate) fn luid(&self) -> LUID {
