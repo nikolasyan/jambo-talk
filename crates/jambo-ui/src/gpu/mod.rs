@@ -254,10 +254,30 @@ fn extent(width: u32, height: u32) -> wgpu::Extent3d {
 
 /// Os números de cada desenho, um atrás do outro. A posição de cada um fica no próprio
 /// desenho, entre o `prepare` e o `draw`.
-#[derive(Default)]
+///
+/// Só vai pra placa o que mudou. Cada gravação cria um pedaço de memória nela, e o driver da
+/// Intel (30.0.101.2079, no DirectX 12) perde uns 100 bytes por pedaço criado, pra sempre: medido em
+/// 24/12/2026. Uma chamada redesenha 10 vezes por segundo, e gravar tudo a cada vez somava uns 4 MB
+/// por minuto.
 struct Slots<const N: usize> {
     buffers: Vec<wgpu::Buffer>,
+    /// O que cada posição tem na placa.
+    written: Vec<[f32; N]>,
     used: u32,
+    #[cfg(test)]
+    writes: u32,
+}
+
+impl<const N: usize> Default for Slots<N> {
+    fn default() -> Self {
+        Self {
+            buffers: Vec::new(),
+            written: Vec::new(),
+            used: 0,
+            #[cfg(test)]
+            writes: 0,
+        }
+    }
 }
 
 const PER_BUFFER: u32 = 64;
@@ -276,6 +296,12 @@ impl<const N: usize> Slots<N> {
     fn push(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, values: [f32; N]) -> u32 {
         let slot = self.used;
         self.used += 1;
+        match self.written.get_mut(slot as usize) {
+            Some(before) if *before == values => return slot,
+            Some(before) => *before = values,
+            // As posições são usadas em ordem: esta é a próxima.
+            None => self.written.push(values),
+        }
         let (buffer, at) = ((slot / PER_BUFFER) as usize, slot % PER_BUFFER);
         while self.buffers.len() <= buffer {
             let empty = vec![0; (Self::SIZE * u64::from(PER_BUFFER)) as usize];
@@ -289,6 +315,10 @@ impl<const N: usize> Slots<N> {
         }
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
         queue.write_buffer(&self.buffers[buffer], u64::from(at) * Self::SIZE, &bytes);
+        #[cfg(test)]
+        {
+            self.writes += 1;
+        }
         slot
     }
 
@@ -302,5 +332,58 @@ impl<const N: usize> Slots<N> {
 
     fn reset(&mut self) {
         self.used = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::futures::executor::block_on;
+
+    use super::*;
+
+    /// Sem janela. `None` se este PC não tem placa que sirva.
+    fn card() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::default();
+        let adapter = block_on(instance.request_adapter(&Default::default())).ok()?;
+        block_on(adapter.request_device(&Default::default())).ok()
+    }
+
+    /// Cada gravação cria memória na placa, e o driver da Intel não devolve tudo: redesenhar a
+    /// mesma tela 10 vezes por segundo fazia o app crescer sem parar.
+    #[test]
+    fn redesenhar_igual_nao_grava_nada_na_placa() {
+        let Some((device, queue)) = card() else {
+            return;
+        };
+        let mut slots = Slots::<8>::default();
+        // Mais que um pedaço, pra passar de um buffer pro outro.
+        let mut drawing: Vec<[f32; 8]> = (0..PER_BUFFER + 6).map(|i| [i as f32; 8]).collect();
+        let mut redraw = |drawing: &[[f32; 8]]| {
+            let before = slots.writes;
+            slots.reset();
+            for (at, values) in (0..).zip(drawing) {
+                assert_eq!(slots.push(&device, &queue, *values), at);
+            }
+            slots.writes - before
+        };
+
+        assert_eq!(
+            redraw(&drawing),
+            PER_BUFFER + 6,
+            "o primeiro desenho grava tudo"
+        );
+        for _ in 0..100 {
+            assert_eq!(redraw(&drawing), 0, "nada mudou");
+        }
+
+        drawing[3][5] = 0.5;
+        assert_eq!(redraw(&drawing), 1, "só um mudou");
+
+        // Um desenho saiu do começo: os outros andaram uma posição, e todos têm que ir.
+        let first = drawing.remove(0);
+        assert_eq!(redraw(&drawing), PER_BUFFER + 5);
+        // A última posição ficou sem uso e ainda tem o que tinha.
+        drawing.insert(0, first);
+        assert_eq!(redraw(&drawing), PER_BUFFER + 5);
     }
 }
