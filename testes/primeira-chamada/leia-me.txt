@@ -1,0 +1,32 @@
+JAMBO TALK EM RUST: TESTE DA PRIMEIRA CHAMADA
+
+Não instala nada e não mexe no Jambo Talk que você já usa. Tudo fica nesta pasta.
+
+ANTES
+1. Feche o Jambo Talk normal nos dois PCs.
+2. Copie esta pasta para os dois PCs, sem a pasta "dados".
+3. Use fone nos dois, com o volume baixo.
+
+ABRIR
+1. Clique duas vezes em "Abrir o teste". Se o Windows avisar que não conhece o app, é
+   porque esta versão de teste não tem instalador.
+2. No primeiro PC, crie um grupo novo. Não use o código do seu grupo de verdade: a galera
+   veria o teste, e esta versão não conversa com a 0.1.3.
+3. No segundo PC, entre com esse mesmo código e outro nome.
+
+CONFERIR
+[ ] Um ouve o outro, sem atraso e sem eco
+[ ] Mudo cala na hora, e volta
+[ ] A câmera aparece no outro PC
+[ ] A tela aparece, com o som dela e sem a sua voz de volta
+[ ] O volume da tela sobe e desce
+[ ] A tecla de falar funciona com um jogo aberto
+[ ] Tela e câmera juntas
+[ ] Sair do canal desliga microfone, câmera e tela
+[ ] Trocar o Wi-Fi pelo cabo, ou o contrário, no meio da chamada
+
+SE ALGO DER ERRADO
+Clique em "Exportar diagnóstico" nos Ajustes, ou no próprio aviso, e guarde o arquivo.
+
+PRA APAGAR
+Feche o app e apague esta pasta.
