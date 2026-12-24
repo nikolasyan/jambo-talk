@@ -158,7 +158,10 @@ impl Source for CameraSource {
     }
 
     fn next(&mut self, patience: Duration) -> Result<Next> {
-        if let (Some(old), Some(live)) = (self.reopen.take(), self.live.take()) {
+        // Um `take` de cada vez: os dois no mesmo `if let` soltariam a câmera sempre, mesmo sem
+        // nada pra reabrir.
+        let reopen = self.reopen.take();
+        if let Some((old, live)) = reopen.and_then(|old| Some((old, self.live.take()?))) {
             let gpu = live.gpu.clone();
             drop(live);
             // O que falhar nas duas acaba a transmissão, com o motivo.
@@ -680,6 +683,33 @@ mod tests {
             );
         }
         drop(reader);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Na primeira chamada de verdade a câmera caía logo depois de abrir: pedir um quadro soltava ela.
+    #[test]
+    fn a_camera_continua_aberta_entre_um_quadro_e_outro() {
+        let size = Size::new(640, 360);
+        let path = std::env::current_exe().unwrap().with_extension("segue.mp4");
+        film(&path, size, 300);
+        let gpu = Gpu::open().unwrap();
+        let mut source = CameraSource::new(None);
+        source.live = Some(play(&path, &gpu, source.want));
+        for time in 0..5 {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(Instant::now() < until, "quadro {time} não veio");
+                match source.next(Duration::from_millis(500)) {
+                    Ok(Next::Frame(frame)) => {
+                        assert_eq!(frame.size(), size);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => panic!("quadro {time}: {e}"),
+                }
+            }
+        }
+        drop(source);
         let _ = std::fs::remove_file(path);
     }
 
