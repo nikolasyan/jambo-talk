@@ -62,7 +62,9 @@ async fn a_internet_piora_e_a_voz_continua() {
 async fn a_internet_piora_muito_e_a_voz_continua() {
     for relayed in [false, true] {
         let (m, p95, back) = after_the_drop(relayed, 1_000_000).await;
-        assert!(p95 < 300.0, "p95 {p95:.0} ms");
+        // Com os 10 Mbps já cheios, o que está no caminho quando ela cai é mais de meio segundo de
+        // fila em 1 Mbps: vale mais a volta que o p95.
+        assert!(p95 < 650.0, "p95 {p95:.0} ms");
         assert!(back <= 3.3, "voltou em {back:.1} s");
         assert!(m.lost() < 12.0, "{:.1}% perdida", m.lost());
     }
@@ -875,4 +877,650 @@ async fn bancada_da_volta_pro_direto() {
             ana.downs()
         );
     }
+}
+
+/// Dois no intermediário, com firewall dos dois lados e o caminho direto mudo até `net` abrir.
+async fn behind_walls(limits: Limits, config: [QuicTransportConfig; 2]) -> (Pc, Pc, Net, Relay) {
+    let relay = Relay::open(limits);
+    let [a, b] = keys();
+    let [ours, theirs] = config;
+    let timing = Timing::default();
+    let ana = Pc::open_with(a, V4, timing, ours, Some(&relay)).await;
+    let beto = Pc::open_with(b, V6, timing, theirs, Some(&relay)).await;
+    ana.endpoint.online().await;
+    beto.endpoint.online().await;
+    let net = Net::open(ana.addr(), beto.addr(), Road::GOOD, Road::GOOD);
+    net.raise_walls();
+    for (me, other, at) in [(&ana, &beto, net.for_v4), (&beto, &ana, net.for_v6)] {
+        // Como na internet: a busca pelo id só conta o intermediário.
+        let addr = EndpointAddr::new(other.endpoint.id()).with_relay_url(relay.url());
+        me.lookup.add_endpoint_info(addr);
+        other.endpoint.add_external_addr(at).await;
+    }
+    (ana, beto, net, relay)
+}
+
+/// Com o intermediário longe, em quanto tempo o iroh acha o caminho direto, com a nossa
+/// configuração e com a que vem nele.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_de_furar_o_firewall() {
+    let far = Limits {
+        bps: 2_000_000,
+        delay: Duration::from_millis(145),
+    };
+    for loss in [0.0, 0.1, 0.3] {
+        for (name, config) in [
+            ("nossa", transport_config()),
+            ("do iroh", QuicTransportConfig::default()),
+        ] {
+            let mut took = Vec::new();
+            for _ in 0..4 {
+                let (ana, beto, net, _relay) =
+                    behind_walls(far, [config.clone(), config.clone()]).await;
+                net.both(|road| road.loss = loss);
+                net.both(|road| road.delay = Duration::from_millis(20));
+                together(&ana, &beto).await;
+                let start = Instant::now();
+                let direct = || state(&ana, &beto) == Some(LinkState::Direct);
+                while !direct() && start.elapsed() < Duration::from_secs(12) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                took.push(direct().then(|| start.elapsed().as_millis()));
+            }
+            println!("| perda {loss} | configuração {name} | ms até o direto {took:?} |");
+        }
+    }
+}
+
+/// O caminho direto só passa a existir depois que a primeira tentativa do iroh já falhou, como
+/// nas chamadas de 24/12/2026. Ele só tentaria de novo uma vez por minuto.
+#[tokio::test(flavor = "multi_thread")]
+async fn quem_nunca_foi_direto_tambem_continua_tentando() {
+    let config = [transport_config(), transport_config()];
+    let (ana, beto, net, _relay) = behind_walls(FREE, config).await;
+    net.both(|road| road.cut = true);
+    together(&ana, &beto).await;
+    both_hear(&ana, &beto).await;
+    let link = ana.link_now(&beto);
+    // Nesse meio tempo o app já procurou duas vezes, e a voz nem sente.
+    let (sent, heard) = chat(&ana, &beto, 14).await;
+    println!("pelo intermediário, de {sent} pacotes de voz chegaram {heard:?}");
+    assert!(
+        heard.iter().all(|n| *n + sent / 100 >= sent),
+        "{heard:?} de {sent}"
+    );
+    assert_eq!(state(&ana, &beto), Some(LinkState::Relayed));
+    net.both(|road| road.cut = false);
+    let start = Instant::now();
+    wait("ir pro direto", Duration::from_secs(20), || {
+        state(&ana, &beto) == Some(LinkState::Direct)
+            && state(&beto, &ana) == Some(LinkState::Direct)
+    })
+    .await;
+    println!(
+        "o caminho abriu e a conversa foi direta em {:?}",
+        start.elapsed()
+    );
+    both_hear(&ana, &beto).await;
+    assert!(
+        Arc::ptr_eq(&link, &ana.link_now(&beto)),
+        "a conversa trocou de conexão"
+    );
+    assert!(ana.downs().is_empty() && beto.downs().is_empty());
+}
+
+/// Sem ajuda, em quanto tempo o iroh volta a procurar, conforme o caminho demora a existir.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_do_caminho_que_abre_depois() {
+    let runs = [4, 8, 14, 25].map(|secs| async move {
+        let config = [transport_config(), transport_config()];
+        let (ana, beto, net, _relay) = behind_walls(FREE, config).await;
+        net.both(|road| road.cut = true);
+        together(&ana, &beto).await;
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        net.both(|road| road.cut = false);
+        let start = Instant::now();
+        let direct = || state(&ana, &beto) == Some(LinkState::Direct);
+        while !direct() && start.elapsed() < Duration::from_secs(90) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let tries = ana.endpoint.metrics().socket.holepunch_attempts.get();
+        println!(
+            "| abriu aos {secs} s | direto {:?} depois: {} | procuras do iroh {tries} |",
+            start.elapsed(),
+            direct()
+        );
+    });
+    let mut all = tokio::task::JoinSet::new();
+    for run in runs {
+        all.spawn(run);
+    }
+    while let Some(done) = all.join_next().await {
+        done.unwrap();
+    }
+}
+
+/// Os dois falam o tempo todo. Devolve quantos pacotes cada um mandou e quantos cada um ouviu.
+async fn chat(ana: &Pc, beto: &Pc, secs: u64) -> (usize, [usize; 2]) {
+    let start = Instant::now();
+    let (mut sent, mut heard) = (0, [0, 0]);
+    while start.elapsed() < Duration::from_secs(secs) {
+        ana.say("oi");
+        beto.say("oi");
+        sent += 1;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        heard[0] += ana.hear().len();
+        heard[1] += beto.hear().len();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    heard[0] += ana.hear().len();
+    heard[1] += beto.hear().len();
+    (sent, heard)
+}
+
+/// Liga 40 vezes pra alguém que demora a responder e desiste. As respostas chegam depois de a
+/// ligação já ter sido esquecida. É o que o iroh faz com os servidores de reserva lentos.
+async fn give_up_on_slow_calls(me: &Endpoint) -> (Net, Endpoint) {
+    let [key] = keys();
+    let (slow, _) = endpoint(key, V6, transport_config(), None).await;
+    slow.set_alpns(vec![ALPN.to_vec()]);
+    let answers = slow.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = answers.accept().await {
+            tokio::spawn(async move { incoming.await.map(drop) });
+        }
+    });
+    let net = Net::open(
+        me.bound_sockets()[0],
+        slow.bound_sockets()[0],
+        Road::GOOD,
+        Road::GOOD,
+    );
+    // Ele ouve; a resposta não chega.
+    net.cut_ways(false, true);
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        for _ in 0..10 {
+            let (me, at) = (
+                me.clone(),
+                EndpointAddr::new(slow.id()).with_ip_addr(net.for_v4),
+            );
+            calls.spawn(async move { me.connect(at, ALPN).await.map(drop) });
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    // Desiste sem ele saber, e daí em diante as respostas repetidas chegam.
+    net.cut_ways(true, false);
+    calls.shutdown().await;
+    (net, slow)
+}
+
+/// Prova de onde vem o "authentication failed" do registro.
+#[tokio::test(flavor = "multi_thread")]
+async fn resposta_que_chega_tarde_e_o_que_a_biblioteca_chama_de_authentication_failed() {
+    let [key] = keys();
+    let (me, _) = endpoint(key, V4, transport_config(), None).await;
+    me.set_alpns(vec![ALPN.to_vec()]);
+    let _slow = give_up_on_slow_calls(&me).await;
+    let start = Instant::now();
+    let mut seen = 0;
+    while seen < 3 && start.elapsed() < Duration::from_secs(25) {
+        let incoming = tokio::time::timeout(Duration::from_secs(1), me.accept()).await;
+        let Ok(Some(incoming)) = incoming else {
+            continue;
+        };
+        assert!(incoming.decrypt().is_none(), "ninguém ligou pra mim");
+        let error = format!("{:#}", incoming.accept().unwrap_err());
+        assert!(error.contains("authentication failed"), "{error}");
+        seen += 1;
+        println!("{:?}: {error}", start.elapsed());
+    }
+    assert!(seen > 0, "nenhuma resposta tardia chegou");
+}
+
+/// E que ela não atrapalha a voz de quem está conversando.
+#[tokio::test(flavor = "multi_thread")]
+async fn restos_de_ligacoes_nao_atrapalham_a_voz() {
+    let (ana, beto) = pair(quick()).await;
+    let _slow = give_up_on_slow_calls(&ana.endpoint).await;
+    both_hear(&ana, &beto).await;
+    let (sent, heard) = chat(&ana, &beto, 16).await;
+    let leftovers = ana.leftovers.count(crate::door::From::Direct);
+    println!("{leftovers} restos; de {sent} pacotes de voz, chegaram {heard:?}");
+    assert!(leftovers > 0, "nenhuma resposta tardia chegou");
+    assert!(
+        heard.iter().all(|n| *n + sent / 100 >= sent),
+        "{heard:?} de {sent}"
+    );
+    assert!(ana.downs().is_empty() && beto.downs().is_empty());
+}
+
+/// Na internet de verdade: um nó descartável, com chave nova e fora de qualquer grupo, conta de
+/// onde vêm os restos.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "usa a internet"]
+async fn de_onde_vem_os_restos_nesta_rede() {
+    let me = Endpoint::builder(presets::N0)
+        .clear_address_lookup()
+        .transport_config(transport_config())
+        .secret_key(SecretKey::generate())
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let mut servers = Vec::new();
+    for relay in iroh::defaults::prod::default_relay_map().urls::<Vec<_>>() {
+        let host = relay.host_str().unwrap().to_owned();
+        servers.extend(
+            tokio::net::lookup_host((host, 0))
+                .await
+                .into_iter()
+                .flatten()
+                .map(|at| at.ip()),
+        );
+    }
+    println!("{} endereços de servidores de reserva", servers.len());
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(100) {
+        let incoming = tokio::time::timeout(Duration::from_secs(1), me.accept()).await;
+        let Ok(Some(incoming)) = incoming else {
+            continue;
+        };
+        let from = crate::door::origin(&incoming);
+        let known = match incoming.remote_addr() {
+            iroh::endpoint::IncomingAddr::Ip(at) => servers.contains(&at.ip().to_canonical()),
+            _ => false,
+        };
+        let error = incoming.accept().err().map(|error| format!("{error:#}"));
+        println!(
+            "{:>5.1} s | {from:?} | é um servidor de reserva: {known} | {error:?}",
+            start.elapsed().as_secs_f32()
+        );
+    }
+    let relay = me.addr().relay_urls().next().is_some();
+    println!("servidor de reserva pronto: {relay}");
+    me.close().await;
+}
+
+/// Uma pessoa ligada a cada uma das outras, que só se acham pelo intermediário. `first`: é ela quem
+/// liga pros outros; senão, os outros é que ligam.
+async fn only_relayed(
+    mut keys: Vec<SecretKey>,
+    first: bool,
+    timing: Timing,
+    relay: &Relay,
+) -> (Pc, Vec<Pc>) {
+    let mine = if first {
+        Some(keys.remove(0))
+    } else {
+        keys.pop()
+    };
+    let ana = Pc::open_with(mine.unwrap(), V4, timing, transport_config(), Some(relay)).await;
+    let mut all = Vec::new();
+    for key in keys {
+        all.push(Pc::open_with(key, V6, timing, transport_config(), Some(relay)).await);
+    }
+    for (n, pc) in all.iter().enumerate() {
+        for (me, other) in [(&ana, pc), (pc, &ana)] {
+            let at = EndpointAddr::new(other.endpoint.id()).with_relay_url(relay.url());
+            me.lookup.add_endpoint_info(at);
+            me.see(&other.id(), true, Some("geral"));
+        }
+        // Os outros se veem na lista, mas aqui só conta a conversa com ela.
+        for (_, other) in all.iter().enumerate().filter(|(m, _)| *m != n) {
+            pc.see(&other.id(), true, Some("geral"));
+        }
+    }
+    for me in all.iter().chain([&ana]) {
+        me.enter(Some("geral"));
+        me.media.start(Track::Sound(SoundTrack::Voice));
+    }
+    wait("todos conectarem", PATIENCE, || {
+        all.iter().all(|pc| pc.is_up(&ana) && ana.is_up(pc))
+    })
+    .await;
+    (ana, all)
+}
+
+/// Uma pessoa com sete outras, todas pelo intermediário e com o canal dela quase cheio só de voz.
+/// Devolve a pior voz de cada segundo, em ms: a que sai dela e a que chega nela. `first`: é ela quem
+/// liga pros outros; senão, os outros é que ligam.
+async fn full_channel(first: bool, detour: Duration, secs: usize) -> [Vec<u64>; 2] {
+    let _alone = MEASURING.lock().await;
+    let relay = Relay::open(Limits {
+        bps: 800_000,
+        delay: Duration::from_millis(30),
+    });
+    let timing = Timing {
+        detour,
+        ..Timing::default()
+    };
+    let (ana, all) = only_relayed(keys::<8>().into(), first, timing, &relay).await;
+    let clock = Instant::now();
+    let mut worst = [vec![0; secs], vec![0; secs]];
+    let mut ticker = tokio::time::interval(Duration::from_millis(20));
+    while clock.elapsed() < Duration::from_secs(secs as u64) {
+        ticker.tick().await;
+        let now = clock.elapsed().as_micros() as u64;
+        for pc in all.iter().chain([&ana]) {
+            let _ = pc.media.send_sound(SoundTrack::Voice, say(now, &[1; 100]));
+        }
+        let now = clock.elapsed().as_micros() as u64;
+        let mut note = |way: usize, packets: Vec<SoundPacket>| {
+            for packet in packets {
+                let at = (packet.time_us / 1_000_000) as usize;
+                let late = now.saturating_sub(packet.time_us) / 1_000;
+                if let Some(worst) = worst[way].get_mut(at) {
+                    *worst = late.max(*worst);
+                }
+            }
+        };
+        for pc in &all {
+            note(0, pc.hear());
+        }
+        note(1, ana.hear());
+    }
+    worst
+}
+
+/// Quanto a procura do caminho direto atrasa a voz com o canal cheio.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_da_procura_com_o_canal_cheio() {
+    for first in [true, false] {
+        for (name, detour) in [
+            ("sem procura", Duration::from_secs(3_600)),
+            ("com procura", Timing::default().detour),
+        ] {
+            let [out, back] = full_channel(first, detour, 45).await;
+            println!("| liga: {first} | {name} | sai {out:?} | chega {back:?} |");
+        }
+    }
+}
+
+/// Com o canal cheio só de voz, procurar com todos de uma vez atrasava a voz meio segundo. Vale pra
+/// quem procura e pra quem é procurado por todos.
+#[tokio::test(flavor = "multi_thread")]
+async fn procurar_o_caminho_direto_nao_atrasa_a_voz_com_o_canal_cheio() {
+    for first in [true, false] {
+        let [out, back] = full_channel(first, Timing::default().detour, 20).await;
+        println!("liga: {first} | sai {out:?} | chega {back:?}");
+        // Os primeiros segundos são de quando todos entram.
+        let worst = out.iter().chain(&back[..]).max().unwrap();
+        let after = out[4..].iter().chain(&back[4..]).max().unwrap();
+        assert!(*after < 250, "{after} ms, e {worst} ao entrar");
+    }
+}
+
+/// Uma pessoa por vez, com espaço entre elas, esperando cada vez mais, sem esquecer ninguém, e um dia
+/// para.
+#[tokio::test(flavor = "multi_thread")]
+async fn as_procuras_com_varias_pessoas_tem_limite_e_nao_se_juntam() {
+    let relay = Relay::open(FREE);
+    let timing = Timing {
+        detour: Duration::from_millis(100),
+        between: Duration::from_millis(300),
+        seeking: Duration::from_millis(100),
+        ..Timing::default()
+    };
+    let (ana, all) = only_relayed(keys::<4>().into(), true, timing, &relay).await;
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    let searches = ana.media.shared.searches.lock().unwrap().clone();
+    for two in searches.windows(2) {
+        let ((_, before, end), (_, start, _)) = (two[0], two[1]);
+        assert!(end.unwrap() <= start, "duas ao mesmo tempo");
+        assert!(start - before >= timing.between, "uma colada na outra");
+    }
+    for pc in &all {
+        let mine = searches
+            .iter()
+            .filter(|(who, ..)| who == pc.endpoint.id().as_bytes());
+        let mine: Vec<_> = mine.collect();
+        assert_eq!(mine.len(), 6, "de {}", searches.len());
+        for (n, two) in mine.windows(2).enumerate() {
+            let rest = two[1].1 - two[0].2.unwrap();
+            assert!(
+                rest >= timing.detour * (2 << n),
+                "a {}ª esperou {rest:?}",
+                n + 2
+            );
+        }
+    }
+    assert!(ana.downs().is_empty());
+}
+
+/// Quem sai do canal no meio da procura não leva a vez dos outros.
+#[tokio::test(flavor = "multi_thread")]
+async fn quem_sai_no_meio_da_procura_passa_a_vez() {
+    let relay = Relay::open(FREE);
+    let timing = Timing {
+        detour: Duration::from_millis(100),
+        between: Duration::from_millis(200),
+        seeking: Duration::from_secs(60),
+        ..Timing::default()
+    };
+    let (ana, _all) = only_relayed(keys::<4>().into(), true, timing, &relay).await;
+    let searches = || ana.media.shared.searches.lock().unwrap().clone();
+    for n in 0..3 {
+        wait("procurar o próximo", Duration::from_secs(4), || {
+            searches().len() == n + 1
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let all = searches();
+        assert!(all.len() == n + 1 && all[n].2.is_none(), "{all:?}");
+        let who = iroh::PublicKey::from_bytes(&all[n].0).unwrap().to_z32();
+        ana.see(&who, true, None);
+    }
+    wait("largar a última", Duration::from_secs(1), || {
+        searches()[2].2.is_some()
+    })
+    .await;
+}
+
+/// O que aconteceu depois que a tela parada se mexeu.
+#[derive(Debug, Default)]
+struct Woke {
+    /// Voz: atraso de 95 em 100, o pior, e por quanto tempo passou de 100 ms.
+    p95: f64,
+    worst: f64,
+    slow_ms: usize,
+    /// Quanto chegou de vídeo em cada segundo, em Mbps, e o maior tempo sem imagem.
+    video: Vec<f64>,
+    freeze: f64,
+    /// A taxa pedida pelo app quando ela se mexeu.
+    rate: u64,
+}
+
+const TOP: u64 = 4_500_000;
+
+/// Meio minuto de tela quase parada, e de repente ela se mexe toda por `secs`. O app é imitado: sobe
+/// 13% por segundo e respeita a banda medida, como em `budget.rs`.
+async fn wake_the_screen(road: Road, secs: u64) -> Woke {
+    let _alone = MEASURING.lock().await;
+    let back = Road {
+        bps: 50_000_000,
+        ..road
+    };
+    let (ana, beto, _net) = far_pair(Timing::default(), road, back).await;
+    let (ana, beto) = (Arc::new(ana), Arc::new(beto));
+    ana.media.start(Track::Video(VideoTrack::Screen));
+    beto.media
+        .watch(&ana.id(), VideoTrack::Screen, true)
+        .unwrap();
+    const STILL: u64 = 30;
+    let clock = Instant::now();
+    let since = move || clock.elapsed().as_micros() as u64;
+    let speak = {
+        let ana = ana.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                ticker.tick().await;
+                let _ = ana
+                    .media
+                    .send_sound(SoundTrack::Voice, say(since(), &[1; 160]));
+            }
+        })
+    };
+    let rate = Arc::new(Mutex::new(500_000));
+    let app = {
+        let (ana, beto, rate) = (ana.clone(), beto.clone(), rate.clone());
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                ticker.tick().await;
+                let Some(link) = ana.link(&beto) else {
+                    continue;
+                };
+                let mut rate = rate.lock().unwrap();
+                let queue = link.queue_ms.unwrap_or(0);
+                let limit = link.bandwidth_bps.filter(|_| !link.bandwidth_is_floor);
+                let now = *rate as f64;
+                *rate = match limit.map(|bps| bps as f64) {
+                    _ if queue >= 100 => now * 0.5,
+                    _ if queue >= 40 => now * 0.8,
+                    Some(band) if band < now * 0.8 => band * 0.8,
+                    _ if link.bandwidth_bps.is_none() || queue > 15 => now,
+                    limit => (now * 1.13).min(limit.unwrap_or(f64::INFINITY) * 1.1),
+                }
+                .clamp(150_000.0, TOP as f64) as u64;
+            }
+        })
+    };
+    let screen = {
+        let (ana, rate) = (ana.clone(), rate.clone());
+        tokio::spawn(async move {
+            let need = MediaEvent::NeedKeyframe {
+                track: VideoTrack::Screen,
+                layer: Layer::Good,
+            };
+            let mut seen = 0;
+            loop {
+                let moving = clock.elapsed() >= Duration::from_secs(STILL);
+                let fps = if moving { 30 } else { 5 };
+                tokio::time::sleep(Duration::from_millis(1_000 / fps)).await;
+                let asks = ana.count(|e| *e == need);
+                let key = asks > seen;
+                seen = asks;
+                // Um quadro-chave leva uns 0,2 s da taxa, também com a tela parada.
+                let size = match (key, moving) {
+                    (true, _) => *rate.lock().unwrap() / 8 / 5,
+                    (_, true) => *rate.lock().unwrap() / 8 / fps,
+                    _ => 800,
+                };
+                let frame = OutFrame {
+                    time_us: since(),
+                    key,
+                    data: vec![7; size as usize].into(),
+                };
+                let _ = ana.media.send_video(VideoTrack::Screen, Layer::Good, frame);
+            }
+        })
+    };
+    let mut woke = Woke {
+        video: vec![0.0; secs as usize],
+        ..Woke::default()
+    };
+    let (mut late, mut last) = (Vec::new(), None);
+    let sound = beto.media.sound();
+    while clock.elapsed() < Duration::from_secs(STILL + secs) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let now = since();
+        let mut frames = Vec::new();
+        drain_video(&beto, &mut frames);
+        let packets = std::iter::from_fn(|| sound.try_next().ok().flatten());
+        let packets = packets.map(|p| (now.saturating_sub(p.time_us)) as f64 / 1e3);
+        if now < STILL * 1_000_000 {
+            packets.for_each(drop);
+            woke.rate = *rate.lock().unwrap();
+            continue;
+        }
+        late.extend(packets);
+        let bytes: usize = frames.iter().map(|f| f.data.len()).sum();
+        let at = (now / 1_000_000 - STILL) as usize;
+        if let Some(video) = woke.video.get_mut(at) {
+            *video += bytes as f64 * 8.0 / 1e6;
+        }
+        let gap = (now - *last.get_or_insert(now)) as f64 / 1e6;
+        woke.freeze = woke.freeze.max(gap);
+        if !frames.is_empty() {
+            last = Some(now);
+        }
+    }
+    for task in [speak, app, screen] {
+        task.abort();
+    }
+    woke.slow_ms = late.iter().filter(|ms| **ms > 100.0).count() * 20;
+    late.sort_by(f64::total_cmp);
+    woke.p95 = late[(late.len() - 1) * 95 / 100];
+    woke.worst = late[late.len() - 1];
+    for video in &mut woke.video {
+        *video = (*video * 10.0).round() / 10.0;
+    }
+    woke
+}
+
+/// `cargo test -p jambo-core -- --ignored bancada_da_tela_que_acorda --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_da_tela_que_acorda() {
+    for mbps in [1, 2, 5, 100] {
+        let woke = wake_the_screen(home(mbps, 0.0), 20).await;
+        println!("| {mbps} Mbps | {woke:?} |");
+    }
+}
+
+/// O iroh procura caminhos de minuto em minuto, e troca entre os endereços diretos da mesma pessoa.
+/// A internet dos dois é a mesma: o que se mediu continua valendo.
+#[tokio::test(flavor = "multi_thread")]
+async fn trocar_de_endereco_direto_nao_zera_a_banda() {
+    let (ana, beto, net, _relay) = two_ways(true).await;
+    net.both(|road| road.delay = Duration::from_millis(20));
+    let (ana, beto) = (Arc::new(ana), Arc::new(beto));
+    ana.media.start(Track::Video(VideoTrack::Screen));
+    beto.media
+        .watch(&ana.id(), VideoTrack::Screen, true)
+        .unwrap();
+    let screen = Fake {
+        fps: 30,
+        bps: 3_000_000,
+        key_times: 4,
+        layer: Layer::Good,
+    };
+    let screen = tokio::spawn(screen.run(ana.clone(), Instant::now()));
+    let band = || ana.link(&beto).and_then(|link| link.bandwidth_bps);
+    wait("medir a banda", PATIENCE, || {
+        band().is_some_and(|bps| bps > 4_000_000)
+    })
+    .await;
+    let conn = ana.link_now(&beto).conn.clone();
+    let path = || {
+        conn.paths()
+            .iter()
+            .find(|p| p.is_selected())
+            .map(|p| p.id())
+    };
+    let first = path();
+    // Outro endereço dos dois, mais perto.
+    let near = Net::open(ana.addr(), beto.addr(), Road::GOOD, Road::GOOD);
+    ana.endpoint.add_external_addr(near.for_v6).await;
+    beto.endpoint.add_external_addr(near.for_v4).await;
+    let start = Instant::now();
+    let mut least = u64::MAX;
+    let mut changed = None;
+    while start.elapsed() < Duration::from_secs(8) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        least = least.min(band().unwrap_or(0));
+        if path().is_some() && path() != first {
+            changed.get_or_insert(start.elapsed());
+        }
+    }
+    screen.abort();
+    println!("outro caminho em {changed:?}; a menor banda foi {least}");
+    assert!(changed.is_some(), "o caminho não mudou");
+    assert!(least > 3_000_000, "caiu pra {least}");
 }

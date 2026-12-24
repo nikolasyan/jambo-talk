@@ -720,6 +720,7 @@ impl Inner {
             let ms = |ms: Option<u32>| ms.map(|ms| ms as f32);
             let measure = Measure {
                 up_bps: link.bandwidth_bps,
+                up_floor: link.bandwidth_is_floor,
                 rtt_ms: ms(link.rtt_ms),
                 queue_ms: ms(link.queue_ms),
                 loss: link.loss_out,

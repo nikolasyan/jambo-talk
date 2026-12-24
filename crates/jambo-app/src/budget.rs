@@ -419,7 +419,8 @@ impl Pace {
     fn step(&mut self, ask: &Ask, m: &Measure, room: &mut Room, now: Duration) {
         let careful = self.careful(room);
         self.seen = Some(now);
-        self.band = m.up_bps.map(|bps| bps as f64);
+        // Se a banda é só um piso, quem limita é a imagem, e não a internet.
+        self.band = m.up_bps.filter(|_| !m.up_floor).map(|bps| bps as f64);
         self.queued = m.queue_ms.is_some_and(|queue| queue > FREE_MS);
         // A voz sozinha já mede a fila. Sem isso não se sabe nada: não começa nem muda.
         let Some(queue) = m.queue_ms else {
@@ -451,7 +452,8 @@ impl Pace {
         // O `jambo-core` solta o vídeo no ritmo da banda: acima dela não há fila no caminho, mas
         // a imagem espera aqui até ser jogada fora.
         let band = m.up_bps.map(|bps| bps as f64);
-        if let Some(band) = band.filter(|band| self.cost > first && *band < self.cost as f64 * 0.8)
+        let limit = band.filter(|_| !m.up_floor);
+        if let Some(band) = limit.filter(|band| self.cost > first && *band < self.cost as f64 * 0.8)
         {
             self.good = None;
             let rest = rest.filter(|rest| *rest <= band);
@@ -502,7 +504,10 @@ impl Pace {
             GROW
         };
         let reach = (self.cost as f64 * grow).max(above.unwrap_or(0) as f64);
-        let mut next = (self.bps * grow).min(band * 1.1).min(reach);
+        // Um piso não segura: sobe experimentando, e a fila ou a perda é que dizem até onde.
+        let mut next = (self.bps * grow)
+            .min(limit.unwrap_or(f64::INFINITY) * 1.1)
+            .min(reach);
         // Ligou a segunda imagem agora, e ela cabe na taxa mais baixa: entra de uma vez.
         let missing = both.filter(|both| (self.cost as f64) < *both && band * 0.8 >= *both);
         if let Some(both) = missing.filter(|_| room.alone && self.late) {
@@ -510,7 +515,7 @@ impl Pace {
         }
         if let Some((need, since)) = self.stuck {
             // A banda medida já cresceu o que dava com a leve, e a boa está logo ali.
-            if now >= since + STUCK && band >= self.cost as f64 * 1.7 {
+            if now >= since + STUCK && (m.up_floor || band >= self.cost as f64 * 1.7) {
                 next = next.max(need as f64);
             }
         }

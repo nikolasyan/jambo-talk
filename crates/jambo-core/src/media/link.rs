@@ -265,6 +265,10 @@ impl Link {
         self.band.lock().unwrap().measured()
     }
 
+    pub(super) fn bandwidth_is_floor(&self) -> bool {
+        self.band.lock().unwrap().is_floor(Instant::now())
+    }
+
     pub(super) fn key(&self) -> [u8; 32] {
         self.key
     }
@@ -490,12 +494,20 @@ impl Link {
         last.is_some_and(|at| now.saturating_duration_since(at) < VIDEO_AGO)
     }
 
-    /// O caminho mudou: nada do que se mediu no outro vale.
-    fn new_path(&self, now_us: u64) {
+    /// O caminho mudou: a fila e a ida e volta são outras. A banda também, a não ser que os dois
+    /// sejam diretos: aí é outro endereço das mesmas duas internets.
+    fn new_path(&self, now_us: u64, both_direct: bool) {
         self.path_since.store(now_us, Ordering::Relaxed);
         *self.queue.lock().unwrap() = QueueMeter::default();
         self.flight.lock().unwrap().new_path();
-        *self.band.lock().unwrap() = Bandwidth::new(Instant::now());
+        {
+            let mut band = self.band.lock().unwrap();
+            if both_direct {
+                band.new_address();
+            } else {
+                *band = Bandwidth::new(Instant::now());
+            }
+        }
         self.numbers.lock().unwrap().queue_out = None;
         self.echoed.notify_waiters();
     }
@@ -1033,9 +1045,14 @@ async fn read_data(
 async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let since = Instant::now();
     let mut turn: u32 = 0;
     let mut packets = (0, 0);
     let mut path_now = None;
+    let mut route = None;
+    let mut last_address = None;
+    let mut same_address = false;
+    let mut both_direct = false;
     let mut was_stuck = false;
     loop {
         ticker.tick().await;
@@ -1054,16 +1071,21 @@ async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
             let paths = link.conn.paths();
             numbers.spare = paths.iter().any(|p| !p.is_selected());
             if let Some(path) = paths.iter().find(|p| p.is_selected()) {
+                let before = (numbers.relayed, numbers.nearby);
                 numbers.relayed = path.is_relay();
                 numbers.nearby = match path.remote_addr() {
                     TransportAddr::Ip(at) => is_nearby(at.ip(), &shared.endpoint),
                     _ => false,
                 };
+                both_direct = !numbers.relayed && before == (false, numbers.nearby);
                 numbers.rtt = Some(path.rtt());
                 let id = Some(path.id());
                 moved = path_now
                     .replace(path.id())
                     .is_some_and(|old| Some(old) != id);
+                let at = Some(path.remote_addr().clone());
+                same_address = last_address == at;
+                last_address = at;
             }
             let sent = stats.sent_packets.saturating_sub(packets.0);
             let lost = stats.lost_packets.saturating_sub(packets.1);
@@ -1075,9 +1097,30 @@ async fn watch_over(shared: Arc<Shared>, link: Arc<Link>) {
                 0.0
             };
         }
+        if calm_turn {
+            let now = link.numbers();
+            let next = (now.relayed, now.nearby);
+            // O iroh refaz o mesmo caminho de minuto em minuto: só conta quando muda de verdade.
+            if now.rtt.is_some() && route.replace(next) != Some(next) {
+                tracing::info!(
+                    com = %short_id(&link.who),
+                    por = match next {
+                        (true, _) => "servidor de reserva",
+                        (_, true) => "rede de casa",
+                        _ => "direto",
+                    },
+                    ms = now.rtt.map(|rtt| rtt.as_millis() as u64),
+                    segundos = since.elapsed().as_secs(),
+                    "por onde passa a conversa"
+                );
+            }
+        }
         if moved {
-            tracing::info!(com = %short_id(&link.who), "o caminho mudou");
-            link.new_path(shared.now_us());
+            tracing::debug!(com = %short_id(&link.who), mesmo_endereco = same_address, continua_direto = both_direct, "o caminho mudou");
+            // Refeito no mesmo endereço, é o mesmo caminho.
+            if !same_address {
+                link.new_path(shared.now_us(), both_direct);
+            }
         }
 
         // Fora da trava da banda: quem pede quadro-chave pega as duas na outra ordem.
@@ -1155,6 +1198,13 @@ fn is_nearby(ip: IpAddr, endpoint: &Endpoint) -> bool {
         }
         ip => is_private(ip),
     }
+}
+
+/// Os endereços públicos que este PC conhece de si mesmo.
+pub(super) fn public_addresses(endpoint: &Endpoint) -> Vec<IpAddr> {
+    let addr = endpoint.addr();
+    let public = addr.ip_addrs().map(|at| at.ip().to_canonical());
+    public.filter(|ip| !is_private(*ip)).collect()
 }
 
 fn is_private(ip: IpAddr) -> bool {

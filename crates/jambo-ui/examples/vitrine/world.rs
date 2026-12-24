@@ -299,6 +299,7 @@ impl World {
     pub fn measure(&mut self, id: &str, rtt: f32) {
         let measure = Measure {
             up_bps: Some(20_000_000),
+            up_floor: false,
             rtt_ms: Some(rtt),
             queue_ms: Some(0.0),
             loss: Some(0.0),

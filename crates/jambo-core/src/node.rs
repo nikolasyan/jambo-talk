@@ -54,6 +54,7 @@ use self::{
 use crate::{
     channels::GroupState,
     config::{self, CLOSE_MS, MAX_AVATAR_BYTES, MAX_GOSSIP_MESSAGE_BYTES, MAX_SIGNAL_BYTES},
+    door::Leftovers,
     error::{CoreError, Result},
     identity,
     media::{self, Media, Timing},
@@ -232,6 +233,7 @@ impl Node {
             .spawn(endpoint.clone());
         let media = Media::new(endpoint.clone(), timing);
         let router = Router::builder(endpoint.clone())
+            .incoming_filter(Leftovers::default().filter())
             .accept(iroh_gossip::ALPN, gossip.clone())
             .accept(media::ALPN, media.protocol())
             .spawn();
