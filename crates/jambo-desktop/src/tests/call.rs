@@ -23,15 +23,9 @@ fn a_voz_chega_o_mudo_cala_e_da_pra_sair_e_voltar() {
     assert!(!ana.room.hears(VOICE));
 
     ana.act(Action::ToggleMute);
-    until("o mudo calar", [&mut ana, &mut bia], |[_, bia]| {
-        !bia.room.hears(VOICE)
+    hush("o mudo calar", [&mut ana, &mut bia], |[_, bia]| {
+        bia.room.hears(VOICE)
     });
-    during(
-        "o mudo segue calado",
-        Duration::from_millis(500),
-        [&mut ana, &mut bia],
-        |[_, bia]| !bia.room.hears(VOICE),
-    );
     until("o mudo aparecer", [&mut ana, &mut bia], |[_, bia]| {
         bia.app().members.iter().any(|m| m.id == a && !m.mic)
     });
@@ -72,9 +66,11 @@ fn a_voz_chega_o_mudo_cala_e_da_pra_sair_e_voltar() {
         ana.room.devices.open().is_empty()
     });
     ana.act(Action::Join(GENERAL_ID.into()));
-    until("a voz voltar com quem voltou", [&mut ana, &mut bia], |[_, bia]| {
-        bia.room.hears(VOICE)
-    });
+    until(
+        "a voz voltar com quem voltou",
+        [&mut ana, &mut bia],
+        |[_, bia]| bia.room.hears(VOICE),
+    );
 }
 
 #[test]
@@ -119,10 +115,15 @@ fn camera_e_tela_chegam_no_quadro_e_a_tela_com_som() {
     // Com a janela na bandeja, a chamada segue. De volta, a imagem também.
     bia.program().set_shown(false);
     during(
-        "a tela segue com som na bandeja",
+        "a chamada segue na bandeja",
         Duration::from_millis(500),
         [&mut ana, &mut bia],
         |[_, bia]| bia.app().call.channel.is_some(),
+    );
+    until(
+        "o som da tela seguir na bandeja",
+        [&mut ana, &mut bia],
+        |[_, bia]| bia.room.hears(NOISE),
     );
     bia.program().set_shown(true);
     until("a imagem voltar", [&mut ana, &mut bia], |[_, bia]| {
@@ -205,8 +206,7 @@ fn sair_avisa_o_grupo_grava_e_so_entao_fecha() {
     assert!(ana.room.devices.open().is_empty());
     assert_eq!(ana.sights.cameras.load(SeqCst), 0);
     until("a Bia saber", [&mut bia], |[bia]| {
-        bia.app().call.links.is_empty()
-            && !bia.app().members.iter().any(|m| m.id == a && m.online)
+        bia.app().call.links.is_empty() && !bia.app().members.iter().any(|m| m.id == a && m.online)
     });
     let (_, loaded) = Store::open(one.path(), &one.path().join("sem-webview"));
     assert_eq!(loaded.saved, saved);

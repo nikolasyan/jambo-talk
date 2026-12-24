@@ -125,6 +125,10 @@ impl Back {
     }
 }
 
+/// O código do grupo está preso com quem caiu: não dá pra ler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held;
+
 /// O que dá pra fazer com o app já caindo, sem a thread das telas.
 pub struct Rescue {
     pub history: History,
@@ -173,12 +177,12 @@ impl Rescue {
         }
     }
 
-    /// O código do grupo. `Err` se ele está preso com quem caiu.
-    pub fn code(&self) -> Result<Option<String>, ()> {
+    /// O código do grupo, se há um.
+    pub fn code(&self) -> Result<Option<String>, Held> {
         match self.code.try_lock() {
             Ok(code) => Ok(code.clone()),
             Err(TryLockError::Poisoned(code)) => Ok(code.into_inner().clone()),
-            Err(TryLockError::WouldBlock) => Err(()),
+            Err(TryLockError::WouldBlock) => Err(Held),
         }
     }
 

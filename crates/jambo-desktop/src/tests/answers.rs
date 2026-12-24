@@ -21,7 +21,9 @@ impl Bench {
         let mut desk = Desk::open(dir, dial(&Lab::default()), None);
         start(&mut desk, "Ana");
         // As respostas do começo não contam.
-        during("assentar", Duration::from_millis(300), [&mut desk], |_| true);
+        during("assentar", Duration::from_millis(300), [&mut desk], |_| {
+            true
+        });
         let notes = Vec::new();
         Self { desk, notes }
     }
@@ -145,9 +147,10 @@ fn som_e_rede_respondem_com_o_mesmo_numero() {
         });
     }
     for ticket in [81, 80, 82] {
-        bench.event("som curto", |e| {
-            matches!(e, Event::SoundDone { ticket: t, result: Ok(()) } if *t == ticket)
-        });
+        bench.event(
+            "som curto",
+            |e| matches!(e, Event::SoundDone { ticket: t, result: Ok(()) } if *t == ticket),
+        );
     }
     // Fechar a saída no meio não engole a resposta.
     bench.ask(Effect::Play {
@@ -241,9 +244,7 @@ fn capturas_respondem_com_o_mesmo_numero() {
         device: None,
         preset: preset(),
     };
-    let opened = |ticket: Ticket| {
-        move |e: &Event| matches!(e, Event::CaptureOpened { ticket: t, .. } if *t == ticket)
-    };
+    let opened = |ticket: Ticket| move |e: &Event| matches!(e, Event::CaptureOpened { ticket: t, .. } if *t == ticket);
 
     bench.ask(open_cam(10));
     bench.ask(Effect::Encode {
@@ -287,20 +288,17 @@ fn capturas_respondem_com_o_mesmo_numero() {
         preset: preset(),
     };
     let old = screens(&mut bench);
-    bench.wait("miniatura", |note| {
-        matches!(note, Note::Answer(Answer::Thumb(id, _)) if *id == old)
-    });
+    bench.wait(
+        "miniatura",
+        |note| matches!(note, Note::Answer(Answer::Thumb(id, _)) if *id == old),
+    );
     let new = screens(&mut bench);
     assert_ne!(old, new);
     bench.ask(open_screen(20, old, false));
     bench.event("número velho", |e| {
         matches!(e, Event::CaptureFailed { ticket: 20, .. })
     });
-    let silence = |ticket: Ticket, wanted: Option<Silence>| {
-        move |e: &Event| {
-            matches!(e, Event::CaptureOpened { ticket: t, silence } if *t == ticket && *silence == wanted)
-        }
-    };
+    let silence = |ticket: Ticket, wanted: Option<Silence>| move |e: &Event| matches!(e, Event::CaptureOpened { ticket: t, silence } if *t == ticket && *silence == wanted);
     bench.ask(open_screen(21, new, false));
     bench.event("tela sem som", silence(21, Some(Silence::NotAsked)));
     bench.ask(Effect::CloseCapture(21));
@@ -387,22 +385,30 @@ fn o_resto_do_programa_responde_dando_certo_e_dando_errado() {
     bench.answer("sortear", Ask::Random, |a| {
         matches!(a, Answer::Random(Some(_)))
     });
-    bench.answer("foto estragada", Ask::OpenPhoto("nada".into()), |a| {
-        matches!(a, Answer::Opened(url, None) if url == "nada")
-    });
+    bench.answer(
+        "foto estragada",
+        Ask::OpenPhoto("nada".into()),
+        |a| matches!(a, Answer::Opened(url, None) if url == "nada"),
+    );
     bench.answer("uso do PC", Ask::Usage(true), |a| {
         matches!(a, Answer::Usage(_))
     });
     bench.desk.program().answer(Ask::Usage(false));
 
     bench.ask(Effect::Export("resumo das regras".into()));
-    bench.event("diagnóstico pronto", |e| {
-        matches!(e, Event::Exported(Ok(name)) if name == "diagnostico.zip")
-    });
+    bench.event(
+        "diagnóstico pronto",
+        |e| matches!(e, Event::Exported(Ok(name)) if name == "diagnostico.zip"),
+    );
     {
         let exported = bench.desk.pc.exported.lock().unwrap();
         let (summary, secrets) = exported.last().unwrap();
-        for part in ["Jambo Talk 9.9.9", "Windows ", "Placa de vídeo: ", "resumo das regras"] {
+        for part in [
+            "Jambo Talk 9.9.9",
+            "Windows ",
+            "Placa de vídeo: ",
+            "resumo das regras",
+        ] {
             assert!(summary.contains(part), "{summary}");
         }
         assert_eq!(secrets, &[CODE]);
@@ -413,18 +419,22 @@ fn o_resto_do_programa_responde_dando_certo_e_dando_errado() {
     bench.ask(Effect::SaveSettings(saved));
     bench.event("gravar", |e| matches!(e, Event::SettingsSaved(Ok(()))));
     bench.ask(Effect::ListDevices);
-    bench.event("aparelhos", |e| {
-        matches!(e, Event::Devices(d) if d.is_whole())
-    });
+    bench.event(
+        "aparelhos",
+        |e| matches!(e, Event::Devices(d) if d.is_whole()),
+    );
     // Plugou um: a lista vai sem ninguém pedir. De novo, sem mudança, não vai nada.
     bench.desk.room.devices.plug(Direction::Input, "novo");
     bench.desk.program().take_note(Note::Devices { cams: true });
-    bench.event("aparelho novo", |e| {
-        matches!(e, Event::Devices(d) if d.mics.as_ref().is_some_and(|mics| mics.len() == 2))
-    });
+    bench.event(
+        "aparelho novo",
+        |e| matches!(e, Event::Devices(d) if d.mics.as_ref().is_some_and(|mics| mics.len() == 2)),
+    );
     // Sem internet nos testes, a atualização sempre falha, e sempre responde.
     bench.ask(Effect::CheckUpdate);
-    bench.event("procurar versão", |e| matches!(e, Event::UpdateFound(Err(_))));
+    bench.event("procurar versão", |e| {
+        matches!(e, Event::UpdateFound(Err(_)))
+    });
     bench.ask(Effect::DownloadUpdate);
     bench.event("baixar versão", |e| {
         matches!(e, Event::UpdateDownloaded(Err(_)))

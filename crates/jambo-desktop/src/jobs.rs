@@ -75,6 +75,9 @@ mod tests {
             });
         }
         drop(queue);
-        assert_eq!(heard.try_iter().collect::<Vec<_>>(), (0..20).collect::<Vec<_>>());
+        assert_eq!(
+            heard.try_iter().collect::<Vec<_>>(),
+            (0..20).collect::<Vec<_>>()
+        );
     }
 }

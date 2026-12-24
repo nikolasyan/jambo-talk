@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use jambo_app::{problems::ProblemId, storage::Store};
 use jambo_desktop::{
     capture::WindowsEyes,
-    comeback::{self, Back, Rescue},
+    comeback::{self, Back, Held, Rescue},
     mail::{Mail, Note},
     net,
     outside::{self, Pc},
@@ -202,7 +202,7 @@ fn offer(rescue: &Rescue, text: &str) {
         }
         (None, _) => Err("não achei a pasta dos registros".into()),
         // Sem saber o código, não dá pra garantir que ele fica de fora.
-        (_, Err(())) => Err("o app travou no meio".into()),
+        (_, Err(Held)) => Err("o app travou no meio".into()),
     };
     if let Err(err) = saved {
         session::message_box(&format!(

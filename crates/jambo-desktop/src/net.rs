@@ -62,9 +62,7 @@ pub type Dial = Arc<dyn Fn(NodeConfig) -> Starting + Send + Sync>;
 
 /// O de verdade.
 pub fn internet() -> Dial {
-    Arc::new(|config| {
-        Box::pin(async move { Node::start(config).await.map_err(|e| e.to_string()) })
-    })
+    Arc::new(|config| Box::pin(async move { Node::start(config).await.map_err(|e| e.to_string()) }))
 }
 
 /// Rede nenhuma: o app abre, e diz que ela não ligou.
@@ -489,8 +487,14 @@ async fn run(node: &Node, cmd: NodeCmd) -> Result<NodeReply, String> {
     let done = |()| NodeReply::Done;
     let result = match cmd {
         NodeCmd::Join(channel) => node.join_channel(channel).await.map(done),
-        NodeCmd::Leave => Ok(done(node.leave_channel().await)),
-        NodeCmd::Media { mic, cam, screen } => Ok(done(node.set_media(mic, cam, screen).await)),
+        NodeCmd::Leave => {
+            node.leave_channel().await;
+            Ok(NodeReply::Done)
+        }
+        NodeCmd::Media { mic, cam, screen } => {
+            node.set_media(mic, cam, screen).await;
+            Ok(NodeReply::Done)
+        }
         NodeCmd::SetCode(code) => node.set_group_code(code).await.map(NodeReply::Profile),
         NodeCmd::SaveProfile { name, avatar } => {
             let saved = node.save_profile(name, avatar).await;
@@ -573,7 +577,7 @@ impl Inner {
         });
         let mut tasks = vec![
             tokio::spawn(pass_on(self.clone(), events)),
-            tokio::spawn(follow(self.clone(), media.clone(), news)),
+            tokio::spawn(follow(self.clone(), node.clone(), news)),
         ];
         if let Some(ear) = self.ear() {
             tasks.push(tokio::spawn(hear(media.clone(), ear.clone())));
@@ -786,7 +790,10 @@ async fn pass_on(net: Arc<Inner>, mut events: UnboundedReceiver<CoreEvent>) {
     }
 }
 
-async fn follow(net: Arc<Inner>, media: Media, mut news: UnboundedReceiver<MediaEvent>) {
+async fn follow(net: Arc<Inner>, node: Node, mut news: UnboundedReceiver<MediaEvent>) {
+    let media = node.media().clone();
+    // Começa sem saber: o aviso de antes de a rede reabrir também precisa sair.
+    let mut twice = None;
     let mut known: HashSet<Arc<str>> = HashSet::new();
     let mut clock = tokio::time::interval(LOOK);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -801,6 +808,11 @@ async fn follow(net: Arc<Inner>, media: Media, mut news: UnboundedReceiver<Media
                 looks += 1;
                 if looks % LOOKS == 0 {
                     net.measure(&media.links());
+                    let now = node.is_open_elsewhere();
+                    if twice.replace(now) != Some(now) {
+                        let id = ProblemId::SelfTwice;
+                        net.mail.event(if now { Event::Problem(id) } else { Event::Solved(id) });
+                    }
                 }
             }
         }

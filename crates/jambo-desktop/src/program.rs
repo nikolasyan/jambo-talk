@@ -25,7 +25,7 @@ use jambo_video::{Engine, Graphics};
 
 use crate::{
     capture::{self, Captures, Eyes, Reports},
-    comeback::{Back, History, Place, Rescue},
+    comeback::{Back, Place, Rescue},
     incoming::Incoming,
     jobs::{aside, Queue},
     mail::{Alarm, Inbox, Mail, Note},
@@ -243,7 +243,7 @@ impl Program {
         let rescue = {
             let (store, net) = (store.clone(), net.clone());
             Arc::new(Rescue::new(
-                history.unwrap_or_else(History::default),
+                history.unwrap_or_default(),
                 move |saved| {
                     if let Err(err) = save(&store, saved) {
                         tracing::error!("não gravei os ajustes: {err}");
@@ -588,9 +588,12 @@ impl Program {
             }
             Effect::OpenWindows(page) => {
                 let pc = hands.pc.clone();
-                or_problem(mail, "configuracoes", ProblemId::WindowsSettings, move || {
-                    pc.open_page(page)
-                });
+                or_problem(
+                    mail,
+                    "configuracoes",
+                    ProblemId::WindowsSettings,
+                    move || pc.open_page(page),
+                );
             }
             Effect::Export(text) => {
                 let code = self.app.profile.group_code.clone();
@@ -742,7 +745,9 @@ impl Hands {
     fn release_key(&self, mail: &Mail, ticket: Ticket) {
         let (board, mail) = (self.board.clone(), mail.clone());
         self.keys.run(move || {
-            let result = lock(&board).as_ref().map_or(Ok(()), |board| board.release());
+            let result = lock(&board)
+                .as_ref()
+                .map_or(Ok(()), |board| board.release());
             mail.event(Event::KeyReleased { ticket, result });
         });
     }

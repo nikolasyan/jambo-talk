@@ -27,10 +27,11 @@ use windows::{
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MessageBoxW,
                 RegisterClassExW, SystemParametersInfoW, EVENT_SYSTEM_MINIMIZEEND,
-                EVENT_SYSTEM_MINIMIZESTART, IDYES, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MSG,
-                SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-                WINEVENT_OUTOFCONTEXT, WM_DEVICECHANGE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
-                WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                EVENT_SYSTEM_MINIMIZESTART, IDYES, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_YESNO,
+                MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MSG, SPI_GETCLIENTAREAANIMATION,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINEVENT_OUTOFCONTEXT, WM_DEVICECHANGE,
+                WM_ENDSESSION, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -124,12 +125,7 @@ fn tell(note: Note) {
     });
 }
 
-unsafe extern "system" fn on_message(
-    window: HWND,
-    message: u32,
-    w: WPARAM,
-    l: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
         // Pode desligar. O que há pra fazer é feito no aviso seguinte, se for pra valer.
         WM_QUERYENDSESSION => LRESULT(1),

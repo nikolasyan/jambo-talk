@@ -14,6 +14,8 @@ use jambo_app::Event;
 use jambo_ui::Answer;
 
 /// Um recado pra thread das telas.
+// Um recado vive só até a próxima volta: caixa pra cada um não paga.
+#[allow(clippy::large_enum_variant)]
 pub enum Note {
     Event(Event),
     /// A resposta de um `Ask` das telas.

@@ -265,7 +265,11 @@ impl Incoming {
     }
 
     fn open(&self, film: &mut Film, first: &PictureIn) -> bool {
-        if film.retry.as_ref().is_some_and(|(at, _)| Instant::now() < *at) {
+        if film
+            .retry
+            .as_ref()
+            .is_some_and(|(at, _)| Instant::now() < *at)
+        {
             return false;
         }
         let look = Arc::new(Look {

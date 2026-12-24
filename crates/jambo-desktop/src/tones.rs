@@ -110,10 +110,15 @@ mod tests {
         ];
         for (sound, volume) in sounds {
             let out = render(sound);
-            assert!(out[..(LEAD * RATE as f32) as usize].iter().all(|s| *s == 0.0));
+            assert!(out[..(LEAD * RATE as f32) as usize]
+                .iter()
+                .all(|s| *s == 0.0));
             assert!(out[out.len() - 2].abs() < 0.01, "{sound:?}");
             let peak = out.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
-            assert!(peak > volume * 0.9 && peak < volume * 2.0, "{sound:?}: {peak}");
+            assert!(
+                peak > volume * 0.9 && peak < volume * 2.0,
+                "{sound:?}: {peak}"
+            );
             assert!(out.chunks(2).all(|pair| pair[0] == pair[1]));
         }
     }

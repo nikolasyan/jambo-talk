@@ -15,10 +15,7 @@ use std::{
 };
 
 use jambo_app::{
-    net::WindowsPage,
-    settings::Device,
-    storage::Store,
-    Action, KeyError, Screen, Video, View,
+    net::WindowsPage, settings::Device, storage::Store, Action, KeyError, Screen, Video, View,
 };
 use jambo_core::{channels::GENERAL_ID, lab::Lab};
 use jambo_media::{
@@ -30,8 +27,8 @@ use jambo_media::{
 };
 use jambo_ui::{Photo, PhotoTrouble};
 use jambo_video::{
-    now_us, pattern::bars, Engine, Frame, Gpu, Graphics, Image, Next, Pixels, Size, Source,
-    Target, VideoError,
+    now_us, pattern::bars, Engine, Frame, Gpu, Graphics, Image, Next, Pixels, Size, Source, Target,
+    VideoError,
 };
 
 use crate::{
@@ -46,6 +43,11 @@ use crate::{
 
 /// O bastante pra um PC ocupado. No normal, tudo leva poucos segundos.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// O atraso de som que uma placa de verdade ainda guarda.
+const LATE: Duration = Duration::from_millis(200);
+/// O som calado tem que durar isto, e começar em até `SOON`.
+const HUSH: Duration = Duration::from_millis(500);
+const SOON: Duration = Duration::from_secs(2);
 const CODE: &str = "codigo-de-teste-do-jambo";
 
 /// Os tons cabem certinho em 10 ms, e nenhum aviso do app chega perto deles.
@@ -60,7 +62,7 @@ fn tone(hz: usize, at: usize) -> f32 {
 /// Quanto há deste tom em 10 ms de som estéreo.
 fn strength(sound: &[f32], hz: usize) -> f32 {
     let (mut re, mut im) = (0.0, 0.0);
-    for (i, frame) in sound.chunks_exact(2).enumerate() {
+    for (i, frame) in sound.as_chunks::<2>().0.iter().enumerate() {
         let angle = TAU * hz as f32 * i as f32 / RATE as f32;
         re += frame[0] * angle.cos();
         im += frame[0] * angle.sin();
@@ -99,6 +101,11 @@ impl Room {
             }
             due += Duration::from_millis(10);
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            // Com o PC cheio, o som atrasado se perde, como num microfone de verdade: mandar tudo
+            // de uma vez parece abuso pra quem recebe, que fecha a conexão.
+            if due.elapsed() > LATE {
+                due = Instant::now();
+            }
             let at = SystemClock.now();
             let talking = self.talking.load(SeqCst);
             let said: Vec<f32> = (0..BLOCK)
@@ -141,6 +148,7 @@ struct Lens {
     fps: u32,
     step: u32,
     camera: Option<Arc<AtomicU32>>,
+    open: bool,
     most: Arc<AtomicU32>,
     broken: Arc<AtomicBool>,
 }
@@ -160,6 +168,7 @@ impl Source for Lens {
         if let Some(open) = &self.camera {
             self.most.fetch_max(open.fetch_add(1, SeqCst) + 1, SeqCst);
         }
+        self.open = true;
         Ok(())
     }
 
@@ -184,7 +193,7 @@ impl Source for Lens {
 
 impl Drop for Lens {
     fn drop(&mut self) {
-        if let Some(open) = &self.camera {
+        if let Some(open) = self.camera.as_ref().filter(|_| self.open) {
             // Uma câmera de verdade demora pra soltar.
             std::thread::sleep(Duration::from_millis(200));
             open.fetch_sub(1, SeqCst);
@@ -198,6 +207,7 @@ impl Sights {
             due: Instant::now(),
             fps: 30,
             step: 0,
+            open: false,
             camera: camera.then(|| self.cameras.clone()),
             most: self.most.clone(),
             broken: self.broken.clone(),
@@ -276,7 +286,9 @@ impl Pc for FakePc {
     }
 
     fn pick_photo(&self) -> Result<Option<(String, Photo)>, PhotoTrouble> {
-        self.answer().map(|()| None).map_err(|_| PhotoTrouble::TooBig)
+        self.answer()
+            .map(|()| None)
+            .map_err(|_| PhotoTrouble::TooBig)
     }
 
     fn open_logs(&self, _: &Path) -> Result<(), String> {
@@ -463,6 +475,26 @@ fn during<const N: usize>(
         assert!(holds(desks), "não durou: {what}");
         Instant::now() >= end
     });
+}
+
+/// O som cala logo e continua calado. Um silêncio curto não conta: com o PC cheio, a voz tem
+/// buracos, e a que já estava a caminho chega depois do pedido.
+fn hush<const N: usize>(
+    what: &str,
+    desks: [&mut Desk; N],
+    mut heard: impl FnMut(&mut [&mut Desk; N]) -> bool,
+) {
+    let asked = Instant::now();
+    let mut last = asked;
+    until(what, desks, |desks| {
+        if heard(desks) {
+            last = Instant::now();
+        }
+        let late = last - asked;
+        assert!(late < SOON, "ainda se ouve depois de {late:?}: {what}");
+        last.elapsed() >= HUSH
+    });
+    eprintln!("{what}: calou em {:?}", last - asked);
 }
 
 fn start(desk: &mut Desk, name: &str) {

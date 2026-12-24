@@ -134,7 +134,7 @@ impl Eyes for WindowsEyes {
         let pixels = jambo_video::thumbnail(&gpu, target, THUMB).ok()?;
         let size = pixels.size();
         let mut rgba = pixels.data().to_vec();
-        for dot in rgba.chunks_exact_mut(4) {
+        for dot in rgba.as_chunks_mut::<4>().0 {
             dot.swap(0, 2);
             dot[3] = 255;
         }
@@ -164,6 +164,7 @@ struct Pass {
 impl Drop for Pass {
     fn drop(&mut self) {
         lock(&self.cameras.busy).remove(&self.id);
+        tracing::info!("câmera solta");
         self.cameras.freed.notify_all();
     }
 }
@@ -606,11 +607,13 @@ impl Inner {
             self.net.screen_sound_track(silence.is_none());
         }
         self.mail.event(Event::CaptureOpened { ticket, silence });
+        tracing::info!("{:?} aberta, pedido {ticket}", live.kind);
     }
 
     fn close(&self, ticket: Ticket) {
         let live = lock(&self.live).remove(&ticket);
         if let Some(live) = live {
+            tracing::info!("{:?} fechando, pedido {ticket}", live.kind);
             self.release(&live);
         }
     }
@@ -637,6 +640,7 @@ impl Inner {
     }
 
     fn encode(&self, ticket: Ticket, wanted: [Option<Encoding>; 2]) {
+        tracing::debug!("pedido {ticket}: {wanted:?}");
         let Some(live) = self.find(ticket) else {
             return;
         };
@@ -814,7 +818,8 @@ impl Lens {
         let cameras = self.inner.cameras.clone();
         let until = Instant::now() + CAMERA_PATIENCE;
         let mut busy = lock(&cameras.busy);
-        while !busy.insert(id.to_owned()) {
+        // Quem já desistiu nem acende a câmera.
+        while self.live.closed.load(Relaxed) || !busy.insert(id.to_owned()) {
             if self.live.closed.load(Relaxed) || Instant::now() >= until {
                 return Err(VideoError::Stuck("esperar a câmera ficar livre"));
             }
@@ -824,6 +829,7 @@ impl Lens {
         drop(busy);
         let id = id.to_owned();
         self.pass = Some(Pass { cameras, id });
+        tracing::info!("abrindo a câmera");
         Ok(())
     }
 
