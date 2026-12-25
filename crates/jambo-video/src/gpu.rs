@@ -133,9 +133,12 @@ impl Gpu {
         Self::wrap(device, kind == D3D_DRIVER_TYPE_HARDWARE)
     }
 
-    /// Usa um dispositivo que já existe.
+    /// Usa um dispositivo que já existe. Sem placa, o Windows entrega a de mentira mesmo a quem
+    /// pede uma de verdade: ela é reconhecida pelo número, e `hardware` não vale.
     pub(crate) fn wrap(device: ID3D11Device, hardware: bool) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        /// "Microsoft Basic Render Driver": o fabricante e o modelo.
+        const PRETEND: (u32, u32) = (0x1414, 0x8c);
         let what = "preparar a placa de vídeo";
         // SAFETY: chamadas simples num dispositivo aberto; os ponteiros são de variáveis daqui.
         unsafe {
@@ -157,10 +160,14 @@ impl Gpu {
             let manager = manager.ok_or(VideoError::Unsupported("o vídeo na placa"))?;
             manager.ResetDevice(&device, token).doing(what)?;
             let name = String::from_utf16_lossy(&adapter.Description);
+            let pretend = (adapter.VendorId, adapter.DeviceId) == PRETEND;
+            if hardware && pretend {
+                tracing::warn!("sem placa de vídeo, usando o processador");
+            }
             Ok(Self(Arc::new(Inner {
                 id: NEXT.fetch_add(1, Ordering::Relaxed),
                 name: name.trim_end_matches('\0').to_owned(),
-                hardware,
+                hardware: hardware && !pretend,
                 luid: adapter.AdapterLuid,
                 device,
                 context,
@@ -342,6 +349,13 @@ mod tests {
 
     use super::*;
     use crate::{pattern::bars, Converter, Format, Frame, Size};
+
+    #[test]
+    fn a_placa_de_mentira_nao_passa_por_uma_de_verdade() {
+        let pretend = Gpu::open_software().unwrap();
+        let again = Gpu::wrap(pretend.0.device.clone(), true).unwrap();
+        assert!(!again.is_hardware(), "{}", again.name());
+    }
 
     #[test]
     fn a_placa_so_abre_depois_da_janela() {

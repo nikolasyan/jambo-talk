@@ -40,11 +40,15 @@ jobs:
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Os testes do núcleo já rodam no outro job.
+      # Ficam de fora `chamada`, que mede fluidez, e `janela`, que captura a tela: esta máquina não tem
+      # placa de vídeo nem área de trabalho. As duas rodam no PC, com `testes/rodar.sh --tudo` e à mão.
       # Quem não entra na conta não vê o registro: os testes que falharam vão num aviso.
       - name: Testes
         shell: bash
         run: |
-          cargo test --locked --no-fail-fast --workspace --exclude jambo-core 2>&1 | tee saida.txt && exit 0
+          testes() { cargo test --locked --no-fail-fast "$@"; }
+          { testes --workspace --exclude jambo-core --exclude jambo-video &&
+            testes -p jambo-video --lib --test compressao; } 2>&1 | tee saida.txt && exit 0
           falhas=$(grep -aE "\.\.\. FAILED|panicked at|^error|SIGSEGV|exit code" -A3 saida.txt | grep -av "\.\.\. ok" | cut -c1-300 | head -c 3500 || true)
           falhas=${falhas//'%'/'%25'}; falhas=${falhas//$'\r'/}
           echo "::error::${falhas//$'\n'/'%0A'}"
