@@ -20,7 +20,7 @@ use jambo_pc::{
     update::{Found, Installer, Updater},
     usage::Meter,
 };
-use jambo_ui::{Answer, Ask, Message, Output, Ui, Usage};
+use jambo_ui::{Answer, Ask, Message, Output, SoundTrouble, Ui, Usage};
 use jambo_video::{Engine, Graphics};
 
 use crate::{
@@ -582,6 +582,9 @@ impl Program {
             Effect::CloseSpeaker { ask } => hands.audio.close_speaker(ask),
             Effect::Silence(on) => hands.audio.silence(on),
             Effect::Gain { id, of, gain } => hands.incoming.gain(&id, of, gain),
+            Effect::GroupSounds { enter, leave, on } => {
+                hands.photos.run(hands.audio.group_sounds(enter, leave, on));
+            }
             Effect::Play {
                 ticket,
                 sound,
@@ -689,6 +692,37 @@ impl Program {
                     mail.send(Note::Answer(Answer::Picked(Err(err))));
                 }
             }
+            Ask::PickBanner => {
+                let (pc, to) = (hands.pc.clone(), mail.clone());
+                let started = aside("escolher-banner", move || {
+                    to.send(Note::Answer(match pc.pick_banner() {
+                        Ok(picked) => Answer::PickedBanner(Ok(picked)),
+                        Err(why) => Answer::PhotoFailed(why),
+                    }));
+                });
+                if let Err(err) = started {
+                    mail.send(Note::Answer(Answer::PickedBanner(Err(err))));
+                }
+            }
+            Ask::PickSound(which) => {
+                let (pc, to) = (hands.pc.clone(), mail.clone());
+                let started = aside("escolher-som", move || {
+                    to.send(Note::Answer(Answer::PickedSound(which, pc.pick_sound())));
+                });
+                if let Err(err) = started {
+                    tracing::warn!("não abri a escolha do som: {err}");
+                    let failed = Answer::PickedSound(which, Err(SoundTrouble::Failed));
+                    mail.send(Note::Answer(failed));
+                }
+            }
+            Ask::OpenMotion(motion) => hands.photos.run(move || {
+                let moving = outside::open_motion(&motion);
+                mail.send(Note::Answer(Answer::Moving(motion, moving)));
+            }),
+            Ask::OpenBanner(url) => hands.photos.run(move || {
+                let photo = outside::open_banner(&url);
+                mail.send(Note::Answer(Answer::Opened(url, photo)));
+            }),
             Ask::OpenPhoto(url) => hands.photos.run(move || {
                 let photo = outside::open_photo(&url);
                 mail.send(Note::Answer(Answer::Opened(url, photo)));

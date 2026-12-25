@@ -7,6 +7,7 @@ mod alone;
 pub mod apart;
 pub mod call;
 pub mod clean;
+pub mod clip;
 pub mod clock;
 pub mod codec;
 pub mod device;

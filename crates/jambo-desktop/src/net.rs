@@ -497,10 +497,16 @@ async fn run(node: &Node, cmd: NodeCmd) -> Result<NodeReply, String> {
         }
         NodeCmd::SetCode(code) => node.set_group_code(code).await.map(NodeReply::Profile),
         NodeCmd::ForgetGroup(code) => node.forget_group(code).await.map(NodeReply::Profile),
-        NodeCmd::SaveProfile { name, avatar } => {
-            let saved = node.save_profile(name, avatar).await;
+        NodeCmd::SaveProfile {
+            name,
+            avatar,
+            banner,
+            motion,
+        } => {
+            let saved = node.save_whole_profile(name, avatar, banner, motion).await;
             saved.map(NodeReply::Profile)
         }
+        NodeCmd::SetSound { which, data } => node.set_group_sound(which, data).await.map(done),
         NodeCmd::CreateChannel(name) => node.create_channel(name).await.map(NodeReply::Channel),
         NodeCmd::RenameChannel { id, name } => node.rename_channel(id, name).await.map(done),
         NodeCmd::DeleteChannel(id) => node.delete_channel(id).await.map(done),

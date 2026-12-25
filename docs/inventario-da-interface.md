@@ -96,6 +96,9 @@ Um por vez, o que mais explica o resto. Fechado, só volta se sumir e aparecer d
 | Seu painel: foto, nome e estado (Online, Áudio desligado, Abrindo o microfone…, Sem microfone) | `comp/Sidebar.svelte`, `lib/micButton.ts` | regra |
 | Botões de microfone, áudio e Ajustes | `comp/Sidebar.svelte` | `mudo_cala_na_hora_e_tirar_o_mudo_solta` |
 | Clicar em você: trocar nome e foto, ou tirar a foto | `comp/PerfilDialog.svelte` | regra |
+| Clicar em alguém: perfil com banner, foto, nome e onde está. No seu, "Editar perfil" | novo (ADR 0017) | `clicar_em_alguem_abre_o_perfil_e_esc_fecha` |
+| Banner no perfil: trocar ou tirar | novo (ADR 0017) | `banner_chega_nos_amigos_fica_no_disco_e_some_quando_tirado` |
+| Foto em GIF, que só se mexe enquanto a pessoa fala | novo (ADR 0017) | `a_foto_so_se_mexe_enquanto_a_pessoa_fala` |
 
 ## Coluna da direita
 
@@ -280,6 +283,7 @@ Cada pedido de abrir ou fechar leva um número (`ask`), e só o aviso com o núm
 | O quê | Origem | Como está |
 | --- | --- | --- |
 | Pegar um jambo na cesta e arremessar; Esc ou perder o foco solta | `comp/Cesta.svelte`, `stores/jambos.svelte.ts` | interface |
+| No modo expandido, um botão com a fruta nos controles abre a cesta no canto de baixo (pedido de 25/12/2026) | novo | `com_a_tela_de_alguem_expandida_da_pra_abrir_a_cesta_e_acertar_ela` |
 | Voo com gravidade; o que erra cai no fundo | `comp/JamboVoo.svelte` | interface |
 | Estouro que escorre por 5 s, até 8 por quadro | `comp/Respingos.svelte` | interface |
 | Todos do canal veem o acerto; mais de 10 em 4 s de uma pessoa são ignorados | `stores/jambos.svelte.ts` | `jambo_so_de_quem_esta_no_canal_com_ponto_valido_e_sem_enxurrada` |
@@ -300,6 +304,8 @@ Cada pedido de abrir ou fechar leva um número (`ask`), e só o aviso com o núm
 | Cortar o que ficar abaixo de, −60 a −20 dB | −40 dB | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Saída de som | padrão do Windows | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Som de entrada e saída | ligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
+| Usar os sons do grupo (desligado, os do app) | ligado | novo (ADR 0017) | `o_som_do_grupo_toca_nos_avisos_so_com_eles_ligados` |
+| Na aba Grupo: trocar, ouvir ou voltar ao do app os sons de entrada e saída, pra todos | os do app | novo (ADR 0017) | `os_sons_do_grupo_se_trocam_e_voltam_em_ajustes` |
 | Sons de interação | ligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Modo de voz | microfone aberto | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Tecla de falar (teclado ou Mouse 4 e 5) | F8 | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |

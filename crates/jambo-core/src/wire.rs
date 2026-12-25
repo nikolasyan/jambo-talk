@@ -15,10 +15,11 @@ use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    channels::{self, GroupState},
+    channels::{self, GroupState, Lww},
     config::{self, MAX_SIGNAL_BYTES},
     error::{CoreError, Result},
     names,
+    parts::{MAX_PARTS, PART_BYTES},
 };
 
 /// O que cada PC anuncia a cada poucos segundos.
@@ -54,6 +55,12 @@ pub struct Signal {
 /// Número da versão da mídia em [`Abilities`].
 pub const ABILITY_MEDIA: u16 = 1;
 
+/// A marca do banner de quem manda ([`crate::parts::mark`]) em [`Abilities`]. Zero é não ter.
+pub const ABILITY_BANNER: u16 = 2;
+
+/// O mesmo, da foto que se mexe.
+pub const ABILITY_MOTION: u16 = 3;
+
 /// Máximo de itens em [`Abilities`].
 const MAX_ABILITIES: usize = 32;
 
@@ -73,6 +80,37 @@ impl Abilities {
     }
 }
 
+/// Um pedaço de algo grande, que só sai quando alguém pede ([`crate::parts`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Piece {
+    pub seq: u64,
+    /// O número de um [`crate::parts::Kind`]. Quem não conhece ignora.
+    pub kind: u8,
+    pub mark: u32,
+    pub index: u16,
+    pub total: u16,
+    pub bytes: Vec<u8>,
+}
+
+/// Pede a um membro os pedaços de `first` até antes de `end`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Want {
+    pub seq: u64,
+    pub to: [u8; 32],
+    pub kind: u8,
+    pub mark: u32,
+    pub first: u16,
+    pub end: u16,
+}
+
+/// Os sons de entrada e saída que o grupo escolheu, e se quem manda tem cada um.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupSounds {
+    pub seq: u64,
+    pub enter: (Lww<u32>, bool),
+    pub leave: (Lww<u32>, bool),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     Presence(Presence),
@@ -83,6 +121,9 @@ pub enum Message {
     /// O que o app de quem manda sabe fazer. Até a 0.1.3 não existe: essas versões não
     /// conhecem o número desta mensagem e descartam só ela. Uma nova também entra no fim.
     Abilities(Abilities),
+    Piece(Piece),
+    Want(Want),
+    GroupSounds(GroupSounds),
 }
 
 /// Mensagem assinada.
@@ -156,6 +197,15 @@ fn check(message: Message) -> Result<Message> {
             }
             Message::Abilities(a)
         }
+        Message::Piece(p) => {
+            if p.bytes.len() > PART_BYTES || p.total > MAX_PARTS || p.index >= p.total {
+                return Err(CoreError::OutOfLimits("pedaço"));
+            }
+            Message::Piece(p)
+        }
+        Message::Want(w) => Message::Want(w),
+        // Quem confere os carimbos é quem funde.
+        Message::GroupSounds(s) => Message::GroupSounds(s),
     })
 }
 
@@ -282,6 +332,50 @@ mod tests {
             items: vec![(1, 1); MAX_ABILITIES + 1],
         });
         assert!(open(&seal(&key, &crowd).unwrap()).is_err());
+    }
+
+    #[test]
+    fn os_pedacos_e_os_sons_vao_no_fim_e_so_passam_nos_limites() {
+        let key = SecretKey::generate();
+        let piece = |size, index, total| {
+            Message::Piece(Piece {
+                seq: 1,
+                kind: 200,
+                mark: 9,
+                index,
+                total,
+                bytes: vec![1; size],
+            })
+        };
+        let want = Message::Want(Want {
+            seq: 1,
+            to: [7; 32],
+            kind: 1,
+            mark: 9,
+            first: 0,
+            end: MAX_PARTS,
+        });
+        let pick = (Lww::new(3, channels::Stamp::new(5, "ana")), true);
+        let sounds = Message::GroupSounds(GroupSounds {
+            seq: 1,
+            enter: pick.clone(),
+            leave: pick,
+        });
+        let good = piece(PART_BYTES, MAX_PARTS - 1, MAX_PARTS);
+        for (message, number) in [(&good, 5), (&want, 6), (&sounds, 7)] {
+            let bytes = postcard::to_stdvec(message).unwrap();
+            assert_eq!(bytes[0], number, "o número não pode mudar");
+            assert!(postcard::from_bytes::<OldMessage>(&bytes).is_err());
+            assert_eq!(&open(&seal(&key, message).unwrap()).unwrap().1, message);
+        }
+        for bad in [
+            piece(PART_BYTES + 1, 0, 1),
+            piece(1, 0, MAX_PARTS + 1),
+            piece(1, 1, 1),
+            piece(1, 0, 0),
+        ] {
+            assert!(open(&seal(&key, &bad).unwrap()).is_err());
+        }
     }
 
     #[test]

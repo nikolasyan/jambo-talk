@@ -60,6 +60,12 @@ impl Still {
         self
     }
 
+    /// Arredonda os cantos de cima e os de baixo.
+    pub fn corners(mut self, top: f32, bottom: f32) -> Self {
+        self.sprite.corners = (top, bottom);
+        self
+    }
+
     pub fn round(mut self) -> Self {
         self.sprite.round = true;
         self

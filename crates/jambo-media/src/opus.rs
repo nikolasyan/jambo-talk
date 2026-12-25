@@ -20,6 +20,18 @@ const EXPECTED_LOSS: u8 = 10;
 
 pub struct Opus;
 
+impl Opus {
+    /// Pra um som curto que chega inteiro: sem as cópias que cobrem a perda.
+    pub(crate) fn clip_encoder(bitrate: u32) -> Result<Box<dyn Encoder>, CodecError> {
+        let encoder = RopusEncoder::builder(RATE, Channels::Stereo, Application::Audio)
+            .bitrate(Bitrate::Bits(bitrate))
+            .signal(Signal::Music)
+            .build()
+            .map_err(|err| CodecError(err.to_string()))?;
+        Ok(Box::new(OpusEncoder(encoder)))
+    }
+}
+
 impl Codec for Opus {
     fn encoder(&self, kind: Kind) -> Result<Box<dyn Encoder>, CodecError> {
         let (channels, application, signal, bitrate) = match kind {

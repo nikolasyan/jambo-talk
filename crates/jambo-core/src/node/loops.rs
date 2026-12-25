@@ -1,7 +1,7 @@
 //! Os laços que mantêm o PC no grupo: entrar, ouvir, insistir e anunciar.
 
 use std::{
-    sync::{atomic::Ordering, Arc},
+    sync::{atomic::Ordering, Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -9,12 +9,15 @@ use distributed_topic_tracker::{
     AutoDiscoveryGossip, Config, GossipReceiver, GossipSender, RecordPublisher, TopicId,
 };
 
+use tokio::time::MissedTickBehavior;
+
 use super::{inner::Inner, network};
 use crate::{
     clock::JumpDetector,
     config::{self, HEARTBEAT_SECS, PROFILE_EVERY_N_HEARTBEATS, RETRY_MAX_SECS, RETRY_MIN_SECS},
     error::Result,
     neighbors::{next_step, Neighbors, Step},
+    parts::PART_EVERY_MS,
     presence::short_id,
     views::{CheckState, NetStatus},
 };
@@ -162,7 +165,9 @@ pub(super) async fn receive_loop(
             }
         };
         match next_step(event) {
-            Step::Message(message) => inner.on_message(&message.content, code),
+            Step::Message(message) => {
+                inner.on_message(&message.content, code);
+            }
             Step::Up(peer) => {
                 tracing::info!(peer = %short_id(&peer.to_z32()), "amigo conectado");
                 neighbors.up(peer);
@@ -212,6 +217,22 @@ async fn known_peers_loop(inner: Arc<Inner>, sender: GossipSender) {
     }
 }
 
+/// Manda e pede o que é grande demais pra ir de uma vez, devagar ([`crate::parts`]).
+pub(super) async fn parts_loop(inner: Weak<Inner>) {
+    let mut ticker = tokio::time::interval(Duration::from_millis(PART_EVERY_MS));
+    // Atrasado, segue no ritmo: recuperar o atraso mandaria tudo de uma vez.
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let Some(inner) = inner.upgrade().filter(|inner| !inner.is_closed()) else {
+            break;
+        };
+        for message in inner.next_parts() {
+            inner.broadcast(&message).await;
+        }
+    }
+}
+
 pub(super) async fn heartbeat_loop(inner: Arc<Inner>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(HEARTBEAT_SECS));
     let mut tick: u64 = 0;
@@ -226,8 +247,12 @@ pub(super) async fn heartbeat_loop(inner: Arc<Inner>) {
         inner.announce(full).await;
         if full {
             inner.announce_group().await;
+            inner.announce_sounds().await;
             if inner.group_unsaved.load(Ordering::Relaxed) {
                 inner.save_group();
+            }
+            if inner.sounds_unsaved.load(Ordering::Relaxed) {
+                inner.save_sounds();
             }
         }
         let expired = inner.book.lock().unwrap().expire(inner.steady_ms());

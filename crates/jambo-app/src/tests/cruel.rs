@@ -103,6 +103,8 @@ impl Cruel {
             id: "eu".into(),
             name: Some("eu".into()),
             avatar: None,
+            banner: None,
+            motion: None,
             group_code: Some("codigo-do-grupo".into()),
             groups: Vec::new(),
         };

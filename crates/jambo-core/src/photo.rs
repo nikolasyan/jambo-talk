@@ -133,6 +133,23 @@ pub(crate) fn from_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+pub(crate) fn to_base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let get = |n: usize| u32::from(three.get(n).copied().unwrap_or(0));
+        let bits = get(0) << 16 | get(1) << 8 | get(2);
+        for n in 0..4 {
+            out.push(if n <= three.len() {
+                LETTERS[(bits >> (18 - 6 * n) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
 /// Cabeçalhos de mentira, com o tamanho pedido, pros testes daqui e de fora.
 #[cfg(test)]
 pub(crate) mod fake {
@@ -153,22 +170,7 @@ pub(crate) mod fake {
         out
     }
 
-    pub(crate) fn base64(bytes: &[u8]) -> String {
-        const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        for three in bytes.chunks(3) {
-            let get = |n: usize| u32::from(three.get(n).copied().unwrap_or(0));
-            let bits = get(0) << 16 | get(1) << 8 | get(2);
-            for n in 0..4 {
-                out.push(if n <= three.len() {
-                    LETTERS[(bits >> (18 - 6 * n) & 63) as usize] as char
-                } else {
-                    '='
-                });
-            }
-        }
-        out
-    }
+    pub(crate) use super::to_base64 as base64;
 }
 
 #[cfg(test)]

@@ -75,7 +75,7 @@ impl Stamp {
     /// O carimbo de uma mudança feita aqui por cima de `current`. Com o
     /// relógio daqui atrasado, o horário puro perderia pra mudança que a
     /// pessoa está vendo e acabou de trocar.
-    fn after(self, current: &Stamp) -> Self {
+    pub(crate) fn after(self, current: &Stamp) -> Self {
         Self {
             at_ms: self.at_ms.max(current.at_ms.saturating_add(1)),
             ..self
@@ -83,7 +83,7 @@ impl Stamp {
     }
 
     /// Ninguém mudou ainda: é o valor de fábrica.
-    fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.at_ms == 0 && self.by.is_empty()
     }
 }
@@ -96,18 +96,18 @@ pub struct Lww<T> {
 }
 
 impl<T: Clone + Ord> Lww<T> {
-    fn new(value: T, stamp: Stamp) -> Self {
+    pub(crate) fn new(value: T, stamp: Stamp) -> Self {
         Self { value, stamp }
     }
 
     /// Um valor que perde de qualquer mudança feita por alguém.
-    fn unset(value: T) -> Self {
+    pub(crate) fn unset(value: T) -> Self {
         Self::new(value, Stamp::default())
     }
 
     /// Fica com o mais recente, ignorando carimbos depois de `limit_ms`. Com
     /// carimbos iguais vale o maior valor, só pra todos escolherem o mesmo.
-    fn merge(&mut self, other: &Lww<T>, limit_ms: u64) {
+    pub(crate) fn merge(&mut self, other: &Lww<T>, limit_ms: u64) {
         if other.stamp.at_ms <= limit_ms
             && !other.stamp.is_zero()
             && (&other.stamp, &other.value) > (&self.stamp, &self.value)
@@ -388,7 +388,7 @@ impl GroupState {
 }
 
 /// O último horário aceito: depois disso é relógio errado.
-fn latest(now_ms: u64) -> u64 {
+pub(crate) fn latest(now_ms: u64) -> u64 {
     now_ms.saturating_add(MAX_CLOCK_SKEW_MS)
 }
 
@@ -401,7 +401,7 @@ fn clean_name(name: Lww<String>, unset: &str) -> Lww<String> {
     Lww::new(names::fit(&name.value), name.stamp)
 }
 
-fn valid_author(by: &str) -> bool {
+pub(crate) fn valid_author(by: &str) -> bool {
     by.is_empty() || valid_id(by)
 }
 

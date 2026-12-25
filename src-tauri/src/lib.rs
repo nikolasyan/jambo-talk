@@ -203,6 +203,8 @@ async fn start_node(handle: tauri::AppHandle, data_dir: PathBuf) {
             CoreEvent::Net(status) => handle.emit(event::NET_STATUS, status),
             CoreEvent::Report(report) => handle.emit(event::NET_REPORT, report),
             CoreEvent::Group(group) => handle.emit(event::GROUP_UPDATED, group),
+            // O front antigo toca sempre os sons do app.
+            CoreEvent::Sounds(_) => Ok(()),
             CoreEvent::Problem(problem) => {
                 problems::tell(&handle, problem);
                 Ok(())

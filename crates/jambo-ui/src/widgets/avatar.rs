@@ -1,12 +1,17 @@
 //! A foto de alguém ou a inicial, com o anel verde de quem fala e a bolinha de online.
 
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
 use iced::{
     advanced::{
         layout, mouse, renderer,
-        widget::{Tree, Widget},
-        Layout, Renderer as _,
+        widget::{tree, Tree, Widget},
+        Clipboard, Layout, Renderer as _, Shell,
     },
-    Color, Element, Length, Rectangle, Size, Theme,
+    window, Color, Element, Event, Length, Rectangle, Size, Theme,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -16,10 +21,48 @@ use crate::{
     theme::{fade, FACES, FAINT, LEAF, SEMI, SIDE, WHITE},
 };
 
+/// Uma foto que se mexe: os quadros, e quanto dura cada um.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moving {
+    frames: Arc<[(Duration, Photo)]>,
+    total: Duration,
+}
+
+impl Moving {
+    /// `None` se não há o que mexer.
+    pub fn new(frames: Vec<(Duration, Photo)>) -> Option<Self> {
+        let still = frames.len() < 2 || frames.iter().any(|(time, _)| time.is_zero());
+        let total = frames.iter().map(|(time, _)| *time).sum();
+        (!still).then(|| Self {
+            frames: frames.into(),
+            total,
+        })
+    }
+
+    /// O quadro depois de tanto tempo rodando, e quanto falta pro próximo.
+    fn at(&self, since: Duration) -> (&Photo, Duration) {
+        let mut left = since.as_nanos() % self.total.as_nanos();
+        for (time, photo) in &*self.frames {
+            let time = time.as_nanos();
+            if left < time {
+                return (photo, Duration::from_nanos((time - left) as u64));
+            }
+            left -= time;
+        }
+        // O resto da conta é sempre menor que a soma.
+        (&self.frames[0].1, self.frames[0].0)
+    }
+}
+
+/// Quando a foto começou a se mexer, e a hora do quadro de agora.
+type Playing = Option<(Instant, Instant)>;
+
 pub struct Avatar {
     letter: String,
     color: Color,
     photo: Option<Photo>,
+    moving: Option<Moving>,
+    playing: bool,
     size: f32,
     speaking: bool,
     online: Option<bool>,
@@ -34,6 +77,8 @@ pub fn avatar(id: &str, name: &str, photo: Option<Photo>, size: f32) -> Avatar {
         letter: initial(name),
         color: color_of(id),
         photo,
+        moving: None,
+        playing: false,
         size,
         speaking: false,
         online: None,
@@ -44,8 +89,21 @@ pub fn avatar(id: &str, name: &str, photo: Option<Photo>, size: f32) -> Avatar {
 }
 
 impl Avatar {
+    /// Põe o anel e mexe a foto.
     pub fn speaking(mut self, speaking: bool) -> Self {
         self.speaking = speaking;
+        self.playing(speaking)
+    }
+
+    /// Só mexe a foto, sem o anel. Parada, ela mostra a `photo`.
+    pub fn playing(mut self, playing: bool) -> Self {
+        self.playing = playing;
+        self
+    }
+
+    /// Os quadros, se a foto se mexe.
+    pub fn moving(mut self, moving: Option<Moving>) -> Self {
+        self.moving = moving;
         self
     }
 
@@ -79,7 +137,7 @@ fn initial(name: &str) -> String {
 }
 
 /// Sempre a mesma pra cada pessoa. A conta é a da v0.1.3, pra ninguém mudar de cor.
-fn color_of(id: &str) -> Color {
+pub fn color_of(id: &str) -> Color {
     let hash = id.encode_utf16().fold(0_u32, |hash, unit| {
         hash.wrapping_mul(31).wrapping_add(u32::from(unit))
     });
@@ -94,6 +152,40 @@ fn faded(color: Color) -> Color {
 }
 
 impl<Message> Widget<Message, Theme, iced::Renderer> for Avatar {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Playing>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Playing::None)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        _: &iced::Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let Event::Window(window::Event::RedrawRequested(now)) = event else {
+            return;
+        };
+        let state: &mut Playing = tree.state.downcast_mut();
+        let moving = self.moving.as_ref().filter(|_| self.playing);
+        let Some(moving) = moving.filter(|_| layout.bounds().intersects(viewport)) else {
+            *state = None; // Na próxima fala, começa do primeiro quadro.
+            return;
+        };
+        let since = state.map_or(*now, |(since, _)| since);
+        *state = Some((since, *now));
+        let (_, next) = moving.at(now.saturating_duration_since(since));
+        shell.request_redraw_at(*now + next);
+    }
+
     fn size(&self) -> Size<Length> {
         Size::new(self.size.into(), self.size.into())
     }
@@ -109,7 +201,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Avatar {
 
     fn draw(
         &self,
-        _: &Tree,
+        tree: &Tree,
         renderer: &mut iced::Renderer,
         _: &Theme,
         _: &renderer::Style,
@@ -127,7 +219,12 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Avatar {
             disc(renderer, x, y, half + ring * 2.0, LEAF);
             disc(renderer, x, y, half + ring, self.ground);
         }
-        if let Some(photo) = &self.photo {
+        let playing: &Playing = tree.state.downcast_ref();
+        let frame = playing.as_ref().and_then(|(since, now)| {
+            let moving = self.moving.as_ref().filter(|_| self.playing)?;
+            Some(moving.at(now.saturating_duration_since(*since)).0)
+        });
+        if let Some(photo) = frame.or(self.photo.as_ref()) {
             let mut sprite = Sprite::new(Source::Photo(photo.clone()));
             (sprite.round, sprite.dim) = (true, self.dim);
             sprite.opacity = self.opacity;
@@ -163,6 +260,21 @@ impl<'a, Message: 'a> From<Avatar> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_foto_que_se_mexe_da_a_volta_e_diz_quando_troca() {
+        let photo = || Photo::new(1, 1, vec![0; 4]).unwrap();
+        let ms = Duration::from_millis;
+        let (a, b) = (photo(), photo());
+        let moving = Moving::new(vec![(ms(100), a.clone()), (ms(50), b.clone())]).unwrap();
+        assert_eq!(moving.at(ms(0)), (&a, ms(100)));
+        assert_eq!(moving.at(ms(99)), (&a, ms(1)));
+        assert_eq!(moving.at(ms(100)), (&b, ms(50)));
+        assert_eq!(moving.at(ms(150)), (&a, ms(100)));
+        assert_eq!(moving.at(ms(150 * 9_000_000 + 120)), (&b, ms(30)));
+        assert!(Moving::new(vec![(ms(100), photo())]).is_none(), "um só");
+        assert!(Moving::new(vec![(ms(0), photo()), (ms(0), photo())]).is_none());
+    }
 
     #[test]
     fn a_inicial_e_maiuscula_e_emoji_fica_inteiro() {

@@ -1,7 +1,7 @@
 //! O que entra e o que sai das regras: a pessoa age (`Action`), algo acontece (`Event`), e
 //! `App` responde com o que fazer (`Effect`), na ordem em que tem que ser feito.
 
-use jambo_core::{CoreEvent, GroupView, MemberView, NetReport, ProfileView};
+use jambo_core::{sounds::Which, Blob, CoreEvent, GroupView, MemberView, NetReport, ProfileView};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -75,11 +75,15 @@ pub enum Action {
     Start {
         name: String,
         avatar: Option<String>,
+        /// Os quadros da foto, se ela se mexe (`jambo_core::motion`).
+        motion: Option<Blob>,
         code: String,
     },
     SaveProfile {
         name: String,
         avatar: Option<String>,
+        banner: Option<String>,
+        motion: Option<Blob>,
     },
     /// Entra em outro grupo, ou num que acabou de criar (`created`).
     UseCode {
@@ -95,6 +99,13 @@ pub enum Action {
     },
     DeleteChannel(String),
     RenameGroup(String),
+    /// Troca um som do grupo, pra todos. `None` volta ao som do app.
+    SetGroupSound {
+        which: Which,
+        data: Option<Blob>,
+    },
+    /// Toca um som do grupo, mesmo com eles desligados.
+    HearGroupSound(Which),
     /// Abriu ou fechou uma janelinha: o resultado da anterior some.
     ClearForm,
 
@@ -203,6 +214,12 @@ pub enum NodeCmd {
     SaveProfile {
         name: String,
         avatar: Option<String>,
+        banner: Option<String>,
+        motion: Option<Blob>,
+    },
+    SetSound {
+        which: Which,
+        data: Option<Blob>,
     },
     CreateChannel(String),
     RenameChannel {
@@ -605,6 +622,8 @@ pub enum Sound {
     ScreenEnded,
     /// O botão "Testar som".
     Test,
+    /// O botão "Ouvir" dos sons do grupo.
+    Hear(Which),
 }
 
 /// Como tratar a voz que sai.
@@ -765,6 +784,13 @@ pub enum Effect {
         id: PeerId,
         of: SoundOf,
         gain: f32,
+    },
+    /// Os sons que o grupo escolheu. Sem um deles, ou se ele não abrir, toca o do app. Com
+    /// `on` desligado, valem só pro `Sound::Hear`.
+    GroupSounds {
+        enter: Option<Blob>,
+        leave: Option<Blob>,
+        on: bool,
     },
     Play {
         ticket: Ticket,

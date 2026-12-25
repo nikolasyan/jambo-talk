@@ -14,6 +14,13 @@ A primeira parte do app a sair do navegador: o som da tela.
   a tela que não abre, a câmera desconectada, a redução de ruído que não liga, a saída de som que o
   Windows recusa, o disco cheio e outros.
 - Se o app fechar sozinho, ele conta quando abrir de novo, e o motivo vai no "Exportar diagnóstico".
+- Perfil: clicar em alguém abre a foto, o nome e um banner. Cada um edita o seu.
+- Foto de perfil em GIF: ela se mexe só enquanto a pessoa fala.
+- Sons de entrada e saída do grupo, iguais pra todos: em Ajustes › Grupo, qualquer um troca, ouve
+  ou volta ao som do app. Em Ajustes › Áudio, cada um pode desligar e ouvir os do app.
+- Cesta de jambos também com a tela de alguém expandida: o botão da fruta, nos controles, abre a cesta
+  no canto de baixo.
+- Banner, GIF e sons vão pros amigos em pedaços, devagar, pra não atrapalhar a voz (ADR 0017).
 
 ## [0.1.3] — 2026-12-22
 

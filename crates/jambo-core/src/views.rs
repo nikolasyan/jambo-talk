@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::blob::Blob;
+
 /// Algo falhou neste PC e a pessoa precisa saber. O texto de cada um, com o motivo e o
 /// que fazer, fica no front (`src/lib/problems.ts`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -44,6 +46,12 @@ pub struct ProfileView {
     pub name: Option<String>,
     /// Foto em data URL, ou `None`.
     pub avatar: Option<String>,
+    /// O banner do perfil em data URL, ou `None`. O front antigo não usa.
+    #[serde(skip)]
+    pub banner: Option<String>,
+    /// Os quadros da foto que se mexe, ou `None`. O front antigo não usa.
+    #[serde(skip)]
+    pub motion: Option<Blob>,
     /// Código do grupo salvo neste PC, ou `None` antes de digitar.
     pub group_code: Option<String>,
     /// Os outros grupos em que a pessoa já esteve, do mais recente pro mais antigo.
@@ -80,6 +88,12 @@ pub struct MemberView {
     pub id: String,
     pub name: String,
     pub avatar: Option<String>,
+    /// O banner do perfil em data URL, ou `None`. O front antigo não usa.
+    #[serde(skip)]
+    pub banner: Option<String>,
+    /// Os quadros da foto que se mexe, ou `None`. O front antigo não usa.
+    #[serde(skip)]
+    pub motion: Option<Blob>,
     pub online: bool,
     pub is_me: bool,
     /// Canal de voz em que está, ou `None`.

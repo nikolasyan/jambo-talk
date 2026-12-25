@@ -6,10 +6,13 @@ use jambo_app::{
     settings::{Prefs, VoiceMode},
     *,
 };
-use jambo_core::{CoreEvent, MemberView, NetStatus};
+use jambo_core::{
+    sounds::{SoundPick, SoundsView, Which},
+    Blob, CoreEvent, MemberView, NetStatus,
+};
 use jambo_ui::{
     Answer, Change, Dialog, GroupStep, Hand, Local, Menu, Message, NameForm, Naming, OtherStep,
-    Person, PhotoTrouble, Tab,
+    Person, PhotoTrouble, SoundTrouble, Tab,
 };
 
 use super::world::{group, person, profile, report, World};
@@ -157,6 +160,8 @@ pub const ALL: &[Scene] = &[
         w.act(Action::ToggleStrip);
         w
     }),
+    ("expandido-cesta", || basket_over(true)),
+    ("expandido-cesta-sem-faixa", || basket_over(false)),
     ("dividido", || {
         let mut w = videos();
         open(&mut w, "bia", Video::Screen);
@@ -249,6 +254,8 @@ pub const ALL: &[Scene] = &[
         w.send(Local::Open(Dialog::Profile(Person {
             name: "Nikolas".into(),
             avatar: Some("foto:2".into()),
+            banner: Some("banner:2".into()),
+            motion: None,
             error: None,
         })));
         w.send(Message::Answer(Answer::PhotoFailed(
@@ -256,7 +263,28 @@ pub const ALL: &[Scene] = &[
         )));
         w
     }),
+    ("perfil-de-alguem", || see("bia")),
+    ("perfil-sem-banner", || see("gui")),
+    ("perfil-meu", || see("eu")),
     ("ajustes-grupo", || settings(Tab::Group)),
+    ("ajustes-grupo-sons", || {
+        let mut w = settings(Tab::Group);
+        let pick = |by: &str, data: Option<Vec<u8>>| {
+            Some(SoundPick {
+                by: by.into(),
+                data: data.map(Blob::from),
+            })
+        };
+        w.on(Event::Core(CoreEvent::Sounds(SoundsView {
+            enter: pick("bia", Some(vec![1])),
+            leave: pick("gui", None),
+        })));
+        w.send(Message::Answer(Answer::PickedSound(
+            Which::Leave,
+            Err(SoundTrouble::NotASound),
+        )));
+        w
+    }),
     ("ajustes-grupo-outros", || {
         let mut w = settings(Tab::Group);
         let other = |code: &str, name: &str, channels: &[&str]| jambo_core::OtherGroup {
@@ -393,6 +421,12 @@ pub const ALL: &[Scene] = &[
     }),
 ];
 
+fn see(id: &str) -> World {
+    let mut w = lobby();
+    w.send(Local::Open(Dialog::Member(id.into())));
+    w
+}
+
 /// Sem fundo nem carregador animados: o retrato sai sempre igual.
 fn find(name: &str) -> World {
     let found = ALL.iter().find(|(n, _)| *n == name);
@@ -415,6 +449,7 @@ fn start(name: Option<&str>, code: Option<&str>) -> World {
 pub fn members() -> Vec<MemberView> {
     let mut bia = person("bia", "Bia", Some("geral"));
     bia.avatar = Some("foto:1".into());
+    bia.banner = Some("banner:1".into());
     let mut leo = person("leo", "Léo", Some("geral"));
     leo.mic = false;
     let mut gui = person("gui", "Gui", None);
@@ -463,7 +498,24 @@ fn sharing(all: &mut Vec<MemberView>) {
 }
 
 fn videos() -> World {
-    let mut w = call();
+    videos_with(still())
+}
+
+/// A tela da bia expandida, com a cesta de jambos aberta.
+fn basket_over(strip: bool) -> World {
+    let mut prefs = still();
+    prefs.jambos = true;
+    let mut w = videos_with(prefs);
+    open(&mut w, "bia", Video::Screen);
+    if !strip {
+        w.act(Action::ToggleStrip);
+    }
+    w.act(Action::ToggleBasket);
+    w
+}
+
+fn videos_with(prefs: Prefs) -> World {
+    let mut w = call_with(prefs);
     w.people(|all| {
         sharing(all);
         if let Some(m) = all.iter_mut().find(|m| m.id == "jo") {

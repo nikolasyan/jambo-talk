@@ -130,6 +130,8 @@ pub struct Sprite {
     pub turn: f32,
     /// Corta em círculo.
     pub round: bool,
+    /// Raio dos cantos de cima e dos de baixo. Não vale pra quem está girando.
+    pub corners: (f32, f32),
     /// Sem vida: quase cinza e mais escuro.
     pub dim: bool,
     /// Que parte da altura aparece, de 0 a 1.
@@ -149,6 +151,7 @@ impl Sprite {
             opacity: 1.0,
             turn: 0.0,
             round: false,
+            corners: (0.0, 0.0),
             dim: false,
             rows: (0.0, 1.0),
             across: (0.0, 1.0),
@@ -228,6 +231,7 @@ struct Out {
   @location(1) @interpolate(flat) tint: vec4f,
   @location(2) @interpolate(flat) look: vec4f,
   @location(3) @interpolate(flat) part: vec4f,
+  @location(4) @interpolate(flat) extra: vec4f,
 };
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
@@ -238,11 +242,17 @@ struct Out {
 ) -> Out {
   let at = vec2f(f32(i & 1u), f32(i >> 1u));
   let p = mix(quad.xy, quad.zw, at);
-  return Out(vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0), (at - 0.5) * extra.x + 0.5, tint, look, part);
+  return Out(vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0), (at - 0.5) * extra.x + 0.5, tint, look, part, extra);
 }
 @fragment fn fs(o: Out) -> @location(0) vec4f {
   let q = o.at - 0.5;
   let edge = fwidth(length(q));
+  // Os cantos, numa medida em que a altura vale 1.
+  let half = vec2f(o.extra.w, 1.0) * 0.5;
+  let curve = select(o.extra.z, o.extra.y, q.y < 0.0);
+  let away = abs(q) * vec2f(o.extra.w, 1.0) - half + curve;
+  let beyond = length(max(away, vec2f(0.0))) - curve;
+  let soft = fwidth(q.y);
   let c = cos(o.look.x);
   let s = sin(o.look.x);
   let r = vec2f(c * q.x + s * q.y, c * q.y - s * q.x) + 0.5;
@@ -256,6 +266,7 @@ struct Out {
   }
   var a = o.tint.a;
   if (o.look.y > 0.5) { a *= 1.0 - smoothstep(0.5 - edge, 0.5, length(q)); }
+  if (curve > 0.0 && all(away > vec2f(0.0))) { a *= 1.0 - smoothstep(-soft, 0.0, beyond); }
   if (!inside || o.at.y < o.part.x || o.at.y > o.part.y) { a = 0.0; }
   return output(color * a);
 }";
@@ -392,9 +403,9 @@ impl shader::Primitive for Drawn {
                 s.across.0,
                 s.across.1,
                 s.room(),
-                0.0,
-                0.0,
-                0.0,
+                s.corners.0 / bounds.height,
+                s.corners.1 / bounds.height,
+                bounds.width / bounds.height,
             ],
         );
         self.slot.store(slot, Relaxed);

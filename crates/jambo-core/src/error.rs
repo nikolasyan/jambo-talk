@@ -39,6 +39,18 @@ pub enum CoreError {
     #[error("a foto passou do limite de {max} KB")]
     AvatarTooBig { max: usize },
 
+    #[error("o banner passou do limite de {max} KB")]
+    BannerTooBig { max: usize },
+
+    #[error("o banner precisa ser uma imagem JPEG, PNG ou WebP de até 1024 × 1024")]
+    InvalidBanner,
+
+    #[error("a foto que se mexe passou dos limites ou veio estragada")]
+    InvalidMotion,
+
+    #[error("o som passou de {max} segundos ou veio estragado")]
+    InvalidSound { max: u32 },
+
     #[error("identificador de membro inválido")]
     BadMemberId,
 

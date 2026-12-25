@@ -34,9 +34,10 @@ use jambo_app::{
     tiles::TileKey,
     Action, Effect, Event, SoundOf, Video,
 };
-use jambo_core::CoreEvent;
+use jambo_core::{sounds::Which, Blob, CoreEvent, MemberView};
 use jambo_ui::{
-    theme, Answer, Change, Dialog, Hand, Local, Menu, Message, NameForm, Naming, OtherStep,
+    theme, Answer, Ask, Change, Dialog, Hand, Local, Menu, Message, NameForm, Naming, OtherStep,
+    SoundTrouble,
 };
 
 use self::{
@@ -445,6 +446,34 @@ fn na_faixa_rolada_pro_lado_o_jambo_acerta_quem_esta_embaixo_dele() {
 }
 
 #[test]
+fn com_a_tela_de_alguem_expandida_da_pra_abrir_a_cesta_e_acertar_ela() {
+    for size in [theme::WINDOW, Size::new(960.0, 560.0)] {
+        let mut stage = stage(size);
+        let mut world = scene("expandido-cesta-sem-faixa");
+        world.hold = thrown;
+        let basket = Point::new(size.width - 82.0, size.height - 40.0);
+        let middle = Point::new(size.width / 2.0, size.height * 0.4);
+        let left = mouse::Button::Left;
+        let mut toss = |world: &mut World| {
+            THROWN.with(|t| *t.borrow_mut() = None);
+            stage.picture(world, 1.0);
+            stage.mouse(world, basket, &[mouse::Event::ButtonPressed(left)]);
+            stage.mouse(world, middle, &[]);
+            // Parado um instante, ele só cai ali.
+            std::thread::sleep(Duration::from_millis(150));
+            stage.mouse(world, middle, &[mouse::Event::ButtonReleased(left)]);
+            std::thread::sleep(Duration::from_millis(260));
+            world.send(Local::Alarm);
+            THROWN.with(|t| t.borrow_mut().take())
+        };
+        assert_eq!(toss(&mut world).as_deref(), Some("bia"), "{size:?}");
+        assert!(world.app.expanded(), "arremessar não fecha a tela");
+        world.act(Action::ToggleBasket);
+        assert_eq!(toss(&mut world), None, "a cesta está fechada");
+    }
+}
+
+#[test]
 fn o_jambo_na_mao_cai_se_uma_janelinha_abre() {
     let mut stage = stage(theme::WINDOW);
     let mut world = crowd(2, with_jambos());
@@ -608,6 +637,187 @@ fn a_foto_escolhida_que_nao_veio_diz_por_que_e_o_que_fazer() {
 }
 
 #[test]
+fn clicar_em_alguem_abre_o_perfil_e_esc_fecha() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("canais");
+    for (id, words) in [
+        ("bia", "em Geral"),
+        ("gui", "Offline"),
+        ("eu", "Editar perfil"),
+    ] {
+        world.send(Local::Open(Dialog::Member(id.into())));
+        stage.forget();
+        stage.frame(&mut world);
+        let all = stage.texts(&world);
+        assert!(all.iter().any(|t| t == words), "{id}: {all:?}");
+        world.send(Local::Escape);
+        assert!(world.ui.dialog().is_none());
+    }
+    // Quem saiu da lista leva o perfil aberto junto.
+    world.send(Local::Open(Dialog::Member("bia".into())));
+    world.people(|all| all.retain(|m| m.id != "bia"));
+    world.run(100);
+    assert!(world.ui.dialog().is_none());
+}
+
+#[test]
+fn a_foto_so_se_mexe_enquanto_a_pessoa_fala() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("chamada");
+    world.people(|all| {
+        for m in all.iter_mut().filter(|m| m.id == "bia") {
+            m.motion = Some(Blob::from(vec![7]));
+        }
+    });
+    let speak = |world: &mut World, db: f32| {
+        world.on(Event::Levels([("bia".into(), db)].into()));
+        world.run(3000);
+        world.on(Event::Levels([("bia".into(), db)].into()));
+    };
+    speak(&mut world, -90.0);
+    stage.forget();
+    let still = stage.picture(&mut world, 1.0).1;
+    // Três cores, 100 ms cada: em 350 ms passam todas.
+    let moves = |stage: &mut Stage, world: &mut World| {
+        let mut seen = Vec::<Vec<u8>>::new();
+        for _ in 0..8 {
+            stage.frame(world);
+            let now = stage.snap(world, 1.0).1;
+            if !seen.contains(&now) {
+                seen.push(now);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        seen.len()
+    };
+    assert_eq!(moves(&mut stage, &mut world), 1, "calada, fica parada");
+    speak(&mut world, -15.0);
+    assert!(world.app.call.speaking.contains("bia"));
+    assert!(moves(&mut stage, &mut world) >= 3);
+    // Quem pediu menos movimento ao Windows vê só o anel.
+    world.ui.set_reduce_motion(true);
+    assert_eq!(moves(&mut stage, &mut world), 1);
+    world.ui.set_reduce_motion(false);
+    speak(&mut world, -90.0);
+    assert!(!world.app.call.speaking.contains("bia"));
+    stage.frame(&mut world);
+    let (size, end) = stage.picture(&mut world, 1.0);
+    let other = (0..end.len() / 4).filter(|i| end[i * 4..i * 4 + 4] != still[i * 4..i * 4 + 4]);
+    let other: Vec<_> = other
+        .map(|i| (i as u32 % size.width, i as u32 / size.width))
+        .collect();
+    let (first, last) = (other.first(), other.last());
+    assert!(other.is_empty(), "não voltou à foto: {first:?} a {last:?}");
+}
+
+#[test]
+fn os_quadros_so_abrem_pra_quem_esta_por_perto() {
+    let opened = |world: &mut World| {
+        let output = world.ui.sync(&world.app);
+        let asks = output.asks.into_iter();
+        asks.filter(|ask| matches!(ask, Ask::OpenMotion(_))).count()
+    };
+    // Bia está no Geral, e você ainda não entrou.
+    let mut world = scene("canais");
+    let bia = |m: &mut MemberView| m.motion = (m.id == "bia").then(|| Blob::from(vec![7]));
+    world.app.members.iter_mut().for_each(bia);
+    assert_eq!(opened(&mut world), 0);
+    let mut world = scene("chamada");
+    world.app.members.iter_mut().for_each(bia);
+    assert_eq!(opened(&mut world), 1);
+    assert_eq!(opened(&mut world), 0, "uma vez só");
+    // O perfil aberto mostra a de qualquer um.
+    let mut world = scene("perfil-de-alguem");
+    world.app.members.iter_mut().for_each(bia);
+    assert_eq!(opened(&mut world), 1);
+}
+
+#[test]
+fn a_foto_que_se_mexe_vai_junto_ao_salvar_e_sai_com_a_foto() {
+    let mut world = scene("canais");
+    world.send(Local::Open(Dialog::Profile(jambo_ui::Person {
+        name: "Nikolas".into(),
+        ..Default::default()
+    })));
+    world.send(Local::PickPhoto);
+    world.send(Local::Submit);
+    assert_eq!(world.app.profile.motion, Some(Blob::from(vec![3])));
+    let me = &world.app;
+    let form = jambo_ui::Person {
+        name: "Nikolas".into(),
+        avatar: me.profile.avatar.clone(),
+        motion: me.profile.motion.clone(),
+        ..Default::default()
+    };
+    world.send(Local::Open(Dialog::Profile(form)));
+    world.send(Local::DropPhoto);
+    world.send(Local::Submit);
+    assert!(world.app.profile.motion.is_none() && world.app.profile.avatar.is_none());
+}
+
+#[test]
+fn os_sons_do_grupo_se_trocam_e_voltam_em_ajustes() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("ajustes-grupo");
+    let texts = |stage: &mut Stage, world: &mut World| {
+        stage.forget();
+        stage.frame(world);
+        stage.texts(world).join("\n")
+    };
+    let all = texts(&mut stage, &mut world);
+    assert!(
+        all.contains("Som do app") && !all.contains("Voltar ao do app"),
+        "{all}"
+    );
+    world.send(Local::PickSound(Which::Enter));
+    assert!(world.app.sounds.enter.is_some() && world.app.sounds.leave.is_none());
+    let all = texts(&mut stage, &mut world);
+    assert!(
+        all.contains("Escolhido por você") && all.contains("Voltar ao do app"),
+        "{all}"
+    );
+    // Um arquivo ruim não mexe no que vale, e diz o que fazer.
+    let bad = Answer::PickedSound(Which::Enter, Err(SoundTrouble::NotASound));
+    world.send(Message::Answer(bad));
+    assert!(world.app.sounds.enter.is_some());
+    let all = texts(&mut stage, &mut world);
+    assert!(all.contains("Escolha um em MP3, WAV ou M4A"), "{all}");
+    world.send(Local::DropSound(Which::Enter));
+    assert!(world.app.sounds.enter.is_none());
+    assert!(!texts(&mut stage, &mut world).contains("Escolha um em MP3"));
+    // Fechou Ajustes com a janela de escolher aberta: não troca o som de todos.
+    let mut world = scene("canais");
+    let late = Answer::PickedSound(Which::Enter, Ok(Some(Blob::from(vec![1]))));
+    world.send(Message::Answer(late));
+    assert!(world.app.sounds.enter.is_none());
+}
+
+#[test]
+fn a_foto_do_perfil_aparece_inteira_embaixo_do_banner() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("perfil-de-alguem");
+    let (size, rgba) = stage.picture(&mut world, 1.0);
+    let at = |x: u32, y: u32| {
+        let i = (y * size.width + x) as usize * 4;
+        &rgba[i..i + 3]
+    };
+    // A foto de mentira tem um círculo cor de pele no meio: mede a altura e a largura dele.
+    let skin = |p: &[u8]| p[0] > 235 && p[1].abs_diff(226) < 12 && p[2].abs_diff(190) < 16;
+    let (mut xs, mut ys) = (Vec::new(), Vec::new());
+    for y in 150..600 {
+        for x in 372..500 {
+            if skin(at(x, y)) {
+                xs.push(x);
+                ys.push(y);
+            }
+        }
+    }
+    let span = |all: &[u32]| all.iter().max().unwrap() - all.iter().min().unwrap();
+    let (wide, tall) = (span(&xs), span(&ys));
+    assert!(wide > 40 && wide.abs_diff(tall) <= 2, "{wide} x {tall}");
+}
+
+#[test]
 fn a_sua_foto_que_nao_abre_tem_explicacao_em_seu_perfil() {
     let mut stage = stage(theme::WINDOW);
     let looks = |stage: &mut Stage, avatar: &str| {
@@ -615,6 +825,8 @@ fn a_sua_foto_que_nao_abre_tem_explicacao_em_seu_perfil() {
         world.send(Local::Open(Dialog::Profile(jambo_ui::Person {
             name: "Nikolas".into(),
             avatar: Some(avatar.into()),
+            banner: None,
+            motion: None,
             error: None,
         })));
         stage.forget();

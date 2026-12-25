@@ -6,18 +6,20 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::atomic::{AtomicIsize, Ordering::Relaxed},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use base64::{prelude::BASE64_STANDARD, Engine as _};
 use jambo_app::{net::WindowsPage, KeyError};
+use jambo_core::{config::MAX_BANNER_BYTES, motion, sounds, Blob};
+use jambo_media::clip::{self, ClipError};
 use jambo_pc::{
     diagnostics,
     keys::{self, Keys},
-    photo::{self, PhotoError},
+    photo::{self, Files, PhotoError},
     shell::{self, Page},
 };
-use jambo_ui::{Photo, PhotoTrouble};
+use jambo_ui::{Moving, Photo, PhotoTrouble, SoundTrouble};
 use windows::{
     core::GUID,
     Win32::{
@@ -33,6 +35,8 @@ use crate::metrics::utc;
 
 /// O maior lado de uma foto nas telas.
 const PHOTO: u32 = 256;
+/// O de um banner. Só um fica aberto por vez.
+const BANNER: u32 = 1024;
 
 /// A tecla de falar. Uma por vez, e pode demorar.
 pub trait Board: Send {
@@ -47,8 +51,12 @@ pub type OnKey = Box<dyn Fn(bool) + Send>;
 /// Tudo aqui pode demorar: chame fora da thread das telas.
 pub trait Pc: Send + Sync {
     fn copy(&self, text: &str) -> Result<(), String>;
-    /// `None` se a pessoa desistiu.
-    fn pick_photo(&self) -> Result<Option<(String, Photo)>, PhotoTrouble>;
+    /// `None` se a pessoa desistiu. O último são os quadros, se a foto se mexe.
+    fn pick_photo(&self) -> Result<Option<(String, Photo, Option<Blob>)>, PhotoTrouble>;
+    /// O mesmo, pro banner do perfil.
+    fn pick_banner(&self) -> Result<Option<(String, Photo)>, PhotoTrouble>;
+    /// Um som pro grupo, já cortado e compactado.
+    fn pick_sound(&self) -> Result<Option<Blob>, SoundTrouble>;
     fn open_logs(&self, logs: &Path) -> Result<(), String>;
     fn open_page(&self, page: WindowsPage) -> Result<(), String>;
     /// Grava o diagnóstico e mostra onde ficou. Devolve o nome do arquivo.
@@ -63,22 +71,27 @@ pub struct Windows {
     pub window: AtomicIsize,
 }
 
-impl Pc for Windows {
-    fn copy(&self, text: &str) -> Result<(), String> {
-        clipboard_win::set_clipboard_string(text).map_err(|e| e.to_string())
+impl Windows {
+    fn choose(&self, title: &str, files: Files) -> Result<Option<PathBuf>, String> {
+        let owner = Some(self.window.load(Relaxed)).filter(|window| *window != 0);
+        photo::choose(owner, title, files)
     }
 
-    fn pick_photo(&self) -> Result<Option<(String, Photo)>, PhotoTrouble> {
-        let owner = Some(self.window.load(Relaxed)).filter(|window| *window != 0);
-        let chosen = photo::choose(owner).map_err(|err| {
-            tracing::warn!("a janela de escolher a foto não abriu: {err}");
+    fn pick(
+        &self,
+        title: &str,
+        make: impl Fn(&Path) -> Result<(String, Option<Blob>), PhotoError>,
+        open: fn(&str) -> Option<Photo>,
+    ) -> Result<Option<(String, Photo, Option<Blob>)>, PhotoTrouble> {
+        let chosen = self.choose(title, Files::Images).map_err(|err| {
+            tracing::warn!("a janela de escolher a imagem não abriu: {err}");
             PhotoTrouble::Window
         })?;
         let Some(path) = chosen else {
             return Ok(None);
         };
-        let url = photo::avatar(&path).map_err(|err| {
-            tracing::warn!("a foto escolhida não serviu: {err}");
+        let (url, motion) = make(&path).map_err(|err| {
+            tracing::warn!("a imagem escolhida não serviu: {err}");
             match err {
                 PhotoError::NotAnImage => PhotoTrouble::NotAnImage,
                 PhotoError::TooBig => PhotoTrouble::TooBig,
@@ -86,8 +99,59 @@ impl Pc for Windows {
             }
         })?;
         // O motivo já foi pro log.
-        let photo = open_photo(&url).ok_or(PhotoTrouble::Unreadable)?;
-        Ok(Some((url, photo)))
+        let photo = open(&url).ok_or(PhotoTrouble::Unreadable)?;
+        Ok(Some((url, photo, motion)))
+    }
+}
+
+/// Os tamanhos tentados pra um som do grupo, em bits por segundo, até caber.
+const BITRATES: [u32; 3] = [64_000, 48_000, 32_000];
+
+/// Do arquivo ao que vai pros amigos.
+fn group_sound(file: &Path) -> Result<Blob, SoundTrouble> {
+    let trouble = |err: ClipError| {
+        tracing::warn!("o som escolhido não serviu: {err}");
+        match err {
+            ClipError::NotASound => SoundTrouble::NotASound,
+            ClipError::Silent => SoundTrouble::Silent,
+            ClipError::Unreadable(_) => SoundTrouble::Unreadable,
+            ClipError::Codec(_) => SoundTrouble::Failed,
+        }
+    };
+    let samples = clip::read(file).and_then(|all| clip::trim(&all));
+    let samples = samples.map_err(trouble)?;
+    for bitrate in BITRATES {
+        let packets = clip::encode(&samples, bitrate).map_err(|e| trouble(e.into()))?;
+        if let Some(pack) = sounds::pack(packets.iter().map(Vec::as_slice)) {
+            return Ok(pack);
+        }
+    }
+    tracing::warn!("o som escolhido não coube nem no menor tamanho");
+    Err(SoundTrouble::Failed)
+}
+
+impl Pc for Windows {
+    fn copy(&self, text: &str) -> Result<(), String> {
+        clipboard_win::set_clipboard_string(text).map_err(|e| e.to_string())
+    }
+
+    fn pick_photo(&self) -> Result<Option<(String, Photo, Option<Blob>)>, PhotoTrouble> {
+        self.pick("Escolha a sua foto", photo::avatar, open_photo)
+    }
+
+    fn pick_banner(&self) -> Result<Option<(String, Photo)>, PhotoTrouble> {
+        let make = |file: &Path| Ok((photo::banner(file, MAX_BANNER_BYTES)?, None));
+        let picked = self.pick("Escolha o seu banner", make, open_banner)?;
+        Ok(picked.map(|(url, photo, _)| (url, photo)))
+    }
+
+    fn pick_sound(&self) -> Result<Option<Blob>, SoundTrouble> {
+        let chosen = self.choose("Escolha o som do grupo", Files::Sounds);
+        let chosen = chosen.map_err(|err| {
+            tracing::warn!("a janela de escolher o som não abriu: {err}");
+            SoundTrouble::Window
+        })?;
+        chosen.map(|file| group_sound(&file)).transpose()
     }
 
     fn open_logs(&self, logs: &Path) -> Result<(), String> {
@@ -166,18 +230,40 @@ pub fn random() -> Option<[u8; 16]> {
 
 /// Abre a foto de um perfil (`data:image/jpeg;base64,...`), reduzida pro tamanho das telas.
 pub fn open_photo(url: &str) -> Option<Photo> {
+    open_up_to(url, PHOTO)
+}
+
+/// O mesmo, pro banner.
+pub fn open_banner(url: &str) -> Option<Photo> {
+    open_up_to(url, BANNER)
+}
+
+/// Os quadros de uma foto que se mexe. Com um quebrado, ela fica parada.
+pub fn open_motion(pack: &Blob) -> Option<Moving> {
+    let frames = motion::frames(pack)?.into_iter();
+    let frames = frames.map(|(ms, jpeg)| {
+        let time = Duration::from_millis(ms.into());
+        Some((time, open_image(jpeg, motion::SIDE)?))
+    });
+    Moving::new(frames.collect::<Option<_>>()?)
+}
+
+fn open_up_to(url: &str, side: u32) -> Option<Photo> {
     let (_, text) = url.split_once(";base64,")?;
-    let bytes = BASE64_STANDARD.decode(text).ok()?;
-    let picture = photo::open(&bytes)
+    open_image(&BASE64_STANDARD.decode(text).ok()?, side)
+}
+
+fn open_image(bytes: &[u8], side: u32) -> Option<Photo> {
+    let picture = photo::open(bytes)
         .map_err(|err| tracing::warn!("uma foto não abriu: {err}"))
         .ok()?;
-    let (width, height, rgba) = shrink(picture.width, picture.height, picture.rgba);
+    let (width, height, rgba) = shrink(picture.width, picture.height, picture.rgba, side);
     Photo::new(width, height, rgba)
 }
 
 /// Pula pontos até caber. As do app já vêm com 128 pontos: isto é pra quem mandar outra coisa.
-fn shrink(width: u32, height: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
-    let step = width.max(height).div_ceil(PHOTO).max(1);
+fn shrink(width: u32, height: u32, rgba: Vec<u8>, side: u32) -> (u32, u32, Vec<u8>) {
+    let step = width.max(height).div_ceil(side).max(1);
     if step == 1 {
         return (width, height, rgba);
     }
@@ -284,12 +370,64 @@ mod tests {
         let rgba: Vec<u8> = (0..width * height)
             .flat_map(|i| [(i % width / 100) as u8, (i / width / 100) as u8, 0, 255])
             .collect();
-        let (w, h, small) = shrink(width, height, rgba);
+        let (w, h, small) = shrink(width, height, rgba, PHOTO);
         assert_eq!((w, h), (200, 100));
         assert_eq!(small.len(), 200 * 100 * 4);
         // O ponto do canto de baixo, à direita.
         assert_eq!(small[small.len() - 4..], [5, 2, 0, 255]);
-        assert_eq!(shrink(1, 1, vec![9; 4]), (1, 1, vec![9; 4]));
+        assert_eq!(shrink(1, 1, vec![9; 4], PHOTO), (1, 1, vec![9; 4]));
+    }
+
+    #[test]
+    fn um_gif_vira_foto_que_se_mexe_e_abre_nas_telas() {
+        // Um ponto vermelho e um verde, 100 ms cada.
+        let frame = |pixel: u8| {
+            let mut out = vec![0x21, 0xf9, 4, 0, 10, 0, 0, 0];
+            out.extend([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, pixel, 1, 0]);
+            out
+        };
+        let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\xff\0".to_vec();
+        gif.extend([frame(0x44), frame(0x4c)].concat());
+        gif.push(0x3b);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("foto.gif");
+        std::fs::write(&file, gif).unwrap();
+        let (url, motion) = photo::avatar(&file).unwrap();
+        assert!(open_photo(&url).is_some());
+        assert!(open_motion(&motion.expect("dois quadros")).is_some());
+        assert!(open_motion(&Blob::from(vec![1, 2, 3])).is_none());
+    }
+
+    #[test]
+    fn um_arquivo_vira_som_do_grupo_ou_diz_o_motivo() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = |name: &str, volume: f32| {
+            let samples = (0..48_000 * 5).map(|n| (n as f32 * 0.06).sin() * volume);
+            let pcm: Vec<u8> = samples
+                .flat_map(|s| ((s * 32_000.0) as i16).to_le_bytes())
+                .collect();
+            let mut out = b"RIFF".to_vec();
+            out.extend((36 + pcm.len() as u32).to_le_bytes());
+            out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+            out.extend(48_000_u32.to_le_bytes());
+            out.extend(96_000_u32.to_le_bytes());
+            out.extend(b"\x02\0\x10\0data");
+            out.extend((pcm.len() as u32).to_le_bytes());
+            out.extend(pcm);
+            let file = dir.path().join(name);
+            std::fs::write(&file, out).unwrap();
+            file
+        };
+        let sound = group_sound(&wav("som.wav", 0.5)).unwrap();
+        let packets = sounds::packets(&sound).expect("os amigos aceitam");
+        assert_eq!(packets.len(), sounds::MAX_PACKETS, "cortado em 3 s");
+        let silent = group_sound(&wav("quieto.wav", 0.0));
+        assert_eq!(silent, Err(SoundTrouble::Silent));
+        let text = dir.path().join("texto.mp3");
+        std::fs::write(&text, "isto não é um som").unwrap();
+        assert_eq!(group_sound(&text), Err(SoundTrouble::NotASound));
+        let gone = group_sound(&dir.path().join("sumiu.mp3"));
+        assert_eq!(gone, Err(SoundTrouble::Unreadable));
     }
 
     #[test]

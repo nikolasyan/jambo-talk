@@ -227,11 +227,18 @@ impl App {
         }
     }
 
-    /// O jambo do logo mostra e esconde a cesta, que mora na coluna da direita.
+    /// A cesta está à mostra. Ela mora na coluna da direita e, no modo expandido, que não tem
+    /// colunas, no canto de baixo da chamada.
+    pub fn basket_shown(&self) -> bool {
+        let room = self.expanded() || self.cx.saved.members_open;
+        self.prefs().jambos && self.call.channel.is_some() && self.ui.basket_open && room
+    }
+
+    /// O jambo do logo, ou o dos controles no modo expandido, mostra e esconde a cesta.
     pub(crate) fn toggle_basket(&mut self) {
-        let showing = self.ui.basket_open && self.cx.saved.members_open;
+        let showing = self.basket_shown();
         self.ui.basket_open = !showing;
-        if !showing && !self.cx.saved.members_open {
+        if !showing && !self.expanded() && !self.cx.saved.members_open {
             self.cx.saved.members_open = true;
             self.cx.unsaved = true;
         }

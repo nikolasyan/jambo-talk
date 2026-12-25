@@ -19,6 +19,10 @@ use crate::{
 /// assim, voltar logo aproveita o que está aberto (ADR 0013).
 const CHIME_CAP: Duration = Duration::from_millis(3_100);
 
+/// O teto quando o som de entrada é um que o grupo escolheu. Ele pode ter 3 s, e ninguém ficaria
+/// calado tudo isso: o que ainda tocar vaza pouco, porque o eco é tirado.
+const LONG_CAP: Duration = Duration::from_secs(1);
+
 /// Um som que não conta que acabou em tanto tempo não tocou.
 const SOUND_WAIT: Duration = Duration::from_secs(10);
 
@@ -93,6 +97,14 @@ impl Cx {
     pub fn play(&mut self, sound: Sound) -> SoundWait {
         let speaker = self.saved.prefs.speaker_id.clone();
         self.play_on(sound, speaker)
+    }
+
+    /// Um som de entrada que o grupo escolheu pode ter 3 s: o microfone não espera tudo isso.
+    pub fn no_longer(&self, wait: SoundWait) -> SoundWait {
+        SoundWait {
+            until: self.now + LONG_CAP,
+            ..wait
+        }
     }
 
     pub fn play_on(&mut self, sound: Sound, speaker: Option<String>) -> SoundWait {

@@ -6,7 +6,11 @@ use std::{
     time::Duration,
 };
 
-use jambo_core::{config::MIN_GROUP_CODE_CHARS, CoreEvent, GroupView, MemberView, ProfileView};
+use jambo_core::{
+    config::MIN_GROUP_CODE_CHARS,
+    sounds::{SoundPick, SoundsView, Which},
+    Blob, CoreEvent, GroupView, MemberView, ProfileView,
+};
 
 use crate::{
     call::Call,
@@ -94,6 +98,15 @@ impl Failure {
     }
 }
 
+/// O que contar quando a parte de rede recusou ou não respondeu.
+fn node_error(why: String) -> String {
+    if why == NODE_SILENT {
+        "A parte de rede do app não respondeu. Tente de novo. Se continuar, feche o app pelo ícone perto do relógio e abra outra vez.".into()
+    } else {
+        why
+    }
+}
+
 /// Que tela mostrar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -122,6 +135,7 @@ enum FormStep {
     Start {
         name: String,
         avatar: Option<String>,
+        motion: Option<Blob>,
         test: bool,
     },
     Profile {
@@ -249,6 +263,12 @@ pub struct App {
     pub version: String,
     pub profile: ProfileView,
     pub group: GroupView,
+    /// Os sons de entrada e saída do grupo.
+    pub sounds: SoundsView,
+    /// Por que a última troca de som não valeu.
+    pub sounds_error: Option<String>,
+    /// O que o programa já sabe dos sons do grupo.
+    told_sounds: (SoundsView, bool),
     pub net: Net,
     /// A lista como veio do núcleo.
     pub(crate) announced: Vec<MemberView>,
@@ -294,6 +314,8 @@ impl App {
                 id: String::new(),
                 name: None,
                 avatar: None,
+                banner: None,
+                motion: None,
                 group_code: None,
                 groups: Vec::new(),
             },
@@ -301,6 +323,9 @@ impl App {
                 name: "Nosso grupo".into(),
                 channels: Vec::new(),
             },
+            sounds: SoundsView::default(),
+            sounds_error: None,
+            told_sounds: Default::default(),
             net: Net::default(),
             announced: Vec::new(),
             members: Vec::new(),
@@ -460,12 +485,34 @@ impl App {
 
     fn apply_action(&mut self, action: Action) {
         match action {
-            Action::Start { name, avatar, code } => self.start(name, avatar, code),
-            Action::SaveProfile { name, avatar } => {
+            Action::Start {
+                name,
+                avatar,
+                motion,
+                code,
+            } => self.start(name, avatar, motion, code),
+            Action::SaveProfile {
+                name,
+                avatar,
+                banner,
+                motion,
+            } => {
                 let name = name.trim().to_owned();
                 if self.begin(FormStep::Profile { test: false }, !name.is_empty()) {
-                    self.node(NodeCmd::SaveProfile { name, avatar });
+                    self.node(NodeCmd::SaveProfile {
+                        name,
+                        avatar,
+                        banner,
+                        motion,
+                    });
                 }
+            }
+            Action::SetGroupSound { which, data } => {
+                self.sounds_error = None;
+                self.node(NodeCmd::SetSound { which, data });
+            }
+            Action::HearGroupSound(which) => {
+                self.cx.play(Sound::Hear(which));
             }
             Action::UseCode { code, created } => self.use_code(&code, created),
             Action::ForgetGroup(code) => {
@@ -561,6 +608,7 @@ impl App {
                 self.edited();
                 self.stop_mic_test();
                 self.mic_test.error = None;
+                self.sounds_error = None;
                 self.sound_test = SoundTest::default();
             }
             Action::Apply(next) => self.apply_prefs(*next),
@@ -771,6 +819,7 @@ impl App {
             CoreEvent::Net(status) => self.net.status = status,
             CoreEvent::Report(report) => self.net.apply(report, self.cx.now),
             CoreEvent::Group(group) => self.group = group,
+            CoreEvent::Sounds(sounds) => self.sounds = sounds,
             CoreEvent::Problem(problem) => self.cx.show(problem.into()),
             // Mensagens do WebRTC: só a versão antiga manda.
             _ => {}
@@ -827,6 +876,7 @@ impl App {
         self.net.tick(now);
         self.updates.tick(&mut self.cx);
         self.late_tests();
+        self.tell_sounds();
         self.settle_call();
         self.pump();
         let quit = std::mem::take(&mut self.quitting);
@@ -835,6 +885,30 @@ impl App {
             self.cx.send(Effect::Quit);
         }
         std::mem::take(&mut self.cx.out)
+    }
+
+    /// Conta pro programa que sons tocar, antes de qualquer aviso que os use.
+    fn tell_sounds(&mut self) {
+        let on = self.prefs().group_sounds;
+        if self.told_sounds.0 == self.sounds && self.told_sounds.1 == on {
+            return;
+        }
+        self.told_sounds = (self.sounds.clone(), on);
+        let data = |pick: &Option<SoundPick>| pick.as_ref().and_then(|pick| pick.data.clone());
+        self.cx.send(Effect::GroupSounds {
+            enter: data(&self.sounds.enter),
+            leave: data(&self.sounds.leave),
+            on,
+        });
+    }
+
+    /// O grupo escolheu esse som, e ele já chegou.
+    pub(crate) fn has_sound(&self, which: Which) -> bool {
+        let pick = match which {
+            Which::Enter => &self.sounds.enter,
+            Which::Leave => &self.sounds.leave,
+        };
+        pick.as_ref().is_some_and(|pick| pick.data.is_some())
     }
 
     // ——— Núcleo ———
@@ -896,13 +970,8 @@ impl App {
             | NodeCmd::CreateChannel(_)
             | NodeCmd::RenameChannel { .. }
             | NodeCmd::DeleteChannel(_)
-            | NodeCmd::RenameGroup(_) => self.form_done(result.map_err(|why| {
-                if why == NODE_SILENT {
-                    "A parte de rede do app não respondeu. Tente de novo. Se continuar, feche o app pelo ícone perto do relógio e abra outra vez.".into()
-                } else {
-                    why
-                }
-            })),
+            | NodeCmd::RenameGroup(_) => self.form_done(result.map_err(node_error)),
+            NodeCmd::SetSound { .. } => self.sounds_error = result.err().map(node_error),
         }
     }
 
@@ -932,7 +1001,7 @@ impl App {
         }
     }
 
-    fn start(&mut self, name: String, avatar: Option<String>, code: String) {
+    fn start(&mut self, name: String, avatar: Option<String>, motion: Option<Blob>, code: String) {
         let code_ok = code.trim().chars().count() >= MIN_GROUP_CODE_CHARS;
         let current = self.profile.group_code.as_deref();
         let returning = self.profile.name.is_some() && current.is_some();
@@ -941,6 +1010,7 @@ impl App {
         let step = FormStep::Start {
             name: name.trim().to_owned(),
             avatar,
+            motion,
             test: !returning || switching,
         };
         if self.begin(step, code_ok && !name.trim().is_empty()) {
@@ -984,9 +1054,22 @@ impl App {
             Ok(NodeReply::Channel(id)) => self.ui.picked = Some(id),
             Ok(NodeReply::Done) => {}
         }
-        if let Some(FormStep::Start { name, avatar, test }) = step {
+        if let Some(FormStep::Start {
+            name,
+            avatar,
+            motion,
+            test,
+        }) = step
+        {
             self.form.step = Some(FormStep::Profile { test });
-            self.node(NodeCmd::SaveProfile { name, avatar });
+            // A tela de entrada não mexe no banner.
+            let banner = self.profile.banner.clone();
+            self.node(NodeCmd::SaveProfile {
+                name,
+                avatar,
+                banner,
+                motion,
+            });
             return;
         }
         self.form = Form {

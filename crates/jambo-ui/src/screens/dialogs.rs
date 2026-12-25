@@ -2,8 +2,9 @@
 //! menu de volume.
 
 use iced::{
+    gradient::Linear,
     widget::{column, container, row, space, stack},
-    Alignment, Length, Padding, Size,
+    Alignment, Length, Padding, Radians, Size,
 };
 use jambo_app::{
     links::{describe_link, describe_numbers, LinkTone},
@@ -11,18 +12,24 @@ use jambo_app::{
 };
 use jambo_core::MemberView;
 
-use super::{call::volume_range, channels::face, parts::*};
+use super::{
+    call::volume_range,
+    channels::{edit_profile, face, place_of},
+    parts::*,
+};
 use crate::{
     art::Icon,
     theme::{self, *},
     ui::{Local, Message, NameForm, Naming, Person, Share, Ui, NAME_FIELD},
     widgets::{
         avatar,
+        avatar::color_of,
         footed::Footed,
         icon,
         loader::spinner,
         scene::{photo, Still},
-        Face, Line, Press,
+        shade::Shade,
+        Avatar, Face, Line, Press,
     },
 };
 
@@ -75,7 +82,105 @@ pub fn name<'a>(app: &'a App, form: &'a NameForm) -> El<'a> {
     .show(container(all).padding(Padding::new(24.0).top(14)))
 }
 
-/// Trocar o próprio nome e foto.
+/// Lado da foto no perfil, e quanto dela fica por cima do banner.
+const FACE: f32 = 96.0;
+const OVER: f32 = 52.0;
+/// Quanto de fundo separa a foto do banner.
+const RING: f32 = 5.0;
+
+/// O banner de alguém, três vezes mais largo que alto. Sem um, a cor da pessoa.
+fn cover<'a>(ui: &Ui, id: &str, banner: Option<&str>, width: f32, curve: (f32, f32)) -> El<'a> {
+    let size = Size::new(width, (width / 3.0).round());
+    if let Some(image) = ui.photo(banner) {
+        return photo(image, size).corners(curve.0, curve.1).into();
+    }
+    let color = color_of(id);
+    let deep = iced::Color {
+        r: color.r * 0.35,
+        g: color.g * 0.35,
+        b: color.b * 0.35,
+        a: 1.0,
+    };
+    let radius = iced::border::top(curve.0).bottom(curve.1);
+    container(space().width(size.width).height(size.height))
+        .style(move |_| container::Style {
+            background: Some(
+                Linear::new(Radians(2.2))
+                    .add_stop(0.0, color)
+                    .add_stop(1.0, deep)
+                    .into(),
+            ),
+            border: border(CLEAR, 0.0, radius),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// A foto por cima da borda de baixo do banner.
+fn over_cover<'a>(cover: El<'a>, picture: impl Into<El<'a>>, width: f32, left: f32) -> El<'a> {
+    let top = (width / 3.0).round() - OVER - RING;
+    let picture = container(picture.into())
+        .padding(RING)
+        .style(surface(SIDE, None, PILL));
+    let picture = container(picture).padding(Padding::ZERO.top(top).left(left - RING));
+    // A primeira camada dá o tamanho às outras: sobra lugar pro resto da foto.
+    let below = space().height(FACE + RING - OVER);
+    stack![column![cover, below], picture].into()
+}
+
+/// O perfil de alguém: banner, foto, nome e onde está.
+pub fn member<'a>(ui: &'a Ui, app: &'a App, m: &'a MemberView) -> El<'a> {
+    const WIDTH: f32 = 460.0;
+    const INSIDE: f32 = WIDTH - 2.0;
+    let speaking = app.call.speaking.contains(&m.id);
+    let picture: Avatar = face(ui, m, FACE).speaking(speaking).dim(!m.online);
+    let top = cover(ui, &m.id, m.banner.as_deref(), INSIDE, (13.0, 0.0));
+    let top = over_cover(top, picture, INSIDE, 24.0);
+    let x = Press::new(
+        icon(Icon::X, 20.0, None),
+        Face::new(fade(BG, 0.6), PILL).hover(BG).text(WHITE),
+    )
+    .width(34.0)
+    .height(34.0)
+    .on_press(close());
+    let x = container(x).align_right(Length::Fill).padding(12);
+
+    let name = if m.is_me {
+        format!("{} (você)", m.name)
+    } else {
+        m.name.clone()
+    };
+    let light = if m.online { LEAF } else { FAINT };
+    let place = row![dot(10.0, light)]
+        .push(m.screen.then(|| live(10.0, 5.0, 4.0)))
+        .push(Line::new(place_of(app, m), 14.0).color(MUTED).fill())
+        .spacing(8)
+        .align_y(Alignment::Center);
+    let words = column![Line::new(name, 24.0).font(TITLE).color(INK).fill(), place]
+        .spacing(6)
+        .width(Length::Fill);
+    let edit = m.is_me.then(|| {
+        let label = Line::new("Editar perfil", 14.0).font(BOLD);
+        let label = with_icon(Icon::Pencil, 16.0, 8.0, label);
+        Press::new(label, Face::bare(PILL).line(LINE).text(INK))
+            .height(40.0)
+            .padding(sides(0.0, 16.0))
+            .on_press(edit_profile(app))
+    });
+    let words = row![words]
+        .push(edit)
+        .spacing(12)
+        .align_y(Alignment::Center);
+    let words = container(words).padding(Padding::new(24.0).top(12));
+    let card = container(column![stack![top, x], words])
+        .max_width(WIDTH)
+        .width(Length::Fill)
+        .padding(1)
+        .style(surface(SIDE, Some(LINE), 14.0));
+    Shade::new(card, close()).into()
+}
+
+/// Trocar o próprio nome, foto e banner.
 pub fn profile<'a>(ui: &'a Ui, app: &'a App, person: &'a Person) -> El<'a> {
     let busy = app.form.busy;
     let name = if person.name.trim().is_empty() {
@@ -83,12 +188,13 @@ pub fn profile<'a>(ui: &'a Ui, app: &'a App, person: &'a Person) -> El<'a> {
     } else {
         &person.name
     };
-    let picture = avatar(
-        &app.profile.id,
-        name,
-        ui.photo(person.avatar.as_deref()),
-        96.0,
-    );
+    const WIDTH: f32 = 460.0;
+    const INSIDE: f32 = WIDTH - 50.0;
+    let id = &app.profile.id;
+    // Aqui ela se mexe sempre: é pra ver como ficou.
+    let picture = avatar(id, name, ui.photo(person.avatar.as_deref()), FACE)
+        .moving(ui.moving(person.motion.as_ref()))
+        .playing(true);
     let badge = container(icon(Icon::ImagePlus, 16.0, WHITE))
         .center(32.0)
         .style(|_| container::Style {
@@ -96,12 +202,42 @@ pub fn profile<'a>(ui: &'a Ui, app: &'a App, person: &'a Person) -> El<'a> {
             border: border(SIDE, 3.0, PILL),
             ..container::Style::default()
         });
-    let badge = container(badge).align_right(96.0).align_bottom(96.0);
+    let badge = container(badge).align_right(FACE).align_bottom(FACE);
     let picture = Press::new(stack![picture, badge], Face::bare(PILL))
         .on_press(Message::from(Local::PickPhoto));
-    let mut about = row![Line::new("Clique na foto pra trocar", 12.0).color(MUTED)].spacing(12);
+    let label = Line::new("Trocar o banner", 13.0).font(BOLD);
+    let label = container(with_icon(Icon::ImagePlus, 16.0, 8.0, label))
+        .padding(sides(6.0, 12.0))
+        .style(move |theme| container::Style {
+            text_color: Some(WHITE),
+            ..surface(fade(BG, 0.72), None, PILL)(theme)
+        });
+    let label = container(label)
+        .align_right(INSIDE)
+        .align_bottom((INSIDE / 3.0).round())
+        .padding(10);
+    let banner = cover(ui, id, person.banner.as_deref(), INSIDE, (10.0, 10.0));
+    let banner = Press::new(stack![banner, label], Face::bare(10.0))
+        .on_press(Message::from(Local::PickBanner));
+    let pictures = over_cover(banner.into(), tip(picture, "Trocar a foto"), INSIDE, 16.0);
+    let mut about = row![
+        Line::new(
+            if person.motion.is_some() {
+                "Pros amigos, a foto só se mexe quando você fala"
+            } else {
+                "Clique na foto ou no banner pra trocar"
+            },
+            12.0
+        )
+        .color(MUTED),
+        space::horizontal()
+    ]
+    .spacing(12);
     if person.avatar.is_some() {
         about = about.push(link("Tirar a foto", 12.0).on_press(Message::from(Local::DropPhoto)));
+    }
+    if person.banner.is_some() {
+        about = about.push(link("Tirar o banner", 12.0).on_press(Message::from(Local::DropBanner)));
     }
     let input = field("", &person.name, |name| Local::Name(name).into()).id(NAME_FIELD);
     let error = ui.person_error(person).or(app.form.error.as_deref());
@@ -112,19 +248,15 @@ pub fn profile<'a>(ui: &'a Ui, app: &'a App, person: &'a Person) -> El<'a> {
         primary(label, 40.0, 18.0, 14.0).on_press(can.then(|| Local::Submit.into())),
     ]
     .spacing(10);
-    let all = column![
-        tip(picture, "Trocar a foto"),
-        about,
-        labeled("Seu nome", input)
-    ]
-    .push(error.map(|e| error_text(e, 13.0)))
-    .push(container(buttons).align_right(Length::Fill))
-    .spacing(14)
-    .align_x(Alignment::Center);
+    let all = column![pictures, about, labeled("Seu nome", input)]
+        .push(error.map(|e| error_text(e, 13.0)))
+        .push(container(buttons).align_right(Length::Fill))
+        .spacing(14)
+        .align_x(Alignment::Center);
     Panel {
         title: "Seu perfil",
         subtitle: None,
-        width: 400.0,
+        width: WIDTH,
         height: None,
         compact: true,
         on_close: close(),

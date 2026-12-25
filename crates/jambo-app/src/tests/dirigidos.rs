@@ -160,6 +160,8 @@ fn da_pra_fechar_na_tela_de_erro() {
         id: String::new(),
         name: None,
         avatar: None,
+        banner: None,
+        motion: None,
         group_code: None,
         groups: Vec::new(),
     };
@@ -194,6 +196,8 @@ fn formulario_sem_resposta_solta_o_botao_e_a_resposta_atrasada_ainda_vale() {
     w.act(Action::SaveProfile {
         name: "depois".into(),
         avatar: None,
+        banner: None,
+        motion: None,
     });
     let ticket = w.effects.iter().find_map(|e| match e {
         Effect::Node { ticket, .. } => Some(*ticket),

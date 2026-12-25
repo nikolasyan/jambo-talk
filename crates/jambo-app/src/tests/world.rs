@@ -232,6 +232,8 @@ pub fn person(id: &str, channel: Option<&str>) -> MemberView {
         id: id.into(),
         name: id.into(),
         avatar: None,
+        banner: None,
+        motion: None,
         online: true,
         is_me: id == "eu",
         channel: channel.map(Into::into),
@@ -311,6 +313,8 @@ impl World {
             id: "eu".into(),
             name: Some("eu".into()),
             avatar: None,
+            banner: None,
+            motion: None,
             group_code: Some("codigo-do-grupo".into()),
             groups: Vec::new(),
         };
@@ -910,8 +914,15 @@ impl World {
                 self.profile.groups.retain(|g| g.code != code);
                 form(NodeReply::Profile(self.profile.clone()))
             }
-            NodeCmd::SaveProfile { name, avatar } => {
+            NodeCmd::SaveProfile {
+                name,
+                avatar,
+                banner,
+                motion,
+            } => {
                 (self.profile.name, self.profile.avatar) = (Some(name), avatar);
+                self.profile.banner = banner;
+                self.profile.motion = motion;
                 form(NodeReply::Profile(self.profile.clone()))
             }
             NodeCmd::CreateChannel(name) => form(NodeReply::Channel(name)),

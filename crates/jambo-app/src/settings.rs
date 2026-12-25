@@ -166,6 +166,8 @@ pub struct Prefs {
     pub ptt_key: String,
     /// Aviso quando alguém entra ou sai do seu canal.
     pub channel_sounds: bool,
+    /// Nesses avisos, os sons que o grupo escolheu. Desligado, os do app.
+    pub group_sounds: bool,
     /// Sons curtos ao clicar e quando alguém entra ou sai da sua transmissão.
     pub touch_sounds: bool,
     /// Clicar no nome do canal já entra nele.
@@ -195,6 +197,7 @@ impl Default for Prefs {
             voice_mode: VoiceMode::Aberto,
             ptt_key: "F8".into(),
             channel_sounds: true,
+            group_sounds: true,
             touch_sounds: true,
             join_on_click: true,
             animated_background: true,
@@ -439,6 +442,7 @@ mod tests {
                 voice_mode: VoiceMode::Apertar,
                 ptt_key: "Shift+KeyV".into(),
                 channel_sounds: false,
+                group_sounds: true,
                 touch_sounds: false,
                 join_on_click: false,
                 animated_background: false,

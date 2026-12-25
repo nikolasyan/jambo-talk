@@ -80,6 +80,10 @@ impl Ui {
         match &self.dialog {
             Some(Dialog::Name(form)) => all.push(dialogs::name(app, form)),
             Some(Dialog::Profile(person)) => all.push(dialogs::profile(self, app, person)),
+            Some(Dialog::Member(id)) => {
+                let member = app.members.iter().find(|m| m.id == *id);
+                all.extend(member.map(|m| dialogs::member(self, app, m)));
+            }
             Some(Dialog::Links { numbers }) => all.push(dialogs::links(self, app, *numbers)),
             None => {}
         }

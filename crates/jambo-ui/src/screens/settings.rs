@@ -14,7 +14,7 @@ use jambo_app::{
     updates::CheckResult,
     Action, App, Field, MicTest, View,
 };
-use jambo_core::OtherGroup;
+use jambo_core::{sounds::Which, OtherGroup};
 
 use super::{
     dialogs::{radio, tick},
@@ -390,6 +390,14 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
             "Toca um aviso curto quando alguém entra ou sai do canal em que você está.",
             Change::ChannelSounds,
         ))
+        .push(p.channel_sounds.then(|| {
+            switch(
+                p.group_sounds,
+                "Usar os sons do grupo",
+                "O aviso é o que a galera escolheu em Ajustes, na aba Grupo. Desligado, você ouve os do app, e nada muda pros outros.",
+                Change::GroupSounds,
+            )
+        }))
         .push(switch(
             p.touch_sounds,
             "Sons de interação",
@@ -727,7 +735,66 @@ fn group<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
             .push(error);
         boxed(all.spacing(12))
     });
-    page().push(boxed(mine)).push(others).push(more).into()
+    page()
+        .push(boxed(mine))
+        .push(boxed(sounds(app, s)))
+        .push(others)
+        .push(more)
+        .into()
+}
+
+/// Os sons de quando alguém entra ou sai do canal, iguais pra todo o grupo.
+fn sounds<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
+    let line = |which: Which| {
+        let (title, pick) = match which {
+            Which::Enter => ("Quando alguém entra", &app.sounds.enter),
+            Which::Leave => ("Quando alguém sai", &app.sounds.leave),
+        };
+        let about = match pick {
+            None => "Som do app".to_owned(),
+            Some(pick) if pick.data.is_none() => "Chegando de um amigo…".into(),
+            Some(pick) if pick.by == app.profile.id => "Escolhido por você".into(),
+            Some(pick) => match app.members.iter().find(|m| m.id == pick.by) {
+                Some(member) => format!("Escolhido por {}", member.name),
+                None => "Escolhido por alguém do grupo".into(),
+            },
+        };
+        let words = column![
+            Line::new(title, 13.0).font(BOLD).fill(),
+            Line::new(about, 12.0).color(MUTED).fill()
+        ]
+        .spacing(2)
+        .width(Length::Fill);
+        let back = pick
+            .is_some()
+            .then(|| small("Voltar ao do app").on_press(Message::from(Local::DropSound(which))));
+        row![words]
+            .push(small("Ouvir").on_press(Message::from(Action::HearGroupSound(which))))
+            .push(small("Trocar").on_press(Message::from(Local::PickSound(which))))
+            .push(back)
+            .spacing(8)
+            .align_y(Alignment::Center)
+    };
+    let prefs = app.prefs();
+    let off = if !prefs.channel_sounds {
+        Some("Você desligou o som de entrada e saída em Áudio, então não ouve nenhum destes.")
+    } else if !prefs.group_sounds {
+        Some("Você desligou os sons do grupo em Áudio, então ouve os do app.")
+    } else {
+        None
+    };
+    let error = s.sound_error.or(app.sounds_error.as_deref());
+    column![
+        Line::new("Sons de entrada e saída", 13.0)
+            .font(SEMI)
+            .color(INK_SOFT),
+        help("Valem pra todo o grupo, e qualquer um pode trocar. Do arquivo que você escolher, tocam os primeiros 3 segundos."),
+    ]
+    .extend(Which::ALL.map(|which| line(which).into()))
+    .push(off.map(help))
+    .push(error.map(|e| error_text(e, 12.0)))
+    .spacing(12)
+    .into()
 }
 
 fn other_group<'a>(app: &'a App, s: &'a Settings, g: &'a OtherGroup) -> El<'a> {

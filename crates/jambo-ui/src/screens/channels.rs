@@ -83,7 +83,35 @@ fn header<'a>(app: &'a App, selected: &'a str, here: bool) -> El<'a> {
 /// A foto de alguém.
 pub fn face(ui: &Ui, member: &MemberView, size: f32) -> Avatar {
     let photo = ui.photo(member.avatar.as_deref());
-    avatar(&member.id, &member.name, photo, size)
+    let moving = ui.moving(member.motion.as_ref());
+    avatar(&member.id, &member.name, photo, size).moving(moving)
+}
+
+/// Abre o perfil de alguém.
+fn see(member: &MemberView) -> Message {
+    Local::Open(Dialog::Member(member.id.clone())).into()
+}
+
+/// Abre o seu perfil pra mudar.
+pub fn edit_profile(app: &App) -> Message {
+    let profile = &app.profile;
+    Local::Open(Dialog::Profile(Person {
+        name: profile.name.clone().unwrap_or_default(),
+        avatar: profile.avatar.clone(),
+        banner: profile.banner.clone(),
+        motion: profile.motion.clone(),
+        error: None,
+    }))
+    .into()
+}
+
+/// Onde a pessoa está.
+pub fn place_of(app: &App, member: &MemberView) -> String {
+    match &member.channel {
+        _ if !member.online => "Offline".into(),
+        Some(channel) => format!("em {}", app.channel_name(channel)),
+        None => "Online".into(),
+    }
 }
 
 /// O botão direito ou a tecla de menu em alguém abre o volume dele, menos em você.
@@ -284,10 +312,11 @@ fn inside_row<'a>(ui: &'a Ui, app: &'a App, m: &'a MemberView) -> El<'a> {
     ]
     .spacing(10)
     .align_y(Alignment::Center);
-    let line = Press::new(line, Face::bare(6.0).off(1.0))
+    let line = Press::new(line, Face::bare(6.0).hover(RAISED))
         .left()
         .width(Length::Fill)
-        .height(32.0);
+        .height(32.0)
+        .on_press(see(m));
     volume_of(line, m, SoundOf::Voice).into()
 }
 
@@ -307,6 +336,8 @@ fn me<'a>(ui: &'a Ui, app: &'a App) -> El<'a> {
     let name = profile.name.as_deref().unwrap_or_default();
     let photo = ui.photo(profile.avatar.as_deref());
     let picture = avatar(&profile.id, name, photo, 36.0)
+        .moving(ui.moving(profile.motion.as_ref()))
+        .playing(app.call.speaking.contains(&profile.id))
         .online(true)
         .ground(SIDE_DEEP);
     let words = column![
@@ -314,21 +345,16 @@ fn me<'a>(ui: &'a Ui, app: &'a App) -> El<'a> {
         Line::new(app.my_status(), 12.0).color(MUTED).fill(),
     ];
     let line = row![picture, words].spacing(10).align_y(Alignment::Center);
-    let edit = Local::Open(Dialog::Profile(Person {
-        name: name.to_owned(),
-        avatar: profile.avatar.clone(),
-        error: None,
-    }));
     let profile = Press::new(line, Face::bare(8.0).text(INK).hover(RAISED))
         .left()
         .width(Length::Fill)
         .padding(6)
-        .on_press(Message::from(edit));
+        .on_press(edit_profile(app));
     let mic = app.call.mic.button(app.call.deafened);
     let shape = if mic.off { Icon::MicOff } else { Icon::Mic };
     let (ears, label) = ears(app);
     let line = row![
-        tip(profile, "Trocar nome e foto"),
+        tip(profile, "Trocar nome, foto e banner"),
         toggle(shape, mic.off, mic.label, Action::ToggleMute),
         toggle(ears, app.call.deafened, label, Action::ToggleDeafen),
         toggle(Icon::Settings, false, "Ajustes", Action::OpenSettings),
@@ -377,8 +403,9 @@ fn preview<'a>(ui: &'a Ui, app: &'a App) -> El<'a> {
         .on_press((!joining).then(|| Message::from(Action::Join(channel.to_owned()))));
 
     let faces = inside.iter().take(6).map(|m| {
+        let picture = Press::new(face(ui, m, 96.0).ground(BG), Face::bare(PILL)).on_press(see(m));
         column![
-            face(ui, m, 96.0).ground(BG),
+            picture,
             container(Line::new(m.name.as_str(), 14.0).font(SEMI)).max_width(120)
         ]
         .spacing(12)
@@ -470,19 +497,18 @@ fn members<'a>(ui: &'a Ui, app: &'a App) -> El<'a> {
         let line = row![face(ui, m, 32.0).dim(true), name]
             .spacing(12)
             .align_y(Alignment::Center);
-        list = list.push(container(line).padding(sides(6.0, 8.0)));
+        let line = Press::new(line, Face::bare(8.0).hover(RAISED))
+            .left()
+            .width(Length::Fill)
+            .padding(sides(6.0, 8.0))
+            .on_press(see(m));
+        list = list.push(line);
     }
     let list = scroll(container(list).padding(sides(14.0, 16.0)))
         .width(Length::Fill)
         .height(Length::Fill);
-    let show = app.prefs().jambos && app.ui.basket_open && app.call.channel.is_some();
-    let basket = show.then(|| {
-        let basket = Basket::new(
-            |hand| Local::Hand(hand).into(),
-            ui.jambos.holding(),
-            ui.still(),
-        );
-        container(basket)
+    let basket = app.basket_shown().then(|| {
+        container(basket(ui))
             .center_x(Length::Fill)
             .padding(Padding::from([16.0, 0.0]))
     });
@@ -491,6 +517,12 @@ fn members<'a>(ui: &'a Ui, app: &'a App) -> El<'a> {
         .height(Length::Fill)
         .style(surface(SIDE, None, 0.0));
     row![vertical_rule(LINE), all].into()
+}
+
+/// A cesta de jambos, pra pegar um e arremessar.
+pub fn basket(ui: &Ui) -> Basket<'_, Message> {
+    let (holding, still) = (ui.jambos.holding(), ui.still());
+    Basket::new(|hand| Local::Hand(hand).into(), holding, still)
 }
 
 fn tooltip_left<'a>(content: impl Into<El<'a>>, text: &'a str) -> El<'a> {
@@ -510,13 +542,9 @@ fn member<'a>(ui: &'a Ui, app: &'a App, m: &'a MemberView) -> El<'a> {
     } else {
         m.name.clone()
     };
-    let place = match &m.channel {
-        Some(channel) => format!("em {}", app.channel_name(channel)),
-        None => "Online".into(),
-    };
     let place = row![]
         .push(m.screen.then(|| live(10.0, 5.0, 4.0)))
-        .push(Line::new(place, 12.0).color(MUTED).fill())
+        .push(Line::new(place_of(app, m), 12.0).color(MUTED).fill())
         .spacing(4)
         .align_y(Alignment::Center);
     let picture = face(ui, m, 32.0)
@@ -524,9 +552,10 @@ fn member<'a>(ui: &'a Ui, app: &'a App, m: &'a MemberView) -> El<'a> {
         .speaking(app.call.speaking.contains(&m.id));
     let words = column![Line::new(name, 14.0).font(SEMI).color(INK).fill(), place];
     let line = row![picture, words].spacing(12).align_y(Alignment::Center);
-    let line = Press::new(line, Face::bare(8.0).off(1.0))
+    let line = Press::new(line, Face::bare(8.0).hover(RAISED))
         .left()
         .width(Length::Fill)
-        .padding(sides(6.0, 8.0));
+        .padding(sides(6.0, 8.0))
+        .on_press(see(m));
     volume_of(line, m, SoundOf::Voice).into()
 }

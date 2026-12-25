@@ -1,7 +1,10 @@
 //! Fora da chamada: entrada no grupo, telas, Ajustes, diagnóstico e a primeira abertura
 //! depois da troca.
 
-use jambo_core::{CoreEvent, ProfileView};
+use jambo_core::{
+    sounds::{SoundPick, SoundsView, Which},
+    Blob, CoreEvent, ProfileView,
+};
 
 use super::world::*;
 use crate::{
@@ -19,6 +22,8 @@ fn primeira_vez_codigo_nome_e_diagnostico_antes_dos_canais() {
         id: "eu".into(),
         name: None,
         avatar: None,
+        banner: None,
+        motion: None,
         group_code: None,
         groups: Vec::new(),
     };
@@ -34,6 +39,7 @@ fn primeira_vez_codigo_nome_e_diagnostico_antes_dos_canais() {
     let start = |code: &str| Action::Start {
         name: " Nome ".into(),
         avatar: None,
+        motion: None,
         code: code.into(),
     };
     w.act(start("curto"));
@@ -59,6 +65,8 @@ fn o_nucleo_que_nao_liga_mostra_o_motivo_e_ainda_procura_atualizacao() {
         id: String::new(),
         name: None,
         avatar: None,
+        banner: None,
+        motion: None,
         group_code: None,
         groups: Vec::new(),
     };
@@ -84,6 +92,8 @@ fn nucleo_que_demora_vira_erro_com_o_que_fazer_e_se_ligar_depois_segue() {
         id: "eu".into(),
         name: Some("eu".into()),
         avatar: None,
+        banner: None,
+        motion: None,
         group_code: Some("codigo-do-grupo".into()),
         groups: Vec::new(),
     };
@@ -227,6 +237,30 @@ fn duas_telas_dividem_o_espaco_e_uma_so_volta_ao_destaque() {
 }
 
 #[test]
+fn no_modo_expandido_a_cesta_abre_sem_mexer_na_coluna_da_direita() {
+    let mut w = World::with(Prefs {
+        jambos: true,
+        ..Prefs::default()
+    });
+    w.enter();
+    w.presence(vec![live("ana")]);
+    w.act(Action::ToggleMembers);
+    w.act(Action::ToggleExpanded);
+    assert!(!w.app.basket_shown());
+    w.act(Action::ToggleBasket);
+    assert!(w.app.basket_shown() && !w.app.saved().members_open);
+    w.act(Action::ToggleBasket);
+    assert!(!w.app.basket_shown());
+    // Fora dele ela mora na coluna, que abre junto.
+    w.act(Action::ToggleExpanded);
+    w.act(Action::ToggleBasket);
+    assert!(w.app.basket_shown() && w.app.saved().members_open);
+    // Aberta num modo, continua no outro.
+    w.act(Action::ToggleExpanded);
+    assert!(w.app.basket_shown());
+}
+
+#[test]
 fn so_quem_compartilha_esconde_os_outros_se_houver_os_dois() {
     let mut w = World::new();
     w.enter();
@@ -246,6 +280,61 @@ fn so_quem_compartilha_esconde_os_outros_se_houver_os_dois() {
         "sem o quadro da câmera, a borda vai pra tela"
     );
     assert_eq!(people(w.app.photos().len()), "1 pessoa");
+}
+
+// ——— Sons do grupo ———
+
+#[test]
+fn o_programa_sabe_dos_sons_do_grupo_uma_vez_a_cada_mudanca() {
+    let mut app = World::new();
+    let told = |effects: Vec<Effect>| -> Vec<(bool, bool)> {
+        let sounds = effects.into_iter().filter_map(|effect| match effect {
+            Effect::GroupSounds { enter, leave, on } => {
+                assert!(leave.is_none());
+                Some((enter.is_some(), on))
+            }
+            _ => None,
+        });
+        sounds.collect()
+    };
+    let now = app.app.cx.now;
+    let pick = |data: Option<Vec<u8>>| {
+        let data = data.map(Blob::from);
+        let by = "ana".into();
+        let enter = Some(SoundPick { by, data });
+        Event::Core(CoreEvent::Sounds(SoundsView { enter, leave: None }))
+    };
+    let app = &mut app.app;
+    assert_eq!(told(app.on(pick(None), now)), [(false, true)]);
+    assert_eq!(told(app.on(pick(Some(vec![1])), now)), [(true, true)]);
+    assert_eq!(told(app.on(pick(Some(vec![1])), now)), []);
+    let off = Prefs {
+        group_sounds: false,
+        ..app.prefs().clone()
+    };
+    assert_eq!(
+        told(app.act(Action::Apply(Box::new(off)), now)),
+        [(true, false)]
+    );
+}
+
+#[test]
+fn trocar_o_som_do_grupo_conta_o_que_deu_errado() {
+    let mut w = World::new();
+    let set = || Action::SetGroupSound {
+        which: Which::Leave,
+        data: None,
+    };
+    w.fail.form = Some("O disco está cheio.");
+    w.act(set());
+    w.run(100);
+    assert_eq!(w.app.sounds_error.as_deref(), Some("O disco está cheio."));
+    assert!(w.app.form.error.is_none(), "o erro é da caixa dos sons");
+    w.fail.form = None;
+    w.act(set());
+    assert!(w.app.sounds_error.is_none());
+    w.run(100);
+    assert!(w.app.sounds_error.is_none());
 }
 
 // ——— Ajustes ———
@@ -268,6 +357,7 @@ fn aplicar_grava_todos_os_campos() {
         voice_mode: VoiceMode::Apertar,
         ptt_key: "F9".into(),
         channel_sounds: false,
+        group_sounds: false,
         touch_sounds: false,
         join_on_click: false,
         animated_background: false,

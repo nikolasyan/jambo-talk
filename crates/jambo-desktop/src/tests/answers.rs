@@ -4,6 +4,7 @@ use jambo_app::{
     problems::ProblemId, settings::VideoPreset, CallState, CaptureError, DeviceError, DeviceEvent,
     Effect, Event, LogMoment, MicTune, NodeCmd, NodeReply, Silence, Sound, SoundOf, Ticket,
 };
+use jambo_core::sounds::Which;
 use jambo_ui::{Answer, Ask};
 use tempfile::tempdir;
 
@@ -347,6 +348,16 @@ fn o_resto_do_programa_responde_dando_certo_e_dando_errado() {
     bench.answer("escolher foto", Ask::PickPhoto, |a| {
         matches!(a, Answer::PhotoFailed(PhotoTrouble::TooBig))
     });
+    bench.answer("escolher banner", Ask::PickBanner, |a| {
+        matches!(a, Answer::PhotoFailed(PhotoTrouble::TooBig))
+    });
+
+    bench.answer("escolher som", Ask::PickSound(Which::Enter), |a| {
+        matches!(
+            a,
+            Answer::PickedSound(Which::Enter, Err(SoundTrouble::Silent))
+        )
+    });
 
     bench.desk.pc.broken.store(false, SeqCst);
     bench.ask(Effect::HoldKey {
@@ -382,6 +393,22 @@ fn o_resto_do_programa_responde_dando_certo_e_dando_errado() {
     bench.answer("desistir da foto", Ask::PickPhoto, |a| {
         matches!(a, Answer::Picked(Ok(None)))
     });
+    bench.answer("desistir do banner", Ask::PickBanner, |a| {
+        matches!(a, Answer::PickedBanner(Ok(None)))
+    });
+    bench.answer("desistir do som", Ask::PickSound(Which::Leave), |a| {
+        matches!(a, Answer::PickedSound(Which::Leave, Ok(None)))
+    });
+    bench.answer(
+        "foto que se mexe estragada",
+        Ask::OpenMotion(Blob::from(vec![1])),
+        |a| matches!(a, Answer::Moving(_, None)),
+    );
+    bench.answer(
+        "banner estragado",
+        Ask::OpenBanner("ruim".into()),
+        |a| matches!(a, Answer::Opened(url, None) if url == "ruim"),
+    );
     bench.answer("sortear", Ask::Random, |a| {
         matches!(a, Answer::Random(Some(_)))
     });

@@ -16,6 +16,10 @@ use jambo_app::{
     settings::{Device, Echo},
     DeviceError, DeviceEvent, Event, MicTune, OpenedBy, Silence, Sound as Tone, SoundOf, Ticket,
 };
+use jambo_core::{
+    sounds::{self, Which},
+    Blob,
+};
 use jambo_media::{
     apart::{MicTest, OneShot},
     call::{self, Parts, Sound, Why},
@@ -86,6 +90,7 @@ impl Audio {
             speaker: Mutex::default(),
             playing: Mutex::default(),
             ready: Mutex::default(),
+            group: Mutex::default(),
             on_silenced: OnceLock::new(),
         });
         let parts = Parts {
@@ -218,6 +223,23 @@ impl Audio {
         lock(&self.test).take_if(|test| test.ticket == ticket);
     }
 
+    /// Os sons do grupo. Abrir eles leva uns milissegundos: o trabalho devolvido é pra rodar
+    /// fora da thread das telas, na ordem.
+    pub fn group_sounds(
+        &self,
+        enter: Option<Blob>,
+        leave: Option<Blob>,
+        on: bool,
+    ) -> impl FnOnce() + Send + 'static {
+        let desk = self.desk.clone();
+        lock(&desk.group).on = on;
+        move || {
+            let (enter, leave) = (enter.and_then(open), leave.and_then(open));
+            let mut group = lock(&desk.group);
+            (group.enter, group.leave) = (enter, leave);
+        }
+    }
+
     pub fn play(&self, ticket: Ticket, tone: Tone, speaker: Option<String>) {
         let samples = self.desk.samples(tone);
         let number = ticket as u32;
@@ -243,6 +265,23 @@ impl Audio {
         }
         if !in_call || !self.sound.play(number, samples) {
             self.desk.play_apart(number);
+        }
+    }
+}
+
+/// Um som do grupo pronto pra tocar. Sem conseguir, fica o do app.
+fn open(data: Blob) -> Option<Arc<[f32]>> {
+    let packets = sounds::packets(&data);
+    let samples = packets.map(jambo_media::clip::decode);
+    match samples {
+        Some(Ok(samples)) => Some(samples),
+        Some(Err(err)) => {
+            tracing::warn!("um som do grupo não abriu, e fica o do app: {err}");
+            None
+        }
+        None => {
+            tracing::warn!("um som do grupo veio quebrado, e fica o do app");
+            None
         }
     }
 }
@@ -351,6 +390,31 @@ impl Speaker {
     }
 }
 
+/// Os sons que o grupo escolheu.
+#[derive(Default)]
+struct GroupTones {
+    enter: Option<Arc<[f32]>>,
+    leave: Option<Arc<[f32]>>,
+    /// A pessoa quer ouvir eles nos avisos.
+    on: bool,
+}
+
+impl GroupTones {
+    /// O do grupo pra este aviso, se for a vez dele.
+    fn of(&self, tone: Tone) -> Option<Arc<[f32]>> {
+        let which = match tone {
+            Tone::Entered if self.on => Which::Enter,
+            Tone::Left if self.on => Which::Leave,
+            Tone::Hear(which) => which,
+            _ => return None,
+        };
+        match which {
+            Which::Enter => self.enter.clone(),
+            Which::Leave => self.leave.clone(),
+        }
+    }
+}
+
 /// Um som curto que ainda não acabou.
 struct Playing {
     ticket: Ticket,
@@ -369,11 +433,15 @@ struct Desk {
     playing: Mutex<HashMap<u32, Playing>>,
     /// Os sons já desenhados.
     ready: Mutex<Vec<(Tone, Arc<[f32]>)>>,
+    group: Mutex<GroupTones>,
     on_silenced: OnceLock<Box<dyn Fn(Ticket, Silence) + Send + Sync>>,
 }
 
 impl Desk {
     fn samples(&self, tone: Tone) -> Arc<[f32]> {
+        if let Some(samples) = lock(&self.group).of(tone) {
+            return samples;
+        }
         let mut ready = lock(&self.ready);
         if let Some((_, samples)) = ready.iter().find(|(t, _)| *t == tone) {
             return samples.clone();
@@ -535,6 +603,31 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn o_som_do_grupo_toca_nos_avisos_so_com_eles_ligados() {
+        let (enter, leave): (Arc<[f32]>, Arc<[f32]>) = ([0.1; 2].into(), [0.2; 2].into());
+        let mut group = GroupTones {
+            enter: Some(enter.clone()),
+            leave: Some(leave.clone()),
+            on: true,
+        };
+        assert_eq!(group.of(Tone::Entered), Some(enter.clone()));
+        assert_eq!(group.of(Tone::Left), Some(leave));
+        assert!(group.of(Tone::Test).is_none() && group.of(Tone::On).is_none());
+        group.on = false;
+        assert!(group.of(Tone::Entered).is_none() && group.of(Tone::Left).is_none());
+        // O botão "Ouvir" mostra o do grupo mesmo assim.
+        assert_eq!(group.of(Tone::Hear(Which::Enter)), Some(enter));
+        group.enter = None;
+        assert!(group.of(Tone::Hear(Which::Enter)).is_none(), "o do app");
+    }
+
+    #[test]
+    fn um_som_do_grupo_estragado_deixa_o_do_app() {
+        assert!(open(Blob::from(vec![9; 40])).is_none());
+        assert!(open(Blob::from(Vec::new())).is_none());
+    }
 
     #[test]
     fn na_chamada_o_teste_so_vale_na_saida_pedida() {

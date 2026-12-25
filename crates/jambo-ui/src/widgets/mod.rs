@@ -17,7 +17,7 @@ pub mod spot;
 pub mod wiggle;
 
 pub use anchor::Anchor;
-pub use avatar::{avatar, Avatar};
+pub use avatar::{avatar, Avatar, Moving};
 pub use line::Line;
 pub use press::{Face, Press};
 pub use range::Range;

@@ -18,7 +18,7 @@ use std::{
 use jambo_app::{
     net::WindowsPage, settings::Device, storage::Store, Action, KeyError, Screen, Video, View,
 };
-use jambo_core::{channels::GENERAL_ID, lab::Lab};
+use jambo_core::{channels::GENERAL_ID, lab::Lab, Blob};
 use jambo_media::{
     clock::{Clock, SystemClock},
     device::Direction,
@@ -26,7 +26,7 @@ use jambo_media::{
     mic::Steps,
     pcm::{BLOCK, CHUNK_FRAMES, RATE},
 };
-use jambo_ui::{Photo, PhotoTrouble};
+use jambo_ui::{Photo, PhotoTrouble, SoundTrouble};
 use jambo_video::{
     now_us, pattern::bars, Engine, Frame, Gpu, Graphics, Image, Next, Pixels, Size, Source, Target,
     VideoError,
@@ -296,10 +296,20 @@ impl Pc for FakePc {
         self.answer()
     }
 
-    fn pick_photo(&self) -> Result<Option<(String, Photo)>, PhotoTrouble> {
+    fn pick_photo(&self) -> Result<Option<(String, Photo, Option<Blob>)>, PhotoTrouble> {
         self.answer()
             .map(|()| None)
             .map_err(|_| PhotoTrouble::TooBig)
+    }
+
+    fn pick_banner(&self) -> Result<Option<(String, Photo)>, PhotoTrouble> {
+        self.pick_photo().map(|_| None)
+    }
+
+    fn pick_sound(&self) -> Result<Option<Blob>, SoundTrouble> {
+        self.answer()
+            .map(|()| None)
+            .map_err(|_| SoundTrouble::Silent)
     }
 
     fn open_logs(&self, _: &Path) -> Result<(), String> {
@@ -513,6 +523,7 @@ fn start(desk: &mut Desk, name: &str) {
     desk.act(Action::Start {
         name: name.into(),
         avatar: None,
+        motion: None,
         code: CODE.into(),
     });
     // Depois do código vem o teste da conexão.

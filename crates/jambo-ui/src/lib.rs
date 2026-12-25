@@ -22,6 +22,6 @@ pub use gpu::{
 };
 pub use ui::{
     Answer, Ask, Dialog, Local, Menu, Message, NameForm, Naming, Output, Person, PhotoTrouble,
-    Select, Ui, Usage,
+    Select, SoundTrouble, Ui, Usage,
 };
-pub use widgets::basket::Hand;
+pub use widgets::{basket::Hand, Moving};

@@ -37,6 +37,10 @@ pub const MAX_AVATAR_BYTES: usize = 48 * 1024;
 /// Maior lado da foto de perfil, em pontos. O app manda 128.
 pub const MAX_AVATAR_SIDE: u32 = 1024;
 
+/// Tamanho máximo do banner do perfil, já em data URL. Pequeno de propósito: ele passa pela
+/// mesma internet que a voz.
+pub const MAX_BANNER_BYTES: usize = 32 * 1024;
+
 /// Depois de quantos segundos sem conexão o nó refaz a entrada no grupo.
 pub const RETRY_MIN_SECS: u64 = 5;
 
@@ -101,6 +105,11 @@ pub fn is_valid_avatar(avatar: &str) -> bool {
     }
     let size = photo::from_base64(data).and_then(|image| photo::size(&image));
     size.is_some_and(|(width, height)| width.max(height) <= MAX_AVATAR_SIDE)
+}
+
+/// O mesmo do [`is_valid_avatar`], pro banner do perfil.
+pub fn is_valid_banner(banner: &str) -> bool {
+    banner.len() <= MAX_BANNER_BYTES && is_valid_avatar(banner)
 }
 
 /// Nome inicial do grupo. Depois a galera pode renomear pelo app.

@@ -9,7 +9,8 @@
 //! Por cima disso o nó:
 //! - anuncia a própria presença a cada [`config::HEARTBEAT_SECS`] segundos;
 //! - manda nome e foto de tempos em tempos e quando chega alguém novo;
-//! - espalha o nome do grupo e os canais, e funde o que chega dos outros;
+//! - espalha o nome do grupo, os canais e os sons, e funde o que chega dos outros;
+//! - manda aos poucos, pra quem pede, o que é grande: banner, foto que se mexe e sons;
 //! - repassa pro front as mensagens do WebRTC endereçadas a este PC;
 //! - conta pra [`Media`] quem está no canal, que é com quem ela conversa;
 //! - se a conexão com o grupo cair, refaz sozinho, esperando cada vez mais
@@ -49,17 +50,22 @@ use tokio::sync::{mpsc, Notify};
 use self::{
     checks::{check_dht, check_relay, clock_loop},
     inner::{on_disk, others, Inner, Local},
-    loops::{connect_loop, heartbeat_loop},
+    loops::{connect_loop, heartbeat_loop, parts_loop},
 };
 use crate::{
+    blob::Blob,
     channels::GroupState,
-    config::{self, CLOSE_MS, MAX_AVATAR_BYTES, MAX_GOSSIP_MESSAGE_BYTES, MAX_SIGNAL_BYTES},
+    config::{
+        self, CLOSE_MS, MAX_AVATAR_BYTES, MAX_BANNER_BYTES, MAX_GOSSIP_MESSAGE_BYTES,
+        MAX_SIGNAL_BYTES,
+    },
     door::Leftovers,
     error::{CoreError, Result},
     identity,
     media::{self, Media, Timing},
-    names,
+    motion, names,
     presence::{short_id, PresenceBook},
+    sounds::{self, SoundsView, Which},
     store::{SavedProfile, Store},
     views::{
         CheckState, GroupView, MemberView, NetReport, NetStatus, Problem, ProfileView, SignalFrom,
@@ -100,6 +106,8 @@ pub enum CoreEvent {
     Report(NetReport),
     /// O nome do grupo ou os canais mudaram.
     Group(GroupView),
+    /// Os sons de entrada e saída do grupo mudaram, ou um deles chegou.
+    Sounds(SoundsView),
     /// Algo falhou neste PC e a pessoa precisa saber.
     Problem(Problem),
 }
@@ -144,6 +152,7 @@ impl Node {
         }
         tokio::spawn(connect_loop(inner.clone()));
         tokio::spawn(heartbeat_loop(inner.clone()));
+        tokio::spawn(parts_loop(Arc::downgrade(inner)));
         tokio::spawn(check_relay(inner.clone()));
         tokio::spawn(check_dht(inner.clone()));
         tokio::spawn(clock_loop(inner.clone()));
@@ -172,6 +181,7 @@ impl Node {
         }
         tokio::spawn(connect_loop(node.inner.clone()));
         tokio::spawn(heartbeat_loop(node.inner.clone()));
+        tokio::spawn(parts_loop(Arc::downgrade(&node.inner)));
         Ok((node, rx))
     }
 
@@ -225,6 +235,7 @@ impl Node {
             _ => group,
         };
         let others = others(&groups, group_code.as_deref());
+        let sounds = Inner::saved_sounds(&store, group_code.as_deref());
         let book = PresenceBook::from_known(&known);
         known.retain(|id, _| book.contains(id));
 
@@ -282,6 +293,10 @@ impl Node {
             started: Instant::now(),
             closed: AtomicBool::new(false),
             twin: Mutex::default(),
+            sounds: Mutex::new(sounds),
+            sounds_unsaved: AtomicBool::new(false),
+            outbox: Mutex::default(),
+            inbox: Mutex::default(),
             router,
             media,
             #[cfg(any(test, feature = "lab"))]
@@ -289,6 +304,7 @@ impl Node {
         });
         inner.emit_presence();
         inner.emit_group();
+        inner.emit_sounds();
         (Node { inner }, rx)
     }
 
@@ -309,13 +325,31 @@ impl Node {
             id: self.inner.id.clone(),
             name: local.profile.name.clone(),
             avatar: local.profile.avatar.clone(),
+            banner: local.profile.banner.clone(),
+            motion: local.profile.motion.clone(),
             group_code: local.profile.group_code.clone(),
             groups: self.inner.others.lock().unwrap().clone(),
         }
     }
 
-    /// Salva nome e foto e avisa o grupo.
+    /// Salva nome e foto e avisa o grupo. O banner fica como está, e a foto que se mexe também,
+    /// se a foto é a mesma.
     pub async fn save_profile(&self, name: String, avatar: Option<String>) -> Result<ProfileView> {
+        let now = self.profile();
+        let motion = now.motion.filter(|_| now.avatar == avatar);
+        self.save_whole_profile(name, avatar, now.banner, motion)
+            .await
+    }
+
+    /// Salva o perfil inteiro e avisa o grupo. `motion` são os quadros da foto
+    /// ([`crate::motion::pack`]), se ela se mexe.
+    pub async fn save_whole_profile(
+        &self,
+        name: String,
+        avatar: Option<String>,
+        banner: Option<String>,
+        motion: Option<Blob>,
+    ) -> Result<ProfileView> {
         let name = names::check(&name)?;
         if let Some(a) = &avatar {
             if a.len() > MAX_AVATAR_BYTES {
@@ -327,11 +361,28 @@ impl Node {
                 return Err(CoreError::InvalidAvatar);
             }
         }
+        if let Some(b) = &banner {
+            if b.len() > MAX_BANNER_BYTES {
+                return Err(CoreError::BannerTooBig {
+                    max: MAX_BANNER_BYTES / 1024,
+                });
+            }
+            if !config::is_valid_banner(b) {
+                return Err(CoreError::InvalidBanner);
+            }
+        }
+        if motion.as_deref().is_some_and(|m| !motion::is_valid(m)) {
+            return Err(CoreError::InvalidMotion);
+        }
+        // Sem a foto parada, não há o que mexer.
+        let motion = motion.filter(|_| avatar.is_some());
         on_disk(|| {
             let turn = self.inner.store.turn();
             let profile = SavedProfile {
                 name: Some(name),
                 avatar,
+                banner,
+                motion,
                 group_code: self.profile().group_code,
             };
             turn.save_profile(&profile)?;
@@ -357,6 +408,7 @@ impl Node {
         self.inner.code_changed.notify_one();
         tracing::info!(trocou = switched, "código do grupo definido");
         self.inner.emit_group();
+        self.inner.emit_sounds();
         self.inner.emit_presence();
         Ok(self.profile())
     }
@@ -462,6 +514,26 @@ impl Node {
             .unwrap()
             .rename_group(&name, stamp)?;
         self.inner.group_changed().await;
+        Ok(())
+    }
+
+    /// Os sons de entrada e saída do grupo.
+    pub fn sounds(&self) -> SoundsView {
+        self.inner.sounds.lock().unwrap().view()
+    }
+
+    /// Troca um dos sons do grupo, pra todos. `data` vem de [`crate::sounds::pack`]; sem ele,
+    /// volta o som do app.
+    pub async fn set_group_sound(&self, which: Which, data: Option<Blob>) -> Result<()> {
+        let bad = |data: &Blob| sounds::packets(data).is_none();
+        if data.as_ref().is_some_and(bad) {
+            let max = sounds::MAX_SECS;
+            return Err(CoreError::InvalidSound { max });
+        }
+        let stamp = self.inner.stamp();
+        self.inner.sounds.lock().unwrap().set(which, data, stamp);
+        self.inner.sounds_changed();
+        self.inner.announce_sounds().await;
         Ok(())
     }
 

@@ -25,7 +25,7 @@ use jambo_app::{
     tiles::TileKey,
     Action, Event, Hit, LinkFailure, LinkState, Screen, SoundOf, Video, View,
 };
-use jambo_core::CoreEvent;
+use jambo_core::{sounds::Which, Blob, CoreEvent};
 use jambo_ui::{
     theme, Change, Dialog, GroupStep, Hand, Local, Menu, NameForm, Naming, OtherStep, Person,
     Select, Tab,
@@ -110,7 +110,8 @@ fn action(dice: &mut Dice) -> Action {
     let channel = dice.pick(&["geral", "jogos", "filmes", "sumiu"]).to_owned();
     let kind = dice.pick(&[Video::Cam, Video::Screen]);
     let of = dice.pick(&[SoundOf::Voice, SoundOf::Screen]);
-    match dice.below(22) {
+    match dice.below(23) {
+        22 => Action::HearGroupSound(dice.pick(&Which::ALL)),
         0 | 1 => Action::Join(channel),
         2 => Action::Leave,
         3 => Action::ToggleMute,
@@ -146,7 +147,14 @@ fn action(dice: &mut Dice) -> Action {
 fn local(dice: &mut Dice) -> Local {
     let id = dice.pick(&IDS).to_owned();
     let name = dice.pick(&NAMES).to_owned();
-    match dice.below(30) {
+    let which = dice.pick(&Which::ALL);
+    match dice.below(36) {
+        33 => Local::PickSound(which),
+        34 => Local::DropSound(which),
+        35 => Local::PickPhoto,
+        30 => Local::Open(Dialog::Member(id)),
+        31 => Local::PickBanner,
+        32 => Local::DropBanner,
         0 | 1 => Local::Escape,
         2 => Local::Step { back: dice.coin() },
         3 => Local::Blur,
@@ -159,6 +167,8 @@ fn local(dice: &mut Dice) -> Local {
         8 => Local::Open(Dialog::Profile(Person {
             name,
             avatar: dice.coin().then(|| "foto:4".into()),
+            banner: dice.coin().then(|| "banner:4".into()),
+            motion: dice.coin().then(|| Blob::from(vec![4])),
             error: None,
         })),
         9 => Local::Open(Dialog::Name(NameForm {
@@ -218,7 +228,8 @@ fn menu(dice: &mut Dice) -> Menu {
 }
 
 fn change(dice: &mut Dice) -> Change {
-    match dice.below(6) {
+    match dice.below(7) {
+        6 => Change::GroupSounds(dice.coin()),
         0 => Change::Mic(dice.pick(&[None, Some("m1".to_owned()), Some("x".to_owned())])),
         1 => Change::Voice(VoiceMode::Apertar),
         2 => Change::Key("F9".into()),
@@ -356,12 +367,13 @@ fn stuck(w: &mut World) -> Option<String> {
     (!open.is_empty()).then(|| format!("não fecha: {}", open.join(", ")))
 }
 
-const STARTS: [&str; 6] = [
+const STARTS: [&str; 7] = [
     "canais",
     "chamada-videos",
     "entrada",
     "ajustes-audio",
     "expandido",
+    "expandido-cesta",
     "cesta",
 ];
 

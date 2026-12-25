@@ -32,7 +32,7 @@ mod imp {
     use jambo_app::{
         net::WindowsPage, settings::Device, storage::Store, Action, KeyError, Screen, View,
     };
-    use jambo_core::{channels::GENERAL_ID, lab::Lab};
+    use jambo_core::{channels::GENERAL_ID, lab::Lab, Blob};
     use jambo_desktop::{
         capture::{Eyes, Sight},
         outside::{Board, OnKey, Pc, Windows},
@@ -46,7 +46,7 @@ mod imp {
         fake::FakeDevices,
         pcm::{BLOCK, RATE},
     };
-    use jambo_ui::{Photo, PhotoTrouble};
+    use jambo_ui::{Photo, PhotoTrouble, SoundTrouble};
     use jambo_video::{
         now_us, pattern::bars, Converter, Engine, Format, Frame, Gpu, Graphics, Next, Size, Source,
         Target, VideoError,
@@ -144,7 +144,15 @@ mod imp {
             Ok(())
         }
 
-        fn pick_photo(&self) -> Result<Option<(String, Photo)>, PhotoTrouble> {
+        fn pick_photo(&self) -> Result<Option<(String, Photo, Option<Blob>)>, PhotoTrouble> {
+            Ok(None)
+        }
+
+        fn pick_sound(&self) -> Result<Option<Blob>, SoundTrouble> {
+            Ok(None)
+        }
+
+        fn pick_banner(&self) -> Result<Option<(String, Photo)>, PhotoTrouble> {
             Ok(None)
         }
 
@@ -239,6 +247,7 @@ mod imp {
         program.act(Action::Start {
             name: name.into(),
             avatar: None,
+            motion: None,
             code: "codigo-de-mentira-da-medida".into(),
         });
         until("entrar no grupo", program, |p| {

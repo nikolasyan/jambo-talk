@@ -43,7 +43,7 @@ pub(crate) fn who_is_here(
 }
 
 /// Troca os segurados pelo que eram, na mesma ordem do núcleo: você, quem está online e
-/// quem está offline, cada parte por nome. Nome e foto valem os de agora.
+/// quem está offline, cada parte por nome. Nome, foto e banner valem os de agora.
 pub(crate) fn with_held(
     members: &[MemberView],
     held: &BTreeMap<PeerId, MemberView>,
@@ -54,6 +54,8 @@ pub(crate) fn with_held(
             Some(was) => MemberView {
                 name: m.name.clone(),
                 avatar: m.avatar.clone(),
+                banner: m.banner.clone(),
+                motion: m.motion.clone(),
                 ..was.clone()
             },
             None => m.clone(),
@@ -74,6 +76,8 @@ mod tests {
             id: id.into(),
             name: id.into(),
             avatar: None,
+            banner: None,
+            motion: None,
             online,
             is_me: id == "eu",
             channel: channel.map(Into::into),

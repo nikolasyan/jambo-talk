@@ -29,6 +29,8 @@ impl Pc {
         let profile = SavedProfile {
             name: Some(name.into()),
             avatar: None,
+            banner: None,
+            motion: None,
             group_code: Some(CODE.into()),
         };
         let store = Store::new(dir.path());
@@ -90,6 +92,7 @@ impl Pc {
         let receiver = GossipReceiver::new(receiver, Default::default());
         *inner.sender.lock().unwrap() = Some(sender);
         tokio::spawn(heartbeat_loop(inner.clone()));
+        tokio::spawn(parts_loop(Arc::downgrade(&inner)));
         tokio::spawn(async move {
             receive_loop(&inner, receiver, CODE).await;
             *inner.sender.lock().unwrap() = None;
@@ -222,6 +225,208 @@ async fn perfil_e_sinalizacao_fora_do_limite_sao_recusados_aqui() {
     let to = SecretKey::generate().public().to_z32();
     let payload = "x".repeat(config::MAX_SIGNAL_BYTES + 1);
     assert!(ana.node.send_signal(&to, payload).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn banner_chega_nos_amigos_fica_no_disco_e_some_quando_tirado() {
+    use crate::photo::fake;
+    let (ana, beto) = connected_pair().await;
+    let banner = |width| {
+        let image = fake::base64(&fake::jpeg(width, 200));
+        format!("data:image/jpeg;base64,{image}")
+    };
+    let save =
+        |image: Option<String>| (beto.node).save_whole_profile("Beto".into(), None, image, None);
+    let shown = || ana.sees(&beto).and_then(|b| b.banner);
+    // Pôr um e trocar logo em seguida: os dois chegam.
+    for width in [600, 599] {
+        save(Some(banner(width))).await.unwrap();
+        wait("a Ana ver o banner", PATIENCE, || {
+            shown() == Some(banner(width))
+        })
+        .await;
+    }
+    // Aparece antes de ir pro disco.
+    let known = || ana.node.inner.store.load_members()[beto.node.id()].clone();
+    wait("ir pro disco", PATIENCE, || {
+        known().banner == Some(banner(599))
+    })
+    .await;
+    assert_eq!(beto.saved().0.banner, Some(banner(599)));
+
+    // Trocar só o nome não mexe nele.
+    beto.node.save_profile("Betão".into(), None).await.unwrap();
+    assert_eq!(beto.node.profile().banner, Some(banner(599)));
+
+    save(None).await.unwrap();
+    wait("o banner sumir", PATIENCE, || shown().is_none()).await;
+    let heavy = format!("{}{}", banner(600), "A".repeat(config::MAX_BANNER_BYTES));
+    for bad in [heavy, "javascript:1".into()] {
+        assert!(save(Some(bad)).await.is_err());
+    }
+}
+
+/// Uma animação de vários pedaços.
+fn motion(seed: u8) -> Blob {
+    let mut image = crate::photo::fake::jpeg(100, 100);
+    image.extend((0..4_000).map(|n| (n / 9) as u8 ^ seed));
+    crate::motion::pack(&[(50, image.clone()), (50, image)]).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_foto_que_se_mexe_chega_e_some_quando_a_foto_troca() {
+    use crate::photo::fake;
+    let (ana, beto) = connected_pair().await;
+    let photo = |width| {
+        let image = fake::base64(&fake::jpeg(width, 100));
+        Some(format!("data:image/jpeg;base64,{image}"))
+    };
+    let save = |motion| (beto.node).save_whole_profile("Beto".into(), photo(9), None, motion);
+    let shown = || ana.sees(&beto).and_then(|b| b.motion);
+    save(Some(motion(1))).await.unwrap();
+    wait("a Ana ver a animação", PATIENCE, || {
+        shown() == Some(motion(1))
+    })
+    .await;
+    assert_eq!(beto.saved().0.motion, Some(motion(1)));
+    let known = || ana.node.inner.store.load_members()[beto.node.id()].clone();
+    wait("ir pro disco", PATIENCE, || {
+        known().motion == Some(motion(1))
+    })
+    .await;
+
+    // Trocar só o nome não mexe nela; trocar a foto tira.
+    let name = || "Betão".to_owned();
+    beto.node.save_profile(name(), photo(9)).await.unwrap();
+    assert!(beto.node.profile().motion.is_some());
+    beto.node.save_profile(name(), photo(8)).await.unwrap();
+    assert!(beto.node.profile().motion.is_none());
+    wait("a animação sumir", PATIENCE, || shown().is_none()).await;
+    assert!(save(Some(b"lixo".to_vec().into())).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn os_sons_do_grupo_sao_de_todos_e_ficam_no_disco() {
+    let (ana, beto) = connected_pair().await;
+    let sound = |seed: u8| crate::sounds::pack([[seed; 900].as_slice(); 8]).unwrap();
+    let data = |pc: &Pc, which| {
+        let view = pc.node.sounds();
+        let pick = match which {
+            Which::Enter => view.enter,
+            Which::Leave => view.leave,
+        };
+        pick.and_then(|pick| pick.data)
+    };
+    ana.node
+        .set_group_sound(Which::Enter, Some(sound(1)))
+        .await
+        .unwrap();
+    (beto.node)
+        .set_group_sound(Which::Leave, Some(sound(2)))
+        .await
+        .unwrap();
+    for pc in [&ana, &beto] {
+        wait("os dois sons chegarem", PATIENCE, || {
+            data(pc, Which::Enter) == Some(sound(1)) && data(pc, Which::Leave) == Some(sound(2))
+        })
+        .await;
+    }
+    assert_eq!(beto.node.sounds().enter.unwrap().by, ana.node.id());
+
+    // Reabrindo o app, continuam lá. Em outro grupo, não; e na volta, sim.
+    let saved = |pc: &Pc| Inner::saved_sounds(&Store::new(pc.dir.path()), Some(CODE)).view();
+    assert_eq!(saved(&beto), beto.node.sounds());
+    let other = "codigo-do-outro-grupo".to_owned();
+    beto.node.set_group_code(other.clone()).await.unwrap();
+    assert_eq!(beto.node.sounds(), SoundsView::default());
+    beto.node.set_group_code(CODE.into()).await.unwrap();
+    assert_eq!(data(&beto, Which::Enter), Some(sound(1)));
+    beto.node.set_group_code(other).await.unwrap();
+    beto.node.forget_group(CODE.into()).await.unwrap();
+    assert_eq!(saved(&beto), SoundsView::default());
+
+    // Voltar pro padrão e som que não presta.
+    ana.node.set_group_sound(Which::Enter, None).await.unwrap();
+    assert!(ana.node.sounds().enter.is_none());
+    let bad = Some(b"lixo".to_vec().into());
+    assert!(ana.node.set_group_sound(Which::Enter, bad).await.is_err());
+}
+
+/// Quanto pesa um perfil no tamanho máximo, com os sons do grupo, num grupo de seis:
+/// `cargo test -p jambo-core --release -- --ignored --nocapture quanto_pesa`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "é uma medida, leva quase um minuto"]
+async fn quanto_pesa_um_perfil_cheio_num_grupo_de_seis() {
+    use crate::photo::fake;
+    let addresses = MemoryLookup::new();
+    let mut pcs = Vec::new();
+    for name in ["Ana", "Beto", "Caio", "Duda", "Eva", "Fábio"] {
+        let pc = Pc::open(name, &addresses).await;
+        let friends: Vec<&Pc> = pcs.iter().collect();
+        pc.join(&friends).await;
+        pcs.push(pc);
+    }
+    let ana = &pcs[0];
+    wait("todos se verem", PATIENCE * 3, || {
+        let online = |pc: &Pc| pc.node.members().iter().filter(|m| m.online).count();
+        pcs.iter().all(|pc| online(pc) == 6)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let sent = |pc: &Pc| pc.node.inner.endpoint.metrics().socket.send_ipv4.get();
+    // O que cada um manda por segundo, segundo a segundo, até `done`.
+    let watch = async |done: &dyn Fn(u32) -> bool| {
+        let mut before: Vec<u64> = pcs.iter().map(sent).collect();
+        let mut rates: Vec<Vec<u64>> = Vec::new();
+        while !done(rates.len() as u32) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let now: Vec<u64> = pcs.iter().map(sent).collect();
+            let step = now.iter().zip(&before).map(|(n, b)| (n - b) * 8 / 1000);
+            rates.push(step.collect());
+            before = now;
+        }
+        rates
+    };
+    let tell = |what: &str, rates: &[Vec<u64>]| {
+        let of = |i: usize| rates.iter().map(move |r| r[i]);
+        for i in 0..pcs.len() {
+            let (all, max) = (of(i).sum::<u64>(), of(i).max().unwrap_or(0));
+            let mean = all / rates.len() as u64;
+            println!("{what}: PC {i} manda {mean} kbps em média, {max} no pior segundo");
+        }
+    };
+    tell("parado", &watch(&|n| n == 10).await);
+
+    let mut image = fake::jpeg(100, 100);
+    image.extend((0..47_000_u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8));
+    let motion = crate::motion::pack(&[(50, image.clone()), (50, image.clone())]).unwrap();
+    image.truncate(config::MAX_BANNER_BYTES * 3 / 4 - 100);
+    let url = |image: &[u8]| Some(format!("data:image/jpeg;base64,{}", fake::base64(image)));
+    let (photo, banner) = (url(&fake::jpeg(100, 100)), url(&image));
+    let sound = |seed: u8| crate::sounds::pack([[seed; 160].as_slice(); 150]).unwrap();
+    let size = motion.len() + image.len() + sound(1).len() * 2;
+    let start = Instant::now();
+    let name = "Ana".to_owned();
+    let saved = ana
+        .node
+        .save_whole_profile(name, photo, banner, Some(motion));
+    saved.await.unwrap();
+    for (which, seed) in [(Which::Enter, 1), (Which::Leave, 2)] {
+        let set = ana.node.set_group_sound(which, Some(sound(seed)));
+        set.await.unwrap();
+    }
+    let has_all = |pc: &Pc| {
+        let sounds = pc.node.sounds();
+        let has = |pick: Option<crate::sounds::SoundPick>| pick.is_some_and(|p| p.data.is_some());
+        let ana = pc.sees(ana).unwrap();
+        ana.banner.is_some() && ana.motion.is_some() && has(sounds.enter) && has(sounds.leave)
+    };
+    let rates = watch(&|n| n >= 120 || pcs[1..].iter().all(has_all)).await;
+    assert!(pcs[1..].iter().all(has_all), "não chegou em 120 s");
+    tell("mandando", &rates);
+    println!("{size} bytes pros 5 amigos em {:.0?}", start.elapsed());
+    let total: u64 = rates.iter().map(|r| r[0]).sum::<u64>() / 8;
+    println!("a Ana mandou {total} KB no total");
 }
 
 /// Põe uma pasta no lugar do arquivo: ele existe, mas não abre nem grava.

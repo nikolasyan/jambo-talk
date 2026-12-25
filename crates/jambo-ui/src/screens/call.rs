@@ -17,7 +17,7 @@ use jambo_app::{
 use jambo_core::MemberView;
 
 use super::{
-    channels::{ears, face, volume_of},
+    channels::{basket, ears, face, volume_of},
     parts::*,
 };
 use crate::{
@@ -27,8 +27,8 @@ use crate::{
     theme::{self, *},
     ui::{Local, Menu, Message, Ui},
     widgets::{
-        anchor::Place, icon, loader::loader, scene::Scene, spot::Spot, Anchor, Face, Line, Press,
-        Range,
+        anchor::Place, icon, loader::loader, scene::Scene, spot::Spot, wiggle::Wiggle, Anchor,
+        Face, Line, Press, Range,
     },
 };
 
@@ -93,7 +93,14 @@ pub fn call<'a>(ui: &'a Ui, app: &'a App) -> El<'a> {
             .align_left(Length::Fill)
             .align_bottom(Length::Fill)
     });
-    let all = stack![all.push(controls(ui, app)), opt(corner)];
+    // Do lado dos controles, sem cobrir a imagem.
+    let basket = app.basket_shown().then(|| {
+        container(basket(ui))
+            .padding(Padding::ZERO.right(16))
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill)
+    });
+    let all = stack![all.push(controls(ui, app)), opt(corner), opt(basket)];
     framed(ui, app, all.into())
 }
 
@@ -439,7 +446,9 @@ fn frame<'a>(ui: &'a Ui, app: &'a App, tile: Tile, look: Look, size: Size) -> El
             // Na faixa, o de 88 encostaria no nome.
             Look::Strip => 64.0,
         };
-        face(ui, m, side).ground(TILE).into()
+        let speaking = app.call.speaking.contains(&m.id);
+        // O quadro já tem o próprio contorno de quem fala.
+        face(ui, m, side).playing(speaking).ground(TILE).into()
     };
     let link = app.call.links.get(&m.id);
     let linking = !tile.is_me && !screen && !link.is_some_and(|l| l.is_up());
@@ -777,6 +786,16 @@ fn controls<'a>(ui: &'a Ui, app: &'a App) -> El<'a> {
         .height(52.0)
         .padding(sides(0.0, 20.0))
         .on_press(Message::from(Local::Leave));
+    // Fora do modo expandido, quem abre a cesta é a fruta do logo.
+    let jambos = (expanded && app.prefs().jambos).then(|| {
+        let (back, _) = if app.basket_shown() { ON } else { PLAIN };
+        let fruit = Press::new(Wiggle::new(26.0, ui.still()), Face::new(back, 12.0));
+        go(
+            fruit.width(52.0).height(52.0),
+            "Cesta de jambos",
+            Action::ToggleBasket,
+        )
+    });
     let all = row![
         go(
             control(mic_icon, look(mic.off), 12.0),
@@ -795,8 +814,9 @@ fn controls<'a>(ui: &'a Ui, app: &'a App) -> El<'a> {
             size_label,
             Action::ToggleExpanded
         ),
-        leave,
     ]
+    .push(jambos)
+    .push(leave)
     .spacing(12)
     // Na janela mínima não cabem numa linha só.
     .wrap()

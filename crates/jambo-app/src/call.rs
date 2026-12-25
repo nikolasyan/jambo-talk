@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use jambo_core::MemberView;
+use jambo_core::{sounds::Which, MemberView};
 
 use crate::{
     app::App,
@@ -738,7 +738,11 @@ impl App {
     pub(crate) fn joined(&mut self, channel: String) {
         self.call.joining = None;
         self.call.channel = Some(channel);
-        let chime = self.chime(Sound::Entered);
+        let own = self.prefs().group_sounds && self.has_sound(Which::Enter);
+        let mut chime = self.chime(Sound::Entered);
+        if own {
+            chime = chime.map(|wait| self.cx.no_longer(wait));
+        }
         self.call.mic.bring(chime);
         self.log_call(LogMoment::Joined);
         self.call.log_at = Some(self.cx.now + LOG_EVERY);

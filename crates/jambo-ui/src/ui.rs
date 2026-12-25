@@ -27,14 +27,15 @@ use jambo_app::{
 };
 use jambo_core::{
     config::{MAX_GROUP_CODE_CHARS, MIN_GROUP_CODE_CHARS},
-    MemberView,
+    sounds::Which,
+    Blob, MemberView,
 };
 
 use crate::{
     draft::{Change, GroupStep, OtherStep, Settings, Tab},
     gpu::{self, sprites::Photo, video::VideoSlot, Wake},
     jambos::{self, Jambos},
-    widgets::{basket::Hand, focus, spot::Places},
+    widgets::{basket::Hand, focus, spot::Places, Moving},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +67,15 @@ pub enum Ask {
     PickPhoto,
     /// Abre e reduz esta foto (`MemberView::avatar`). Responde `Answer::Opened`.
     OpenPhoto(String),
+    /// Abre a janela de escolher uma imagem pro banner. Responde `Answer::PickedBanner`.
+    PickBanner,
+    /// Abre este banner (`MemberView::banner`). Responde `Answer::Opened`.
+    OpenBanner(String),
+    /// Abre os quadros de uma foto que se mexe (`MemberView::motion`). Responde
+    /// `Answer::Moving`.
+    OpenMotion(Blob),
+    /// Abre a janela de escolher um som pro grupo. Responde `Answer::PickedSound`.
+    PickSound(Which),
     /// Copia o texto. Responde `Answer::Copied`.
     Copy(String),
     /// Sorteia o código de um grupo novo. Responde `Answer::Random`.
@@ -81,11 +91,19 @@ pub enum Answer {
     /// `Ok(None)`: a pessoa desistiu. A foto vem pronta pro `Action`, e em pixels.
     ///
     /// `Err` é pro que não coube em [`Answer::PhotoFailed`]: o texto só vai pro registro.
-    Picked(Result<Option<(String, Photo)>, String>),
-    /// A resposta de `Ask::PickPhoto` quando se sabe por que não deu.
+    ///
+    /// O último são os quadros, se a foto se mexe.
+    Picked(Result<Option<(String, Photo, Option<Blob>)>, String>),
+    /// O mesmo, de `Ask::PickBanner`.
+    PickedBanner(Result<Option<(String, Photo)>, String>),
+    /// A resposta de `Ask::PickPhoto` ou `Ask::PickBanner` quando se sabe por que não deu.
     PhotoFailed(PhotoTrouble),
-    /// Uma foto de até 256 x 256, ou `None` se não deu pra abrir: fica a inicial.
+    /// Uma foto de até 256 x 256 ou um banner de até 1024 x 1024, ou `None` se não deu pra abrir: fica a inicial.
     Opened(String, Option<Photo>),
+    /// `None` se não deu pra abrir: a foto fica parada.
+    Moving(Blob, Option<Moving>),
+    /// O som já cortado e compactado. `Ok(None)`: a pessoa desistiu.
+    PickedSound(Which, Result<Option<Blob>, SoundTrouble>),
     Copied(bool),
     /// Bytes sorteados pelo Windows, ou `None` se ele não conseguiu.
     Random(Option<[u8; 16]>),
@@ -112,6 +130,31 @@ impl PhotoTrouble {
             Self::NotAnImage => "O Windows deste PC não sabe abrir esse arquivo. Acontece com fotos HEIC e AVIF, comuns em celular. Escolha uma em JPG ou PNG.",
             Self::TooBig => "Essa imagem é grande demais. Escolha uma menor, ou diminua ela antes.",
             Self::Unreadable => "O Windows não deixou ler esse arquivo. Ele pode estar na nuvem ou aberto em outro programa. Copie ele pra este PC e escolha de novo.",
+        }
+    }
+}
+
+/// Por que o som escolhido pro grupo não serviu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundTrouble {
+    /// A janela de escolher, que é do Windows, não abriu.
+    Window,
+    NotASound,
+    Silent,
+    /// O arquivo está lá, mas não deu pra ler.
+    Unreadable,
+    /// O som abriu, e o app não conseguiu compactar.
+    Failed,
+}
+
+impl SoundTrouble {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Window => "O Windows não abriu a janela de escolher o som. Tente de novo. Se continuar, reinicie o PC.",
+            Self::NotASound => "O Windows deste PC não sabe abrir esse arquivo como som. Escolha um em MP3, WAV ou M4A.",
+            Self::Silent => "Esse arquivo não tem som nenhum, é só silêncio. Escolha outro.",
+            Self::Unreadable => "O Windows não deixou ler esse arquivo. Ele pode estar na nuvem ou aberto em outro programa. Copie ele pra este PC e escolha de novo.",
+            Self::Failed => "O app não conseguiu preparar esse som. Tente de novo ou escolha outro, em MP3 ou WAV.",
         }
     }
 }
@@ -181,6 +224,12 @@ pub enum Local {
     CopyCode,
     PickPhoto,
     DropPhoto,
+    PickBanner,
+    DropBanner,
+    /// Trocar um som do grupo por um arquivo.
+    PickSound(Which),
+    /// Voltar ao som do app.
+    DropSound(Which),
     Submit,
     AskDelete,
     Delete,
@@ -239,8 +288,13 @@ pub enum Select {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     Name(NameForm),
+    /// O seu, pra mudar.
     Profile(Person),
-    Links { numbers: bool },
+    /// O de alguém do grupo, só pra ver.
+    Member(PeerId),
+    Links {
+        numbers: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -259,11 +313,15 @@ pub enum Naming {
     Group,
 }
 
-/// Nome e foto sendo mudados.
+/// Nome, foto e banner sendo mudados.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Person {
     pub name: String,
     pub avatar: Option<String>,
+    /// Os quadros da foto, se ela se mexe.
+    pub motion: Option<Blob>,
+    /// A tela de entrada não mostra nem muda.
+    pub banner: Option<String>,
     pub error: Option<&'static str>,
 }
 
@@ -299,6 +357,10 @@ const LEFTOVER: Duration = Duration::from_secs(1);
 const LOST_PHOTO: &str =
     "Não consegui abrir a sua foto, e no lugar dela fica a inicial. Clique nela e escolha outra.";
 const NO_PHOTO: &str = "A foto escolhida não veio. Tente de novo ou escolha outra, em JPG ou PNG.";
+const LOST_BANNER: &str =
+    "Não consegui abrir o seu banner, e no lugar dele fica uma cor. Clique nele e escolha outro.";
+const NO_BANNER: &str =
+    "O banner escolhido não veio. Tente de novo ou escolha outra imagem, em JPG ou PNG.";
 const NO_COPY: &str = "Não consegui copiar. Selecione o código e aperte Ctrl+C.";
 const NO_RANDOM: &str = "O Windows não conseguiu sortear um código. Tente de novo.";
 /// "Tentar de novo" fica apagado por esse tempo.
@@ -335,6 +397,8 @@ pub struct Ui {
     asked_usage: bool,
     retried: Option<(PeerId, Instant)>,
     photos: Vec<(String, Shot)>,
+    /// As fotos que se mexem, de quem está por perto. `None` até abrir, ou se não abriu.
+    moving: Vec<(Blob, Option<Moving>)>,
     thumbs: HashMap<u64, Photo>,
     slots: BTreeMap<(PeerId, Video), VideoSlot>,
     /// Quem está mandando vídeo, pelo que o grupo diz.
@@ -368,6 +432,7 @@ impl Ui {
             asked_usage: false,
             retried: None,
             photos: Vec::new(),
+            moving: Vec::new(),
             thumbs: HashMap::new(),
             slots: BTreeMap::new(),
             sending: BTreeSet::new(),
@@ -486,8 +551,9 @@ impl Ui {
                 };
                 match result {
                     Ok(None) => {}
-                    Ok(Some((url, photo))) => {
+                    Ok(Some((url, photo, motion))) => {
                         (person.avatar, person.error) = (Some(url.clone()), None);
+                        person.motion = motion;
                         self.photos.retain(|(u, _)| *u != url);
                         self.photos.push((url, Shot::Ready(photo)));
                     }
@@ -497,18 +563,55 @@ impl Ui {
                     }
                 }
             }
+            Answer::PickedBanner(result) => {
+                let Some(Dialog::Profile(person)) = &mut self.dialog else {
+                    return; // Fechou a janelinha enquanto escolhia.
+                };
+                match result {
+                    Ok(None) => {}
+                    Ok(Some((url, photo))) => {
+                        (person.banner, person.error) = (Some(url.clone()), None);
+                        self.photos.retain(|(u, _)| *u != url);
+                        self.photos.push((url, Shot::Ready(photo)));
+                    }
+                    Err(why) => {
+                        tracing::warn!("banner escolhido: {why}");
+                        person.error = Some(NO_BANNER);
+                    }
+                }
+            }
             Answer::PhotoFailed(why) => {
-                tracing::warn!("foto escolhida: {why:?}");
+                tracing::warn!("imagem escolhida: {why:?}");
                 if let Some(person) = self.person() {
                     person.error = Some(why.text());
                 }
             }
             Answer::Opened(url, photo) => {
                 if photo.is_none() {
-                    tracing::warn!("a foto de alguém não abriu: fica a inicial");
+                    tracing::warn!(
+                        "a foto ou o banner de alguém não abriu: fica a inicial ou a cor"
+                    );
                 }
                 if let Some(slot) = self.photos.iter_mut().find(|(u, _)| *u == url) {
                     slot.1 = photo.map_or(Shot::Bad, Shot::Ready);
+                }
+            }
+            Answer::Moving(motion, moving) => {
+                if moving.is_none() {
+                    tracing::warn!("a foto que se mexe de alguém não abriu: fica parada");
+                }
+                if let Some(slot) = self.moving.iter_mut().find(|(m, _)| *m == motion) {
+                    slot.1 = moving;
+                }
+            }
+            Answer::PickedSound(which, result) => {
+                let Some(settings) = &mut self.settings else {
+                    return; // Fechou Ajustes enquanto escolhia: não troca o som de todos.
+                };
+                settings.sound_error = result.as_ref().err().map(|why| why.text());
+                if let Ok(Some(data)) = result {
+                    let data = Some(data);
+                    out.actions.push(Action::SetGroupSound { which, data });
                 }
             }
             Answer::Copied(ok) => {
@@ -647,7 +750,13 @@ impl Ui {
             Local::PickPhoto => out.asks.push(Ask::PickPhoto),
             Local::DropPhoto => {
                 if let Some(person) = self.person() {
-                    person.avatar = None;
+                    (person.avatar, person.motion) = (None, None);
+                }
+            }
+            Local::PickBanner => out.asks.push(Ask::PickBanner),
+            Local::DropBanner => {
+                if let Some(person) = self.person() {
+                    person.banner = None;
                 }
             }
             Local::Submit => self.submit(app, out),
@@ -729,6 +838,15 @@ impl Ui {
                 let prefs = Box::new(settings.prefs.clone());
                 out.actions.push(Action::Apply(prefs));
             }
+            Local::PickSound(which) => {
+                settings.sound_error = None;
+                out.asks.push(Ask::PickSound(which));
+            }
+            Local::DropSound(which) => {
+                settings.sound_error = None;
+                let data = None;
+                out.actions.push(Action::SetGroupSound { which, data });
+            }
             Local::ShowCode(show) => settings.show_code = show,
             Local::Group(step) => {
                 (settings.group, settings.no_random, settings.other) = (step, false, None);
@@ -792,16 +910,21 @@ impl Ui {
                 }
                 Dialog::Profile(person) => {
                     let name = person.name.trim().to_owned();
-                    let avatar = person.avatar.clone();
-                    (!name.is_empty()).then_some(Action::SaveProfile { name, avatar })
+                    (!name.is_empty()).then(|| Action::SaveProfile {
+                        name,
+                        avatar: person.avatar.clone(),
+                        banner: person.banner.clone(),
+                        motion: person.motion.clone(),
+                    })
                 }
-                Dialog::Links { .. } => None,
+                Dialog::Member(_) | Dialog::Links { .. } => None,
             }
         } else {
             let start = self.start.as_ref().filter(|start| start.ready());
             start.map(|start| Action::Start {
                 name: start.person.name.trim().to_owned(),
                 avatar: start.person.avatar.clone(),
+                motion: start.person.motion.clone(),
                 code: start.code.clone(),
             })
         };
@@ -885,11 +1008,21 @@ impl Ui {
         })
     }
 
-    /// O que deu errado com o nome ou a foto abertos pra mudar.
+    /// Os quadros de uma foto que se mexe. Com o Windows pedindo menos movimento, ou sem ninguém
+    /// olhando a janela, ela fica parada.
+    pub(crate) fn moving(&self, motion: Option<&Blob>) -> Option<Moving> {
+        let motion = motion.filter(|_| !self.still())?;
+        let found = self.moving.iter().find(|(m, _)| m == motion);
+        found.and_then(|(_, moving)| moving.clone())
+    }
+
+    /// O que deu errado com o nome, a foto ou o banner abertos pra mudar.
     pub(crate) fn person_error(&self, person: &Person) -> Option<&'static str> {
         let bad = |url: &String| self.photos.contains(&(url.clone(), Shot::Bad));
-        let lost = person.avatar.as_ref().is_some_and(bad);
-        person.error.or(lost.then_some(LOST_PHOTO))
+        let lost = |url: &Option<String>| url.as_ref().is_some_and(bad);
+        let banner = || lost(&person.banner).then_some(LOST_BANNER);
+        let photo = lost(&person.avatar).then_some(LOST_PHOTO);
+        person.error.or(photo).or_else(banner)
     }
 
     pub(crate) fn thumb(&self, id: u64) -> Option<Photo> {
@@ -909,6 +1042,8 @@ impl Ui {
                 person: Person {
                     name: profile.name.clone().unwrap_or_default(),
                     avatar: profile.avatar.clone(),
+                    motion: profile.motion.clone(),
+                    banner: None,
                     error: None,
                 },
                 code: profile.group_code.clone().unwrap_or_default(),
@@ -918,6 +1053,9 @@ impl Ui {
         self.sync_settings(app, &mut out);
         let closes = match &self.dialog {
             Some(Dialog::Name(_) | Dialog::Profile(_)) => app.form.done,
+            Some(Dialog::Member(id)) => {
+                screen != Screen::Channels || !app.members.iter().any(|m| m.id == *id)
+            }
             Some(Dialog::Links { .. }) => app.call.channel.is_none(),
             None => false,
         };
@@ -1066,11 +1204,46 @@ impl Ui {
             .chain(mine.into_iter().flatten())
             .flatten()
             .collect();
-        self.photos.retain(|(url, _)| used.contains(&url));
-        for url in used {
+        // Os banners são grandes: só abre o que está na tela.
+        let banner = match &self.dialog {
+            Some(Dialog::Profile(person)) => person.banner.as_ref(),
+            Some(Dialog::Member(id)) => {
+                let member = app.members.iter().find(|m| m.id == *id);
+                member.and_then(|m| m.banner.as_ref())
+            }
+            _ => None,
+        };
+        self.photos
+            .retain(|(url, _)| used.contains(&url) || banner == Some(url));
+        let asks = used.into_iter().map(|url| (url, false));
+        for (url, banner) in asks.chain(banner.map(|url| (url, true))) {
             if !self.photos.iter().any(|(u, _)| u == url) {
                 self.photos.push((url.clone(), Shot::Opening));
-                out.asks.push(Ask::OpenPhoto(url.clone()));
+                let url = url.clone();
+                out.asks.push(if banner {
+                    Ask::OpenBanner(url)
+                } else {
+                    Ask::OpenPhoto(url)
+                });
+            }
+        }
+        // Abertos, os quadros pesam uns 2 MB: só os de quem está na sua chamada ou na janelinha.
+        let here = app.call.channel.as_deref();
+        let here = here.map(|channel| app.in_channel(channel));
+        let open = match &self.dialog {
+            Some(Dialog::Member(id)) => app.members.iter().find(|m| m.id == *id),
+            _ => None,
+        };
+        let motions: Vec<&Blob> = (here.iter().flatten().copied())
+            .chain(open)
+            .filter_map(|m| m.motion.as_ref())
+            .chain(person.and_then(|p| p.motion.as_ref()))
+            .collect();
+        self.moving.retain(|(motion, _)| motions.contains(&motion));
+        for motion in motions {
+            if !self.moving.iter().any(|(m, _)| m == motion) {
+                self.moving.push((motion.clone(), None));
+                out.asks.push(Ask::OpenMotion(motion.clone()));
             }
         }
     }

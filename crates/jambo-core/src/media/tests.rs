@@ -152,6 +152,8 @@ impl Pc {
             name: id.clone(),
             id,
             avatar: None,
+            banner: None,
+            motion: None,
             online,
             is_me,
             channel,

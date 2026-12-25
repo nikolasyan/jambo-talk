@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use jambo_core::{CoreEvent, MemberView};
+use jambo_core::{
+    sounds::{SoundPick, SoundsView},
+    Blob, CoreEvent, MemberView,
+};
 
 use super::world::*;
 use crate::{problems::ProblemId, settings::Prefs, settings::VoiceMode, *};
@@ -167,6 +170,33 @@ fn aviso_que_usa_quase_o_prazo_inteiro_nao_e_atropelado() {
     w.act(Action::Leave);
     w.run(6000);
     w.in_order(&["tocou", "mic fecha"]);
+}
+
+#[test]
+fn o_som_do_grupo_nao_segura_o_microfone_ate_o_fim() {
+    let long = SoundPick {
+        by: "ana".into(),
+        data: Some(Blob::from(vec![1])),
+    };
+    let sounds = SoundsView {
+        enter: Some(long),
+        leave: None,
+    };
+    let entering = |sounds: &SoundsView, on: bool| {
+        let mut w = World::new();
+        w.app.cx.saved.prefs.group_sounds = on;
+        w.on(Event::Core(CoreEvent::Sounds(sounds.clone())));
+        w.ms.chime = Some(3000);
+        w.act(Action::Join("geral".into()));
+        w.run(1500);
+        w.app.call.mic.on
+    };
+    assert!(entering(&sounds, true));
+    // Desligado, ou ainda chegando de um amigo, toca o do app: esse o microfone espera.
+    assert!(!entering(&sounds, false));
+    let mut coming = sounds;
+    coming.enter.as_mut().unwrap().data = None;
+    assert!(!entering(&coming, true));
 }
 
 #[test]

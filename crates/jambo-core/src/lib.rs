@@ -24,6 +24,7 @@
 //! O app Tauri (`src-tauri`) só traduz os comandos do front em chamadas ao
 //! [`Node`] e repassa os [`CoreEvent`] pro front.
 
+pub mod blob;
 pub mod channels;
 pub mod clock;
 pub mod config;
@@ -34,16 +35,20 @@ pub mod identity;
 #[cfg(any(test, feature = "lab"))]
 pub mod lab;
 pub mod media;
+pub mod motion;
 pub mod names;
 mod neighbors;
 pub mod node;
+pub mod parts;
 mod photo;
 pub mod presence;
 pub mod privacy;
+pub mod sounds;
 pub mod store;
 pub mod views;
 pub mod wire;
 
+pub use blob::Blob;
 pub use error::CoreError;
 pub use node::{CoreEvent, Node, NodeConfig};
 pub use views::{

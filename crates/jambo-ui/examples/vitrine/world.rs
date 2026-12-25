@@ -10,9 +10,11 @@ use jambo_app::{
     *,
 };
 use jambo_core::{
-    ChannelView, CheckState, CoreEvent, GroupView, MemberView, NetReport, NetStatus, ProfileView,
+    sounds::{SoundPick, Which},
+    Blob, ChannelView, CheckState, CoreEvent, GroupView, MemberView, NetReport, NetStatus,
+    ProfileView,
 };
-use jambo_ui::{Answer, Ask, Message, Nv12, Output, Photo, Plane, Ui, Usage};
+use jambo_ui::{Answer, Ask, Message, Moving, Nv12, Output, Photo, Plane, Ui, Usage};
 
 pub struct World {
     pub app: App,
@@ -35,6 +37,8 @@ pub fn person(id: &str, name: &str, channel: Option<&str>) -> MemberView {
         id: id.into(),
         name: name.into(),
         avatar: None,
+        banner: None,
+        motion: None,
         online: true,
         is_me: id == "eu",
         channel: channel.map(Into::into),
@@ -65,6 +69,8 @@ pub fn profile(name: Option<&str>, code: Option<&str>) -> ProfileView {
         id: "eu".into(),
         name: name.map(Into::into),
         avatar: None,
+        banner: None,
+        motion: None,
         group_code: code.map(Into::into),
         groups: Vec::new(),
     }
@@ -174,10 +180,25 @@ impl World {
         }
         for ask in output.asks {
             let answer = match ask {
-                Ask::PickPhoto => Answer::Picked(Ok(Some(("foto:nova".into(), photo(3))))),
+                Ask::PickPhoto => {
+                    let motion = Some(Blob::from(vec![3]));
+                    Answer::Picked(Ok(Some(("foto:nova".into(), photo(3), motion))))
+                }
+                Ask::OpenMotion(motion) => {
+                    let moving = moving(motion.first().copied().unwrap_or_default());
+                    Answer::Moving(motion, moving)
+                }
+                Ask::PickSound(which) => Answer::PickedSound(which, Ok(Some(Blob::from(vec![1])))),
                 Ask::OpenPhoto(url) => {
                     let seed = url.strip_prefix("foto:").and_then(|n| n.parse().ok());
                     Answer::Opened(url, seed.map(photo))
+                }
+                Ask::PickBanner => {
+                    Answer::PickedBanner(Ok(Some(("banner:nova".into(), banner(3)))))
+                }
+                Ask::OpenBanner(url) => {
+                    let seed = url.strip_prefix("banner:").and_then(|n| n.parse().ok());
+                    Answer::Opened(url, seed.map(banner))
                 }
                 Ask::Copy(_) => Answer::Copied(true),
                 Ask::Random => Answer::Random(Some([7; 16])),
@@ -344,9 +365,15 @@ impl World {
             Effect::Node { ticket, cmd } => {
                 let reply = match cmd {
                     NodeCmd::CreateChannel(name) => NodeReply::Channel(name),
-                    NodeCmd::SaveProfile { name, avatar } => {
+                    NodeCmd::SaveProfile {
+                        name,
+                        avatar,
+                        banner,
+                        motion,
+                    } => {
                         let mut new = self.app.profile.clone();
-                        (new.name, new.avatar) = (Some(name), avatar);
+                        (new.name, new.avatar, new.banner) = (Some(name), avatar, banner);
+                        new.motion = motion;
                         NodeReply::Profile(new)
                     }
                     NodeCmd::SetCode(code) => {
@@ -358,6 +385,19 @@ impl World {
                         let mut new = self.app.profile.clone();
                         new.groups.retain(|g| g.code != code);
                         NodeReply::Profile(new)
+                    }
+                    NodeCmd::SetSound { which, data } => {
+                        let mut sounds = self.app.sounds.clone();
+                        let pick = data.map(|data| SoundPick {
+                            by: self.app.profile.id.clone(),
+                            data: Some(data),
+                        });
+                        match which {
+                            Which::Enter => sounds.enter = pick,
+                            Which::Leave => sounds.leave = pick,
+                        }
+                        self.on(Event::Core(CoreEvent::Sounds(sounds)));
+                        NodeReply::Done
                     }
                     NodeCmd::Join(id) => {
                         self.channel = Some(id);
@@ -388,7 +428,13 @@ impl World {
             },
             Effect::Play {
                 ticket,
-                sound: Sound::Entered | Sound::Left | Sound::On | Sound::Off | Sound::Watch,
+                sound:
+                    Sound::Entered
+                    | Sound::Left
+                    | Sound::On
+                    | Sound::Off
+                    | Sound::Watch
+                    | Sound::Hear(_),
                 ..
             } => Event::SoundDone {
                 ticket,
@@ -468,6 +514,33 @@ fn photo(seed: u32) -> Photo {
     };
     let rgba = (0..side * side).flat_map(point).collect();
     Photo::new(side, side, rgba).expect("medida certa")
+}
+
+/// Uma foto que se mexe de mentira: três cores, uma por vez.
+fn moving(seed: u8) -> Option<Moving> {
+    let frames = (0..3).map(|n| (Duration::from_millis(100), photo(u32::from(seed) + n)));
+    Moving::new(frames.collect())
+}
+
+/// Um banner de mentira: um pôr do sol, com uma moldura branca pra ver se nada foi cortado.
+fn banner(seed: u32) -> Photo {
+    let (width, height) = (720, 240);
+    let point = |i: u32| {
+        let (x, y) = (i % width, i / width);
+        let (dx, dy) = (x.abs_diff(500), y.abs_diff(150));
+        let color = if x < 3 || y < 3 || x >= width - 3 || y >= height - 3 {
+            [255, 255, 255]
+        } else if y > 170 {
+            [30, 20 + seed * 10, 60 + (x + y) % 20]
+        } else if dx * dx + dy * dy < 3600 {
+            [255, 220, 130]
+        } else {
+            [120 + y / 2, 40 + y / 2, 110 - y / 4 + seed * 5]
+        };
+        [color[0] as u8, color[1] as u8, color[2] as u8, 255]
+    };
+    let rgba = (0..width * height).flat_map(point).collect();
+    Photo::new(width, height, rgba).expect("medida certa")
 }
 
 /// Uma imagem NV12 de mentira: barras de cor, um degradê de cinza e uma moldura branca de
