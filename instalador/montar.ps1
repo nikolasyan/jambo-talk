@@ -5,7 +5,10 @@ Monta o instalador com o NSIS, depois de conferir que o app abre em qualquer PC.
 param(
   [Parameter(Mandatory)] [string] $App,
   [Parameter(Mandatory)] [string] $Versao,
-  [Parameter(Mandatory)] [string] $Saida
+  [Parameter(Mandatory)] [string] $Saida,
+  # Só pra testar num PC que já tem o app (`testar.ps1`).
+  [string] $Nome = "Jambo Talk",
+  [string] $Id = "com.nikolasyan.jambotalk"
 )
 $ErrorActionPreference = "Stop"
 
@@ -29,7 +32,7 @@ if (-not $makensis) { $makensis = Join-Path ${env:ProgramFiles(x86)} "NSIS\maken
 if (-not (Test-Path $makensis)) { throw "O NSIS não está neste PC." }
 
 # Sem espaço no nome: o GitHub trocaria por ponto, e o endereço do aviso não bateria.
-$instalador = Join-Path $Saida "Jambo.Talk_${Versao}_x64-setup.exe"
-& $makensis /INPUTCHARSET UTF8 /WX "/DVERSION=$Versao" "/DAPP=$App" "/DOUT=$instalador" (Join-Path $PSScriptRoot "jambo-talk.nsi")
+$instalador = Join-Path $Saida "$($Nome.Replace(' ', '.'))_${Versao}_x64-setup.exe"
+& $makensis /INPUTCHARSET UTF8 /WX "/DVERSION=$Versao" "/DNAME=$Nome" "/DID=$Id" "/DAPP=$App" "/DOUT=$instalador" (Join-Path $PSScriptRoot "jambo-talk.nsi")
 if ($LASTEXITCODE -ne 0) { throw "O NSIS não montou o instalador (código $LASTEXITCODE)." }
 Write-Output $instalador

@@ -3,17 +3,14 @@
 # Jambo Talk
 
 Voz, câmera e tela pro nosso grupo de amigos, no estilo do Discord, mas sem
-servidor: os PCs se acham sozinhos e conversam direto entre eles. Feito em
-Rust com Tauri, com a identidade do Jambo Sticker Maker.
-
-> **Estado:** Sprint 1, só voz. Câmera e compartilhamento de tela vêm nos
-> próximos sprints.
+servidor: os PCs se acham sozinhos e conversam direto entre eles. Feito
+inteiro em Rust, pra Windows 10 e 11.
 
 ## Como funciona, em uma frase por parte
 
 - **Achar os amigos:** cada app entra num tópico do [iroh-gossip](https://github.com/n0-computer/iroh-gossip) e procura os outros na DHT pública do BitTorrent usando o código do grupo ([distributed-topic-tracker](https://github.com/rustonbsd/distributed-topic-tracker)).
 - **Quem está online:** a cada 5 segundos, cada app anuncia nome, canal e microfone, em mensagens assinadas.
-- **Voz:** o WebRTC da webview conecta cada pessoa do canal com cada outra; o Rust só leva as mensagens de apresentação.
+- **Voz, câmera e tela:** vão direto entre os PCs do canal, cifradas, pelo [iroh](https://github.com/n0-computer/iroh). Se a ligação direta não fecha, passam por um servidor de reserva, que não vê o conteúdo.
 - **Ninguém precisa ficar ligado:** quem abre o app primeiro fica online sozinho, e os outros aparecem conforme chegam.
 
 Detalhes em [`docs/arquitetura.md`](docs/arquitetura.md) e nas decisões em [`docs/adr/`](docs/adr/).
@@ -23,25 +20,21 @@ Detalhes em [`docs/arquitetura.md`](docs/arquitetura.md) e nas decisões em [`do
 Precisa de:
 
 1. [Rust](https://rustup.rs) (stable).
-2. [Node.js 22](https://nodejs.org) e o pnpm: `npm install -g pnpm`.
-3. Visual Studio Build Tools com **"Desenvolvimento para desktop com C++"**.
-4. WebView2, que já vem no Windows 10 e 11.
+2. Visual Studio Build Tools com **"Desenvolvimento para desktop com C++"**, que traz o SDK do Windows.
 
 Depois:
 
 ```powershell
-pnpm install
-pnpm tauri dev
+cargo run -p jambo-talk
 ```
 
-A primeira compilação demora alguns minutos. Na primeira vez que entrar num
-canal, o Windows pede permissão pro microfone.
+A primeira compilação demora alguns minutos.
 
 ### Testar com dois apps no mesmo PC
 
-Cada app guarda a própria identidade numa pasta. Com o `pnpm tauri dev`
-rodando, abra um segundo app como outra pessoa, apontando `JAMBO_DATA_DIR` pra
-outra pasta, em outro terminal:
+Cada app guarda a própria identidade numa pasta. Com o `cargo run` rodando,
+abra um segundo app como outra pessoa, apontando `JAMBO_DATA_DIR` pra outra
+pasta, em outro terminal:
 
 ```powershell
 $env:JAMBO_DATA_DIR = "$env:TEMP\jambo-teste-2"
@@ -75,17 +68,20 @@ o código recebido. Ele fica salvo só no PC de cada um e aparece em
 Quem tem o código entra no grupo. Se ele vazar, gere um código novo, mande pra
 galera e cada um troca em **Ajustes › Grupo › Entrar em outro grupo**.
 
-Como o app gera os arquivos da atualização automática, o `tauri build` pede a
-chave que assina as versões:
+## Montar o instalador
+
+Precisa do [NSIS 3](https://nsis.sourceforge.io):
 
 ```powershell
-$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content .chaves\jambo-talk-updater.key -Raw
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Read-Host "Senha da chave"
-pnpm.cmd tauri build
+cargo build --release -p jambo-talk
+.\instalador\montar.ps1 -App target\release\jambo-talk.exe -Versao 0.2.0 -Saida target\instalador
 ```
 
-O instalador sai em `target/release/bundle/nsis/` e pode ir pra qualquer um:
-sem o código, ninguém entra no grupo.
+O instalador pode ir pra qualquer um: sem o código, ninguém entra no grupo. Ele só vira atualização
+automática se for assinado, e isso quem faz é o GitHub, ao lançar uma versão.
+
+Pra um teste entre amigos sem instalar nada, `bash testes/primeira-chamada/montar.sh` monta uma pasta que abre
+direto e guarda os dados ao lado dela.
 
 ## Lançar uma versão pela galera
 
@@ -95,10 +91,10 @@ sem o código, ninguém entra no grupo.
      repositório; guarde uma cópia, porque sem ela nenhuma versão nova é aceita);
    - o secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, com a senha dessa chave;
    - se quiser, a variável `JAMBO_GROUP_NAME`, com o nome inicial do grupo.
-2. Suba a versão em `package.json`, `src-tauri/tauri.conf.json` e `Cargo.toml`.
+2. Suba a versão em `Cargo.toml`.
 3. Crie e envie uma tag com essa mesma versão, com `v` na frente:
    `git tag v0.1.0 && git push origin v0.1.0`.
-4. O GitHub Actions confere se a tag bate com os três arquivos e roda as mesmas
+4. O GitHub Actions confere se a tag bate com o `Cargo.toml` e roda as mesmas
    checagens do CI. Só se tudo passar ele compila, assina e deixa o instalador e
    o `latest.json` num **rascunho** em **Releases**.
 5. Baixe o instalador do rascunho, teste e clique em **Publish release**. Até
@@ -115,15 +111,15 @@ Windows mostra um aviso do SmartScreen na primeira instalação: é só clicar e
 ## Pastas
 
 ```
-crates/jambo-core/   núcleo em Rust, sem Tauri: identidade, presença, sinalização
-crates/jambo-media/  som em Rust, sem Tauri: hoje, o da tela compartilhada
-src-tauri/           app Tauri: comandos e eventos entre o front e o núcleo
-src/                 front em Svelte
-  lib/api/           única camada que fala com o Rust (tipos gerados pelo ts-rs)
-  lib/stores/        estado: perfil, grupo, chamada, ajustes e atualização
-  lib/rtc/           WebRTC: malha, microfone com RNNoise, câmera, tela, testes
-  lib/components/    peças de tela
-  screens/           Entrar, Diagnóstico e Canais
+crates/jambo-core/   identidade, grupo, presença e o caminho da voz e do vídeo
+crates/jambo-media/  som: aparelhos, tratamento da voz, som da tela
+crates/jambo-video/  imagem: captura da tela e da câmera, compressão
+crates/jambo-app/    regras da chamada e da interface
+crates/jambo-ui/     telas
+crates/jambo-pc/     o que é do Windows: tecla de falar, bandeja, atualização, registros
+crates/jambo-talk/   o programa final, que junta tudo
+instalador/          o instalador e o teste dele
+testes/              roteiros de teste e o pacote que abre sem instalar
 docs/                arquitetura e decisões (ADRs)
 ```
 
@@ -131,11 +127,7 @@ docs/                arquitetura e decisões (ADRs)
 
 | Comando | O que faz |
 | --- | --- |
-| `pnpm tauri dev` | Abre o app em modo de desenvolvimento |
-| `pnpm tauri build` | Gera o instalador |
-| `pnpm check` | Confere os tipos do front |
-| `pnpm test` | Testes do front |
-| `pnpm test:ponta` | Duas pontas conversando num navegador mudo |
-| `pnpm types` | Roda os testes do núcleo e regera os tipos do front |
-| `cargo test -p jambo-core` | Testes do núcleo |
-| `cargo clippy -p jambo-core --all-targets` | Lint do núcleo |
+| `cargo run -p jambo-talk` | Abre o app |
+| `bash testes/rodar.sh` | Estilo, avisos do compilador e os testes, sem tocar som nem abrir aparelho |
+| `bash testes/rodar.sh --tudo` | Também as simulações de rede e de vídeo. Antes de um pacote |
+| `cargo run -p jambo-ui --example vitrine` | Mostra as telas com gente de mentira |

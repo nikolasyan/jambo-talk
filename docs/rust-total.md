@@ -390,8 +390,8 @@ na publicação, porque é ela que grava a versão junto da assinatura, e a v0.1
   desinstala, conferindo cada passo. Roda no GitHub com o app de verdade, e só lá com o nome de verdade.
   Passou inteiro no PC do dono com um programa vazio e outro nome; falta com o app e por cima da v0.1.3.
 - **`instalador/montar.ps1` e `aviso.ps1` (feitos):** conferem o executável, chamam o NSIS e escrevem o `latest.json`.
-- **`+crt-static` (falta ligar):** hoje o Tauri embute a biblioteca do C no app. Sem isso, o app novo não abriria num PC
-  sem o pacote da Microsoft. O CI confere que o executável não pede `VCRUNTIME140.dll`.
+- **`+crt-static` (ligado em `.cargo/config.toml`):** a biblioteca do C vai dentro do app. O `montar.ps1` confere que o
+  executável não pede `VCRUNTIME140.dll`.
 - **`release.yml` e `ci.yml` (escritos, nunca rodaram):** já no formato final, sem Tauri nem Svelte; só servem depois da
   troca. A máquina é a `windows-2022`, porque a `windows-latest` não traz mais o NSIS. A ferramenta que assina fica em
   `instalador/assinatura`, travada na versão de hoje, e só a etapa de assinar recebe a chave.
@@ -404,8 +404,20 @@ na publicação, porque é ela que grava a versão junto da assinatura, e a v0.1
 
 ## A troca (na ordem)
 
+Os passos 1 a 4 e o 6 foram feitos em 25/12/2026, só no PC do dono. Nada foi enviado nem publicado.
+
+**O passo 5, em 25/12/2026:** instalador de 6,4 MB, montado com o NSIS 3.13. O `testar.ps1` passou nos 25 passos com o
+programa de verdade, instalado com outro nome (`montar.ps1 -Nome -Id`), porque o PC já tinha uma 0.1.3 em uso. Falta
+passar por cima da 0.1.3 publicada: quem testa isso é o `release.yml`, numa máquina limpa, antes do rascunho. Ele nunca
+rodou.
+
+**A volta pra 0.1.3, testada em 25/12/2026** com o programa da 0.1.3 e uma pasta à parte: ela criou os dados, a 0.2
+abriu e mudou (nome, banner, GIF, canal, som do grupo), e a 0.1.3 reabriu. Id, nome, foto, código, nome do grupo e
+canais continuaram, sem nenhum aviso. De volta à 0.2, banner, GIF e som ainda estavam lá. Não cobre o instalador nem os
+ajustes de aparelho, que cada versão guarda no seu lugar.
+
 1. Tirar `src-tauri`, `src`, `package.json` e o que é do Svelte; `ts-rs` sai junto.
-2. `jambo-desktop` vira `jambo-talk`, no pacote e no executável.
+2. O antigo `jambo-desktop` vira `jambo-talk`, no pacote e no executável.
 3. `.cargo/config.toml`: `+crt-static` no Windows.
 4. Versão nova no `Cargo.toml`: sem ela, ninguém recebe a atualização.
 5. `instalador/montar.ps1` e `testar.ps1` com o executável de verdade.

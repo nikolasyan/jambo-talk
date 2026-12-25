@@ -4,7 +4,7 @@
  * de cada caso, com silêncio total, o Windows diz se alguma saída de verdade abriu; se abriu,
  * o teste para ali.
  *
- *   pnpm tauri build --no-bundle      (na v0.1.3 ou na v0.2)
+ *   JAMBO_ANTIGO=<jambo-talk.exe da v0.1.3>   (compilado da tag v0.1.3)
  *   cargo build -p jambo-media --example quem_toca
  *   node --experimental-websocket testes/eco-comparado/comparar.mjs
  *
@@ -113,7 +113,7 @@ async function navegador(pedido, porta) {
   const [caso, antes = ANTES] = pedido.split("@");
   const pasta = path.join(PASTA, `perfil-${pedido}`);
   const arquivo = path.join(PASTA, `${caso}.wav`);
-  const app = spawn(path.join(RAIZ, "target/release/jambo-talk.exe"), [], {
+  const app = spawn(process.env.JAMBO_ANTIGO, [], {
     env: {
       ...process.env,
       JAMBO_DATA_DIR: pasta,

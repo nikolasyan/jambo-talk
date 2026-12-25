@@ -15,7 +15,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# A mesma versão do `src-tauri`. O `windows-core` é exigido pelo `#[implement]`.
+# O `windows-core` é exigido pelo `#[implement]`.
 windows = { version = "0.62", features = [
   "Win32_Devices_FunctionDiscovery",
   "Win32_Foundation",

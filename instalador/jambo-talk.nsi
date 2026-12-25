@@ -62,8 +62,8 @@ Var Erase
 
 ; ---------- Telas ----------
 
-!define MUI_ICON "${__FILEDIR__}\..\src-tauri\icons\icon.ico"
-!define MUI_UNICON "${__FILEDIR__}\..\src-tauri\icons\icon.ico"
+!define MUI_ICON "${__FILEDIR__}\..\crates\jambo-talk\icons\icon.ico"
+!define MUI_UNICON "${__FILEDIR__}\..\crates\jambo-talk\icons\icon.ico"
 !define MUI_ABORTWARNING
 
 !define MUI_WELCOMEPAGE_TITLE "$(welcomeTitle)"

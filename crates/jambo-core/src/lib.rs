@@ -1,7 +1,6 @@
 //! Núcleo do Jambo Talk.
 //!
-//! Tudo o que não depende de tela mora aqui, sem nenhuma dependência do Tauri,
-//! pra poder ser testado com `cargo test`:
+//! Tudo o que não depende de tela mora aqui, pra poder ser testado com `cargo test`:
 //!
 //! - [`config`]: código e nome do grupo, tempos e servidores STUN.
 //! - [`clock`]: confere a hora do PC, que a busca do grupo precisa certa.
@@ -15,14 +14,13 @@
 //! - `neighbors`: quem está conectado direto e o que fazer com cada evento.
 //! - `photo`: o tamanho de uma foto, lido sem abrir a imagem.
 //! - [`privacy`]: esconde IPs e segredos de um log antes de ele sair do PC.
-//! - [`views`]: os tipos que atravessam a ponte pro front.
+//! - [`views`]: o que o núcleo conta pro resto do app.
 //! - [`error`]: os erros, já com o texto que a tela mostra.
 //! - `lab`: nós de teste dentro do próprio PC. Só com a feature `lab`.
 //! - [`media`]: voz, câmera e tela direto entre os PCs do mesmo canal.
 //! - [`node`]: liga tudo à rede: endpoint do iroh, gossip e descoberta pela DHT.
 //!
-//! O app Tauri (`src-tauri`) só traduz os comandos do front em chamadas ao
-//! [`Node`] e repassa os [`CoreEvent`] pro front.
+//! Quem chama o [`Node`] e ouve os [`CoreEvent`] é o programa final, o `jambo-talk`.
 
 pub mod blob;
 pub mod channels;

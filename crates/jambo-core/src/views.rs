@@ -1,19 +1,13 @@
-//! Tipos que atravessam a ponte com o front.
-//!
-//! Cada um deriva `TS`, então o `cargo test` gera o mesmo tipo em TypeScript
-//! em `src/lib/api/types/`. Assim o contrato entre front e back não sai de
-//! sincronia.
+//! O que o núcleo conta pro resto do app: a lista de pessoas, os canais, o estado da rede.
 
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 use crate::blob::Blob;
 
 /// Algo falhou neste PC e a pessoa precisa saber. O texto de cada um, com o motivo e o
-/// que fazer, fica no front (`src/lib/problems.ts`).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+/// que fazer, fica em `jambo-app` (`problems.rs`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
 pub enum Problem {
     /// A chave que identifica este PC estragou, e o app criou outra.
     IdentityReset,
@@ -27,7 +21,7 @@ pub enum Problem {
     GroupsUnread,
     /// Não dá pra gravar no disco.
     NotSaving,
-    /// O app fechou por um erro na última vez. Daqui pra baixo, quem avisa é o `src-tauri`.
+    /// O app fechou por um erro na última vez. Daqui pra baixo, quem avisa é o programa.
     Crashed,
     /// O registro em arquivo não ligou.
     NoLog,
@@ -36,9 +30,8 @@ pub enum Problem {
 }
 
 /// O próprio perfil: id, nome e foto.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ProfileView {
     /// Id do membro (chave pública do iroh, em z-base-32).
     pub id: String,
@@ -81,9 +74,8 @@ pub struct OtherGroup {
 }
 
 /// Um membro do grupo, como aparece nas listas.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct MemberView {
     pub id: String,
     pub name: String,
@@ -104,9 +96,8 @@ pub struct MemberView {
 }
 
 /// Estado da conexão com o grupo.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum NetStatus {
     /// Abrindo o endpoint do iroh.
     Starting,
@@ -119,9 +110,8 @@ pub enum NetStatus {
 }
 
 /// Nome do grupo, canais e servidores STUN.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct GroupInfo {
     pub name: String,
     pub channels: Vec<ChannelView>,
@@ -129,9 +119,8 @@ pub struct GroupInfo {
 }
 
 /// Mensagem do WebRTC que chegou de outro membro.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct SignalFrom {
     pub from: String,
     /// JSON montado pelo front: uma descrição SDP ou um candidato ICE.
@@ -139,9 +128,8 @@ pub struct SignalFrom {
 }
 
 /// Um canal de voz, como aparece na barra.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ChannelView {
     /// Id fixo do canal. Renomear não muda o id.
     pub id: String,
@@ -149,18 +137,16 @@ pub struct ChannelView {
 }
 
 /// Nome do grupo e canais vivos, como a galera deixou.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct GroupView {
     pub name: String,
     pub channels: Vec<ChannelView>,
 }
 
 /// Resultado de uma etapa do diagnóstico de conexão.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum CheckState {
     /// Ainda testando.
     Pending,
@@ -171,9 +157,8 @@ pub enum CheckState {
 }
 
 /// O que o núcleo sabe sobre a conexão, pra tela de diagnóstico.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct NetReport {
     pub status: NetStatus,
     /// Servidor de reserva do iroh.

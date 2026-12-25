@@ -103,7 +103,7 @@ mod tests {
             tracing::error!(target: "wgpu_hal::auxil::dxgi", "erro da placa");
             tracing::error!(target: "naga::front", "erro do código");
             tracing::info!(target: "iced_wgpu::window::compositor", "placa escolhida");
-            tracing::info!(target: "jambo_desktop", "abrindo");
+            tracing::info!(target: "jambo_talk", "abrindo");
         });
         let text = String::from_utf8(page.0.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = text.lines().collect();

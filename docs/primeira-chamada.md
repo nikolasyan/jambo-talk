@@ -142,4 +142,4 @@ O item 7 já foi conferido na chamada; os outros esperam a próxima.
   recusado e desistiu, com um texto que não dizia o motivo.
 - Agora ele tenta 4 vezes, em 7 segundos, depois de soltar microfone, câmera e tela. Se nem assim der, a caixa conta o
   motivo do Windows e o que fazer.
-- **Onde:** `crates/jambo-desktop/src/comeback.rs`.
+- **Onde:** `crates/jambo-talk/src/comeback.rs`.

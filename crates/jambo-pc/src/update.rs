@@ -96,7 +96,7 @@ struct Platform {
 }
 
 impl Updater {
-    /// `key` é a do `tauri.conf.json`, em base64.
+    /// `key` é a pública, em base64.
     pub fn new(notice: &str, key: &str, current: &str) -> Result<Self, UpdateError> {
         Self::build(notice, key, current, true)
     }

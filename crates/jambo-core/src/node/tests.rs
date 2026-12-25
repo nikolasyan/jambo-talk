@@ -335,7 +335,11 @@ async fn os_sons_do_grupo_sao_de_todos_e_ficam_no_disco() {
 
     // Reabrindo o app, continuam lá. Em outro grupo, não; e na volta, sim.
     let saved = |pc: &Pc| Inner::saved_sounds(&Store::new(pc.dir.path()), Some(CODE)).view();
-    assert_eq!(saved(&beto), beto.node.sounds());
+    // Vale na hora, antes de ir pro disco.
+    wait("os sons irem pro disco", PATIENCE, || {
+        saved(&beto) == beto.node.sounds()
+    })
+    .await;
     let other = "codigo-do-outro-grupo".to_owned();
     beto.node.set_group_code(other.clone()).await.unwrap();
     assert_eq!(beto.node.sounds(), SoundsView::default());

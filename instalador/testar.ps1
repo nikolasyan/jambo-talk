@@ -3,8 +3,8 @@ Instala, atualiza com o app aberto e desinstala, conferindo cada passo. Tudo em 
 
 No GitHub, com os nomes de verdade e passando por cima da versão publicada:
   instalador\testar.ps1 -Novo novo.exe -Versao 0.2.0 -Antigo v0.1.3.exe
-Num PC de verdade, só com um instalador montado com outro NAME e outro ID:
-  instalador\testar.ps1 -Novo teste.exe -Versao 0.0.9 -Nome "Jambo Teste" -Id com.nikolasyan.jambotalk.teste
+Num PC de verdade, só com um instalador montado com outro nome e outro ID (`montar.ps1 -Nome -Id`):
+  instalador\testar.ps1 -Novo teste.exe -Versao 0.2.0 -Nome "Jambo Teste" -Id com.nikolasyan.jambotalk.teste -Pronto "Jambo Talk pronto"
 #>
 param(
   [Parameter(Mandatory)] [string] $Novo,
@@ -28,6 +28,13 @@ $mesa = Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "$Nome.lnk"
 if ((Test-Path $chave) -or (Test-Path $pasta) -or (Test-Path $dados)) {
   throw "O $Nome já está neste PC. O teste apagaria os dados dele, e por isso não começou."
 }
+
+# O nome do instalador é de teste, mas o app dentro dele é o de verdade, e abriria os dados de
+# verdade deste PC. O instalador passa isto pro app que ele abre.
+$antes_dir = $env:JAMBO_DATA_DIR
+# Parado, ele não usa a rede, e o Windows não pergunta do firewall.
+$jeito = ""
+if ($Id -ne "com.nikolasyan.jambotalk") { $env:JAMBO_DATA_DIR = $dados; $jeito = "--parado" }
 
 function Conferir([bool] $certo, [string] $o_que) {
   if (-not $certo) { throw "FALHOU: $o_que" }
@@ -71,9 +78,9 @@ try {
   # Quem apagou o atalho da mesa não quer ele de volta a cada atualização.
   Remove-Item $mesa
 
-  $p = Start-Process -FilePath $app -PassThru
+  $p = if ($jeito) { Start-Process -FilePath $app -ArgumentList $jeito -PassThru } else { Start-Process -FilePath $app -PassThru }
   Conferir (Esperar { (Aberto).Count -gt 0 }) "o app abre"
-  Conferir ((Rodar $Novo "/P /UPDATE /R /ARGS" 90) -eq 0) "atualiza com o app aberto"
+  Conferir ((Rodar $Novo "/P /UPDATE /R /ARGS $jeito" 90) -eq 0) "atualiza com o app aberto"
   Conferir ($p.HasExited) "o app de antes fechou"
   Conferir (Esperar { (Aberto).Count -gt 0 }) "a versão nova abriu sozinha"
   Start-Sleep -Seconds 5
@@ -113,6 +120,7 @@ try {
   Conferir (-not (Test-Path $dados)) "os dados saíram"
   Write-Output "Tudo certo."
 } finally {
+  $env:JAMBO_DATA_DIR = $antes_dir
   # Só o que este teste criou.
   (Aberto) | Stop-Process -Force -ErrorAction SilentlyContinue
   if (Test-Path "$pasta\uninstall.exe") { Start-Sleep 1; $null = Tirar "/DELETEAPPDATA" }

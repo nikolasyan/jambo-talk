@@ -12,7 +12,7 @@ A última coluna diz como cada item está:
 - **programa**: é do programa final (lista em "O programa final").
 - **sai**: deixa de fazer sentido sem navegador.
 
-Os caminhos começam em `src/` (telas) ou `src-tauri/src/`. `comp/` é `src/lib/components/`, `stores/` é
+O código antigo saiu do projeto na v0.2.0 e continua na tag `v0.1.3`. Lá, os caminhos começam em `src/` (telas) ou `src-tauri/src/`. `comp/` é `src/lib/components/`, `stores/` é
 `src/lib/stores/` e `rtc/` é `src/lib/rtc/`.
 
 ## Abrir o app

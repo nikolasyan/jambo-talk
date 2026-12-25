@@ -5,7 +5,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # As de versão também: dá pra ver o que falha antes de ir pra main e de criar a tag.
+    branches: [main, "v*.*"]
   pull_request:
   workflow_call:
 

@@ -1,6 +1,6 @@
 [package]
 name = "jambo-video"
-description = "Captura da tela e da câmera, e a compressão da imagem, sem Tauri"
+description = "Captura da tela e da câmera, e a compressão da imagem"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

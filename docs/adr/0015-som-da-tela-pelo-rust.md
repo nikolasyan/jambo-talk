@@ -39,7 +39,7 @@ Num Windows 11, com o app de verdade tocando um tom baixo pelo caminho da voz (2
 
 Por isso a primeira versão, que apontava pro Jambo Talk, devolveria a voz a todos. Com o alvo
 corrigido, o app capturou 4 s sem nada do tom, que de fora chegava a −34 dB. O teste está em
-`testes/eco-da-tela`; ele toca som, então avise quem está no PC.
+`testes/eco-da-tela`, na tag `v0.1.3` e seguintes até a troca (ADR 0018).
 
 Num Windows 11, sem tocar nada: enquanto outro programa fazia som, a captura "tudo menos o teste"
 trouxe esse som e a "só o teste" trouxe zeros. A captura desliga em cerca de 10 ms.

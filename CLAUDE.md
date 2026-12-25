@@ -1,11 +1,12 @@
 # Jambo Talk — notas pra quem for mexer no código
 
 - Textos, comentários e documentação em português do Brasil.
-- `crates/jambo-core` não depende do Tauri: toda regra de negócio fica lá e é testada com `cargo test -p jambo-core`.
-- `src-tauri` é uma camada fina: comandos em `commands.rs`, eventos repassados em `lib.rs`.
-- O front só fala com o Rust por `src/lib/api/`. Telas leem os stores e chamam ações; não chamam `invoke` nem mexem no WebRTC.
-- Os tipos em `src/lib/api/types/` são gerados pelo ts-rs: mude o Rust e rode `pnpm types`, nunca edite à mão.
-- Antes de subir: `cargo fmt`, `cargo clippy -p jambo-core --all-targets -- -D warnings`, `cargo test -p jambo-core`, `pnpm check`.
+- Tudo é Rust, sem navegador (ADR 0018). Cada parte tem um crate em `crates/`, e `docs/arquitetura.md` diz quem faz o quê.
+- Rede e grupo ficam em `jambo-core`; as regras da chamada e da interface, em `jambo-app`. Os dois são testados sem tela, som ou aparelho.
+- `jambo-ui` só desenha o que o `jambo-app` diz e repassa cliques. Não fala com a rede nem com aparelhos.
+- `jambo-talk` é o programa final: junta as partes, sem regra própria.
+- Depois de cada mudança: `bash testes/rodar.sh`. Antes de um pacote: `bash testes/rodar.sh --tudo`.
+- Mensagem entre os PCs: mudar um campo que já existe quebra a conversa com quem não atualizou. Coisa nova vai numa mensagem nova, no fim da lista.
 - O código do grupo nunca entra no app nem no repositório: cada pessoa digita na tela de entrada e ele fica só no PC dela (ADR 0010).
-- Nenhum erro sem aviso (ADR 0016): o que falha e a pessoa sente ganha uma entrada em `src/lib/problems.ts`, com o que houve, por quê e o que fazer, e chama `alerts.show`. Só `console.warn` não basta.
-- Decisões novas viram um ADR em `docs/adr/`, e cada sprint fecha com uma entrada no `CHANGELOG.md`.
+- Nenhum erro sem aviso (ADR 0016): o que falha e a pessoa sente ganha uma entrada em `crates/jambo-app/src/problems.rs`, com o que houve, por quê e o que fazer. Só escrever no registro não basta.
+- Decisões novas viram um ADR em `docs/adr/`, e cada versão fecha com uma entrada no `CHANGELOG.md`.

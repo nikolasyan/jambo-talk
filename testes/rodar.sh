@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Os testes do app em Rust, sem tocar som nem abrir microfone, câmera ou captura.
 #   bash testes/rodar.sh              o rápido, a cada mudança: estilo, avisos e quase todos os testes
-#   bash testes/rodar.sh core         o rápido, só das partes ditas (core, media, video, app, ui, pc, desktop)
+#   bash testes/rodar.sh core         o rápido, só das partes ditas (core, media, video, app, ui, pc, talk)
 #   bash testes/rodar.sh --tudo       também as simulações de rede e de vídeo, que levam minutos. Antes de um
 #                                     pacote ou quando a mudança é nelas, e com o PC sem mais nada pesado:
 #                                     elas medem tempo, e um PC ocupado faz parecer defeito.
@@ -15,7 +15,7 @@ partes=()
 for p in "$@"; do
   if [ "$p" = --tudo ]; then tudo=1; else partes+=("$p"); fi
 done
-[ ${#partes[@]} -gt 0 ] || partes=(core media video app ui pc desktop)
+[ ${#partes[@]} -gt 0 ] || partes=(core media video app ui pc talk)
 dos=()
 for p in "${partes[@]}"; do dos+=(-p "jambo-$p"); done
 tem() { [[ " ${partes[*]} " == *" $1 "* ]]; }

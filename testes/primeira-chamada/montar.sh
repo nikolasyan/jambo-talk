@@ -6,16 +6,15 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 onde=testes/primeira-chamada
 saida="${SAIDA:-target/primeira-chamada}"
-# Sem depender de peças do Windows que nem todo PC tem.
-export RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR=target/chamada CARGO_INCREMENTAL=0
+export CARGO_TARGET_DIR=target/chamada CARGO_INCREMENTAL=0
 # O nome desta versão. Com ele gravado no programa, o app de teste guarda tudo na pasta "dados", ao
-# lado dele, mesmo aberto direto, e não se atualiza sozinho (`crates/jambo-desktop/src/outside.rs`).
+# lado dele, mesmo aberto direto, e não se atualiza sozinho (`crates/jambo-talk/src/outside.rs`).
 commit=$(git rev-parse --short HEAD)
 git diff --quiet HEAD -- crates Cargo.toml Cargo.lock || commit="$commit-mexido"
 export JAMBO_TESTE="0.2.0-teste.$(date +%Y%m%d).$commit"
-cargo build --offline --release -j "${TAREFAS:-3}" -p jambo-desktop
+cargo build --offline --release -j "${TAREFAS:-3}" -p jambo-talk
 mkdir -p "$saida"
-cp target/chamada/release/jambo-desktop.exe "$saida/jambo-teste.exe"
+cp target/chamada/release/jambo-talk.exe "$saida/jambo-teste.exe"
 cp "$onde/abrir.cmd" "$saida/Abrir o teste.cmd"
 cp "$onde/leia-me.txt" "$saida/Leia-me.txt"
 if ! grep -qaF "$JAMBO_TESTE" "$saida/jambo-teste.exe"; then
