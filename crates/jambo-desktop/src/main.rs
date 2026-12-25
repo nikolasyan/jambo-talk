@@ -7,7 +7,7 @@ use jambo_app::{problems::ProblemId, storage::Store};
 use jambo_desktop::{
     alone::{self, Entry},
     capture::WindowsEyes,
-    comeback::{self, Back, Held, Rescue},
+    comeback::{self, Back, Held, Rescue, Stopped},
     mail::{Mail, Note},
     net,
     outside::{self, Pc, TEST, VERSION},
@@ -183,8 +183,18 @@ fn flush() {
     drop(LOG.lock().unwrap_or_else(PoisonError::into_inner).take());
 }
 
-/// Caiu vezes demais: fica fechado, e a pessoa sabe por quê.
-fn gave_up(rescue: &Rescue, card: bool) {
+/// Caiu vezes demais, ou o Windows não abriu outro: fica fechado, e a pessoa sabe por quê.
+fn gave_up(rescue: &Rescue, card: bool, why: &Stopped) {
+    if let Stopped::Refused(err) = why {
+        let fell = match card {
+            true => "A placa de vídeo reiniciou",
+            false => "O app deu erro",
+        };
+        return offer(
+            rescue,
+            &format!("O Jambo Talk fechou.\n\n{fell}, e o Windows não deixou ele se abrir de novo: {err}\n\nFeche outros programas pra liberar memória e abra o app de novo. Se não abrir, reinicie o PC."),
+        );
+    }
     let why = match card {
         true => "A placa de vídeo reiniciou várias vezes seguidas, e o app não consegue desenhar a janela.",
         false => "O app deu erro várias vezes seguidas.",

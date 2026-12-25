@@ -454,8 +454,9 @@ funciona se os ids de `Event::Devices` forem os do Windows: o do ponto de som (`
 câmera (`\\?\usb#…`). Não reconheceu, ou o aparelho estava desconectado nessa hora: fica o padrão do Windows, com o
 aviso "Escolha de novo o microfone, a câmera e a saída de som".
 
-**Falta conferir com uma pasta de verdade.** O leitor foi escrito pelo código do LevelDB e do Chromium e só rodou com
-arquivos montados nos testes. O nome do arquivo do segredo (`MediaDeviceSalts`) também é **(supor)**. O Chromium tem
+**Conferido em 24/12/2026 com uma pasta gravada pelo Edge 159**, que usa o mesmo motor do WebView2, na origem
+`http://tauri.localhost`: vieram todos os ajustes, dos `.log` e dos `.ldb`, e o microfone, a câmera e a saída foram
+reconhecidos pelo segredo em `MediaDeviceSalts`. Falta uma pasta da própria v0.1.3, pra conferir o caminho. O Chromium tem
 um formato novo, em SQLite, desligado de fábrica: se um WebView2 passar a usar, os ajustes voltam ao padrão.
 
 ## O programa final

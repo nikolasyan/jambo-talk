@@ -8,8 +8,9 @@
 //! Windows com um segredo próprio (o sal). Com o sal em mãos, dá pra embaralhar os
 //! aparelhos de agora do mesmo jeito e ver qual bate.
 //!
-//! O formato veio do código do LevelDB e do Chromium. Falta conferir com uma pasta de
-//! verdade: os caminhos e o nome do arquivo do sal estão marcados com "(supor)".
+//! O formato veio do código do LevelDB e do Chromium, e foi conferido em 24/12/2026 com uma pasta
+//! gravada pelo Edge 159, que usa o mesmo motor. Falta uma pasta da própria versão antiga: o
+//! caminho dela segue marcado com "(supor)".
 
 use std::{collections::HashMap, fs, io, path::Path};
 
@@ -19,7 +20,7 @@ use sha2::Sha256;
 
 use crate::settings::{Device, Listed};
 
-/// De onde a página do app era servida (supor).
+/// De onde a página do app era servida: no Windows, o Tauri 2 usa o primeiro se ninguém mudar.
 const ORIGINS: [&str; 2] = ["http://tauri.localhost", "https://tauri.localhost"];
 
 /// Um arquivo do banco maior que isso não é nosso: os ajustes têm uns 2 KB.

@@ -5,6 +5,7 @@
 //! em seguida não abre mais: uma placa morta não pode reabrir o app pra sempre.
 
 use std::{
+    io,
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -27,6 +28,14 @@ const MOST: usize = 2;
 
 /// Quanto soltar, gravar e sair do grupo podem demorar, tudo junto: ninguém fica esperando com a tela parada.
 const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Quanto esperar antes de cada nova tentativa de abrir o outro. O Windows sem memória pode recusar
+/// agora e aceitar em seguida: o microfone, a câmera e a tela acabaram de ser soltos.
+const PAUSES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
 
 /// Como a pessoa estava.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -236,7 +245,16 @@ impl Rescue {
     }
 }
 
-pub type GaveUp = fn(&Rescue, card: bool);
+/// Por que não vai abrir outro no lugar.
+#[derive(Debug)]
+pub enum Stopped {
+    /// Caiu vezes demais.
+    TooMany,
+    /// O Windows não deixou.
+    Refused(io::Error),
+}
+
+pub type GaveUp = fn(&Rescue, card: bool, why: &Stopped);
 
 /// O deste programa.
 static RESCUE: OnceLock<Arc<Rescue>> = OnceLock::new();
@@ -266,7 +284,9 @@ pub fn watch(rescue: Arc<Rescue>, gave_up: GaveUp, before_exit: fn()) {
 /// de o outro abrir.
 fn turn() -> Option<MutexGuard<'static, ()>> {
     static TURN: Mutex<()> = Mutex::new(());
-    for _ in 0..100 {
+    // O tempo de o primeiro soltar tudo e gastar todas as tentativas, com folga.
+    let until = Instant::now() + PATIENCE * 2 + PAUSES.iter().sum::<Duration>();
+    while Instant::now() < until {
         match TURN.try_lock() {
             Ok(turn) => return Some(turn),
             Err(TryLockError::Poisoned(turn)) => return Some(turn.into_inner()),
@@ -274,6 +294,18 @@ fn turn() -> Option<MutexGuard<'static, ()>> {
         }
     }
     None
+}
+
+/// Tenta abrir. Se o Windows recusar, espera e tenta de novo.
+fn insist(pauses: &[Duration], mut open: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for pause in pauses {
+        match open() {
+            Ok(()) => return Ok(()),
+            Err(err) => tracing::warn!("ainda não consegui reabrir o app: {err}"),
+        }
+        std::thread::sleep(*pause);
+    }
+    open()
 }
 
 fn run(card: bool, gave_up: GaveUp) {
@@ -288,16 +320,16 @@ fn run(card: bool, gave_up: GaveUp) {
     let Some(back) = rescue.prepare(card, now) else {
         return;
     };
-    let opened = back.map(|back| {
-        std::env::current_exe().and_then(|exe| Command::new(exe).args(back.args()).spawn())
+    let Some(back) = back else {
+        return gave_up(rescue, card, &Stopped::TooMany);
+    };
+    let opened = insist(&PAUSES, || {
+        let exe = std::env::current_exe()?;
+        Command::new(exe).args(back.args()).spawn().map(drop)
     });
-    match opened {
-        Some(Ok(_)) => {}
-        Some(Err(err)) => {
-            tracing::error!("não consegui reabrir o app: {err}");
-            gave_up(rescue, card);
-        }
-        None => gave_up(rescue, card),
+    if let Err(err) = opened {
+        tracing::error!("não consegui reabrir o app: {err}");
+        gave_up(rescue, card, &Stopped::Refused(err));
     }
 }
 
@@ -386,6 +418,31 @@ mod tests {
         all.sort_unstable();
         assert_eq!(all, ["gravou", "saiu", "soltou"]);
         assert!(rescue.prepare(false, 6).is_none());
+    }
+
+    #[test]
+    fn windows_sem_recursos_nao_faz_desistir_na_primeira() {
+        let short = [Duration::ZERO; 3];
+        let refuse = || io::Error::from_raw_os_error(1450);
+        let mut tries = 0;
+        let opened = insist(&short, || {
+            tries += 1;
+            if tries < 3 {
+                return Err(refuse());
+            }
+            Ok(())
+        });
+        assert!(opened.is_ok());
+        assert_eq!(tries, 3);
+
+        // Recusando sempre, para e diz o motivo.
+        let mut tries = 0;
+        let opened = insist(&short, || {
+            tries += 1;
+            Err(refuse())
+        });
+        assert_eq!(opened.unwrap_err().raw_os_error(), Some(1450));
+        assert_eq!(tries, 4);
     }
 
     #[test]

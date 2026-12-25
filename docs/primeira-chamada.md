@@ -27,13 +27,6 @@ que aparecer na chamada entra aqui e só sai quando for consertado e testado.
 memória. O primeiro minuto passou pelo servidor de reserva (283 ms de ida e volta); depois virou
 direto (38 ms).
 
-## Pra consertar
-
-### 9. Tecla de falar no mouse: um risco ainda sem teste
-- O Windows pode soltar o gancho do mouse sem avisar se o PC engasgar, e a tecla ficaria muda.
-- O outro risco, um programa aberto como administrador na frente, foi testado em 24/12 e funcionou.
-- **Onde:** `crates/jambo-pc/src/keys.rs`.
-
 ## Consertado
 
 O item 7 já foi conferido na chamada; os outros esperam a próxima.
@@ -135,3 +128,18 @@ O item 7 já foi conferido na chamada; os outros esperam a próxima.
   perde pacotes, o app insistia na qualidade cheia e a imagem engasgava. Só provado em simulação.
 - **Junto:** trocar de rede mede a fila do zero, mesmo com o amigo no mesmo endereço.
 - **Teste:** `a_internet_piora_muito_e_a_voz_continua` e `caminho_que_perde_pacotes_nao_e_chamado_de_livre`.
+
+### 9. Tecla de falar no mouse podia ficar muda
+- O Windows pode soltar o gancho do mouse sem avisar se o PC engasgar.
+- Agora o app confere o botão 10 vezes por segundo. Se o gancho perdeu um aperto, ele abre o microfone em até uns
+  200 ms e põe outro gancho no lugar. Trocar a tecla também não falha mais depois disso.
+- Provado só com testes: ninguém viu o Windows soltar o gancho num uso de verdade.
+- O outro risco, um programa aberto como administrador na frente, foi testado em 24/12 e funcionou.
+- **Onde:** `crates/jambo-pc/src/keys.rs`.
+
+### 19. O app caiu e não conseguiu se abrir de novo
+- Em 24/12, às 15h39, o Windows ficou sem recursos (erro 1450). O app caiu, tentou abrir outro no mesmo segundo, foi
+  recusado e desistiu, com um texto que não dizia o motivo.
+- Agora ele tenta 4 vezes, em 7 segundos, depois de soltar microfone, câmera e tela. Se nem assim der, a caixa conta o
+  motivo do Windows e o que fazer.
+- **Onde:** `crates/jambo-desktop/src/comeback.rs`.

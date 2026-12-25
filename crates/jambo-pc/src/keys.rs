@@ -11,7 +11,9 @@ use std::{
 };
 
 use windows::Win32::{
-    Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, LPARAM, LRESULT, WPARAM},
+    Foundation::{
+        ERROR_HOTKEY_ALREADY_REGISTERED, ERROR_INVALID_HOOK_HANDLE, LPARAM, LRESULT, WPARAM,
+    },
     System::Threading::GetCurrentThreadId,
     UI::{
         Input::KeyboardAndMouse::{
@@ -178,6 +180,8 @@ enum Order {
 const PATIENCE: Duration = Duration::from_secs(3);
 /// De quanto em quanto tempo ver se a tecla do teclado foi solta: o Windows só avisa o aperto.
 const LOOK_MS: u32 = 10;
+/// De quanto em quanto tempo conferir se o gancho do mouse ainda vê o botão.
+const WATCH_MS: u32 = 100;
 /// Acorda a thread pra ler os pedidos.
 const WAKE: u32 = WM_APP + 1;
 const HOTKEY: i32 = 1;
@@ -275,13 +279,64 @@ struct Desk {
 
 enum Held {
     Board(Key),
-    Mouse(Key, HHOOK),
+    Mouse(Mouse),
+}
+
+struct Mouse {
+    key: Key,
+    hook: HHOOK,
+    /// O relógio da conferência. Zero se o Windows não deu um.
+    timer: usize,
+    watch: Watch,
 }
 
 impl Held {
     fn key(&self) -> Key {
-        let (Self::Board(key) | Self::Mouse(key, _)) = self;
-        *key
+        match self {
+            Self::Board(key) => *key,
+            Self::Mouse(mouse) => mouse.key,
+        }
+    }
+}
+
+/// Percebe quando o gancho do mouse parou de ver. Se o PC engasga, o Windows solta o gancho sem
+/// avisar, e a tecla de falar ficaria muda. Aqui se compara o que ele viu com o que o Windows
+/// diz do botão.
+struct Watch {
+    /// O botão já estava apertado quando a tecla foi pedida: esse aperto não conta.
+    before: bool,
+    /// O Windows confirmou o aperto de agora. Sem isso, outro programa pode estar escondendo o
+    /// botão do Windows, e quem tem razão é o gancho.
+    confirmed: bool,
+    /// Na olhada de antes os dois discordavam, e o Windows dizia isto. Só vale com duas seguidas
+    /// iguais: uma pode ser o meio de um clique.
+    odd: Option<bool>,
+}
+
+impl Watch {
+    fn new(pressed: bool) -> Self {
+        Self {
+            before: pressed,
+            confirmed: false,
+            odd: None,
+        }
+    }
+
+    /// `down` é o que o gancho viu, e `pressed` o que o Windows diz. `Some`: o gancho perdeu a
+    /// mudança, e este é o estado certo.
+    fn look(&mut self, down: bool, pressed: bool) -> Option<bool> {
+        self.before &= pressed && !down;
+        self.confirmed = down && (pressed || self.confirmed);
+        let missed = match down {
+            true => !pressed && self.confirmed,
+            false => pressed && !self.before,
+        };
+        let before = std::mem::replace(&mut self.odd, missed.then_some(pressed));
+        if !missed || before != Some(pressed) {
+            return None;
+        }
+        self.odd = None;
+        Some(pressed)
     }
 }
 
@@ -309,6 +364,7 @@ impl Desk {
                     self.set(true);
                     unsafe { SetTimer(None, 0, LOOK_MS, None) };
                 }
+                WM_TIMER if self.is_watch(message.wParam.0) => self.watch(),
                 WM_TIMER => {
                     let held = self.held.as_ref();
                     let board = held.filter(|held| matches!(held, Held::Board(_)));
@@ -353,6 +409,30 @@ impl Desk {
         }
     }
 
+    fn is_watch(&self, timer: usize) -> bool {
+        matches!(&self.held, Some(Held::Mouse(mouse)) if mouse.timer == timer)
+    }
+
+    /// Confere o gancho do mouse e, se ele parou de ver, põe outro no lugar.
+    fn watch(&mut self) {
+        let Some(Held::Mouse(mouse)) = &mut self.held else {
+            return;
+        };
+        let Some(down) = mouse.watch.look(self.down, mouse.key.is_down()) else {
+            return;
+        };
+        match hook() {
+            Ok(new) => {
+                // O de antes já não valia: tanto faz se o Windows ainda o conhece.
+                let _ = unsafe { UnhookWindowsHookEx(std::mem::replace(&mut mouse.hook, new)) };
+                tracing::warn!("o Windows soltou o gancho do mouse: pus outro");
+            }
+            // A conferência segue avisando do botão, só que um pouco depois.
+            Err(err) => tracing::warn!("o gancho do mouse parou e não voltou: {err}"),
+        }
+        self.set(down);
+    }
+
     fn hold(&mut self, key: Key) -> Result<(), KeyError> {
         self.release()?;
         self.held = Some(match key {
@@ -371,8 +451,17 @@ impl Desk {
             Key::Mouse(code) => {
                 let button = if code == VK_XBUTTON1 { 1 } else { 2 };
                 WATCHED.with_borrow_mut(|watched| *watched = Some((button, Vec::new())));
-                let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0) };
-                Held::Mouse(key, hook.map_err(|e| KeyError::Other(e.message()))?)
+                let hook = hook().map_err(|e| KeyError::Other(e.message()))?;
+                let timer = unsafe { SetTimer(None, 0, WATCH_MS, None) };
+                if timer == 0 {
+                    tracing::warn!("não vou saber se o Windows soltar o gancho do mouse");
+                }
+                Held::Mouse(Mouse {
+                    key,
+                    hook,
+                    timer,
+                    watch: Watch::new(key.is_down()),
+                })
             }
         });
         Ok(())
@@ -380,12 +469,17 @@ impl Desk {
 
     fn release(&mut self) -> Result<(), KeyError> {
         self.set(false);
-        let result = match self.held {
+        let result = match &self.held {
             None => return Ok(()),
             Some(Held::Board(_)) => unsafe { UnregisterHotKey(None, HOTKEY) },
-            Some(Held::Mouse(_, hook)) => {
+            Some(Held::Mouse(mouse)) => {
                 WATCHED.with_borrow_mut(Option::take);
-                unsafe { UnhookWindowsHookEx(hook) }
+                let _ = unsafe { KillTimer(None, mouse.timer) };
+                match unsafe { UnhookWindowsHookEx(mouse.hook) } {
+                    // O Windows já tinha soltado por conta própria.
+                    Err(err) if err.code() == ERROR_INVALID_HOOK_HANDLE.to_hresult() => Ok(()),
+                    result => result,
+                }
             }
         };
         // Se o Windows não soltou, continua sendo nossa: dá pra tentar de novo.
@@ -393,6 +487,10 @@ impl Desk {
         self.held = None;
         Ok(())
     }
+}
+
+fn hook() -> windows::core::Result<HHOOK> {
+    unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0) }
 }
 
 /// O que o gancho viu desde a última vez.
@@ -511,6 +609,55 @@ mod tests {
         assert_eq!(first.hold("Banana"), Err(KeyError::Unknown));
         let third = Keys::start(|_| {}).unwrap();
         third.hold(name).unwrap();
+    }
+
+    #[test]
+    fn gancho_do_mouse_que_parou_de_ver_e_percebido() {
+        let mut watch = Watch::new(false);
+        // Um clique normal: por um instante os dois discordam, e não é nada.
+        for (down, pressed) in [(false, false), (false, true), (true, true), (true, false)] {
+            assert_eq!(watch.look(down, pressed), None);
+        }
+        // Apertou e o gancho não viu.
+        assert_eq!(watch.look(false, true), None);
+        assert_eq!(watch.look(false, true), Some(true));
+        // Soltou e ele também não viu.
+        assert_eq!(watch.look(true, true), None);
+        assert_eq!(watch.look(true, false), None);
+        assert_eq!(watch.look(true, false), Some(false));
+        assert_eq!(watch.look(false, false), None);
+    }
+
+    #[test]
+    fn botao_que_outro_programa_esconde_do_windows_segue_valendo() {
+        let mut watch = Watch::new(false);
+        for _ in 0..10 {
+            assert_eq!(watch.look(true, false), None);
+        }
+    }
+
+    #[test]
+    fn botao_apertado_desde_antes_espera_o_proximo_aperto() {
+        let mut watch = Watch::new(true);
+        for _ in 0..10 {
+            assert_eq!(watch.look(false, true), None);
+        }
+        assert_eq!(watch.look(false, false), None);
+        assert_eq!(watch.look(false, true), None);
+        assert_eq!(watch.look(false, true), Some(true));
+    }
+
+    /// Solta o gancho por fora, como o Windows faz. Não aperta nada.
+    #[test]
+    fn da_pra_trocar_a_tecla_depois_de_o_windows_soltar_o_gancho() {
+        let mut desk = Desk::new(Box::new(|_| {}));
+        desk.hold(Key::parse("Mouse5").unwrap()).unwrap();
+        let Some(Held::Mouse(mouse)) = &desk.held else {
+            panic!("não segurou o botão");
+        };
+        unsafe { UnhookWindowsHookEx(mouse.hook) }.unwrap();
+        desk.hold(Key::parse("Mouse4").unwrap()).unwrap();
+        desk.release().unwrap();
     }
 
     #[test]
