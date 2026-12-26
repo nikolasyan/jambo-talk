@@ -421,6 +421,61 @@ impl Flight {
     }
 }
 
+/// Trecho em que o que saiu é comparado com o que chegou.
+const REACH_US: u64 = 1_000_000;
+/// Com menos que isto no trecho, um pacote só pareceria muito.
+const REACH_LEAST: u64 = 15_000;
+
+/// O que não chegou mesmo: compara o que tinha saído em cada sonda com o que a outra ponta já
+/// tinha recebido dela. O iroh também conta como perdido o que só chegou fora de ordem ou um
+/// pouco tarde, e num Wi-Fi ruim isso parecia uma internet cheia: a imagem ia até o fundo.
+#[derive(Debug, Default)]
+pub(super) struct ReachMeter {
+    /// Sondas sem eco: a hora e o que já tinha saído.
+    probes: VecDeque<(u64, u64)>,
+    /// Sondas que voltaram: a hora, o que tinha saído e o que tinha chegado.
+    marks: VecDeque<(u64, u64, u64)>,
+}
+
+impl ReachMeter {
+    pub(super) fn probe(&mut self, sent_us: u64, out: u64) {
+        if self.probes.len() >= 512 {
+            self.probes.pop_front();
+        }
+        self.probes.push_back((sent_us, out));
+    }
+
+    pub(super) fn echo(&mut self, sent_us: u64, arrived: u64) {
+        let Some(at) = self.probes.iter().position(|(t, _)| *t == sent_us) else {
+            return;
+        };
+        let Some((_, out)) = self.probes.drain(..=at).next_back() else {
+            return;
+        };
+        self.marks.push_back((sent_us, out, arrived));
+        while self
+            .marks
+            .get(1)
+            .is_some_and(|(at, ..)| sent_us.saturating_sub(*at) >= REACH_US)
+        {
+            self.marks.pop_front();
+        }
+    }
+
+    /// A parte que não chegou no último trecho, de 0 a 1.
+    pub(super) fn loss(&self) -> f64 {
+        let (Some(first), Some(last)) = (self.marks.front(), self.marks.back()) else {
+            return 0.0;
+        };
+        let out = last.1.saturating_sub(first.1);
+        if out < REACH_LEAST {
+            return 0.0;
+        }
+        let missing = out.saturating_sub(last.2.saturating_sub(first.2));
+        missing as f64 / out as f64
+    }
+}
+
 /// Mede a fila no caminho pela diferença entre a hora de saída e a de chegada. Os relógios
 /// não são os mesmos, então o que vale é quanto a diferença passou da menor já vista.
 #[derive(Debug, Default)]
@@ -946,6 +1001,46 @@ mod tests {
         assert!(band.pace() <= MAX_BPS);
         assert!(queue.queue_us() <= 60_000_000);
         assert!((0.0..=1.0).contains(&loss.take().unwrap()));
+    }
+
+    /// Sondas a cada 25 ms com 3 pacotes de 1.200 bytes entre elas, e o que chegou de cada trecho.
+    fn reach(turns: u64, arrives: impl Fn(u64) -> u64) -> ReachMeter {
+        let mut meter = ReachMeter::default();
+        let mut got = 0;
+        for n in 0..turns {
+            meter.probe(n * 25_000, n * 3_600);
+            meter.echo(n * 25_000, got);
+            got += arrives(n);
+        }
+        meter
+    }
+
+    #[test]
+    fn so_e_perda_o_que_nao_chegou() {
+        assert_eq!(reach(100, |_| 3_600).loss(), 0.0);
+        // Um pacote de cada trecho só chega no seguinte.
+        let late = reach(100, |n| if n % 2 == 0 { 2_400 } else { 4_800 });
+        assert!(late.loss() < 0.02, "{}", late.loss());
+        let half = reach(100, |n| if n % 2 == 0 { 0 } else { 3_600 });
+        assert!((0.45..0.55).contains(&half.loss()), "{}", half.loss());
+        // A perda de antes do trecho não conta mais.
+        let over = reach(200, |n| if n < 100 { 0 } else { 3_600 });
+        assert_eq!(over.loss(), 0.0);
+        // Pouca coisa passou: um pacote só pareceria muito.
+        assert_eq!(reach(4, |_| 0).loss(), 0.0);
+        assert_eq!(ReachMeter::default().loss(), 0.0);
+    }
+
+    #[test]
+    fn eco_inventado_nao_muda_a_perda() {
+        let mut meter = reach(100, |_| 3_600);
+        meter.echo(7, 0);
+        assert_eq!(meter.loss(), 0.0);
+        for (n, got) in [(100, u64::MAX), (101, 0), (102, u64::MAX)] {
+            meter.probe(n * 25_000, n * 3_600);
+            meter.echo(n * 25_000, got);
+            assert!((0.0..=1.0).contains(&meter.loss()));
+        }
     }
 
     #[test]

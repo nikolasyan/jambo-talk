@@ -68,6 +68,28 @@ async fn a_internet_piora_muito_e_a_voz_continua() {
     }
 }
 
+/// Um roteador que quase não guarda fila: a internet cheia só aparece como perda.
+#[tokio::test(flavor = "multi_thread")]
+async fn roteador_de_fila_curta_tambem_segura_a_tela() {
+    let _alone = MEASURING.lock().await;
+    let road = Road {
+        queue: 6_000,
+        ..home(2, 0.0)
+    };
+    let (ana, beto, _net) = far_pair(Timing::default(), road, road).await;
+    let m = measure_pair(ana, beto, Some(20_000_000), true, 15).await;
+    println!(
+        "fila curta: voz p95 {:.0}, máx {:.0} ms, {:.1}% perdida; tela {:.2} Mbps, trava {:.1} s",
+        m.at(0.95),
+        m.at(1.0),
+        m.lost(),
+        m.video_bps / 1e6,
+        m.freeze,
+    );
+    assert!(m.at(0.95) < 150.0 && m.lost() < 5.0);
+    assert!(m.video_bps > 700_000.0 && m.freeze < 1.5);
+}
+
 /// Três pessoas vendo a tela pela mesma subida, que cai de 10 pra 0,5 Mbps por 5 s. Devolve,
 /// de cada uma, o p95 na queda, o pior e em quantos segundos a voz voltou.
 async fn three_share_the_upload(screen_sound: bool) -> Vec<(f64, f64, f64)> {

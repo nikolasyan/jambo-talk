@@ -5,6 +5,15 @@ Cada sprint fecha com uma entrada aqui. O formato segue o
 
 ## [Não lançado]
 
+## [0.2.4] — 2026-12-26
+
+Conversa com as 0.2 anteriores normalmente.
+
+- A câmera e a tela não pioram nem congelam mais quando a internet entrega os pacotes fora de ordem, como em
+  Wi-Fi ruim ou 4G. O app contava parte deles como perdidos, achava que a internet estava cheia e baixava a imagem
+  até o fundo. Agora só conta como perdido o que não chegou mesmo. Vale pra quem manda a imagem: quem
+  compartilha precisa estar nesta versão.
+
 ## [0.2.3] — 2026-12-26
 
 Preparação pra grupos maiores e pras próximas versões (ADR 0020). Conversa com as 0.2 anteriores normalmente.

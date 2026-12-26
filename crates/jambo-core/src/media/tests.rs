@@ -640,22 +640,32 @@ async fn video_so_vai_pra_quem_assiste_e_sempre_da_pra_abrir() {
     beto.media
         .watch(&ana.id(), VideoTrack::Screen, true)
         .unwrap();
+    // Devolve o maior tempo com a imagem parada.
     let watch_for = async |secs: u64, frames: &mut Vec<VideoFrame>| {
         let start = Instant::now();
+        let (mut last, mut still) = (start, Duration::ZERO);
         while start.elapsed() < Duration::from_secs(secs) {
+            let had = frames.len();
             drain_video(&beto, frames);
+            still = still.max(last.elapsed());
+            if frames.len() > had {
+                last = Instant::now();
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        still
     };
-    watch_for(4, &mut frames).await;
+    let mut still = watch_for(4, &mut frames).await;
     assert!(frames.len() > 60, "{}", frames.len());
     assert!(frames.iter().all(|f| f.layer == Layer::Good));
     ana.media
         .serve(&beto.id(), VideoTrack::Screen, Some(Layer::Light))
         .unwrap();
-    watch_for(3, &mut frames).await;
+    still = still.max(watch_for(3, &mut frames).await);
     assert_eq!(frames.last().unwrap().layer, Layer::Light);
     check_playable(&frames);
+    // Já ficou mais de 11 s parada aqui, com internet de sobra.
+    assert!(still < Duration::from_millis(1_500), "parada por {still:?}");
 
     beto.media
         .watch(&ana.id(), VideoTrack::Screen, false)
@@ -664,6 +674,45 @@ async fn video_so_vai_pra_quem_assiste_e_sempre_da_pra_abrir() {
     let before = net.passed();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(net.passed() - before < 20_000, "ainda manda pra quem parou");
+}
+
+/// A banda depois de 6 s de tela a 600 kbps por este caminho.
+async fn band_after(road: Road) -> u64 {
+    let (ana, beto, _net) = far_pair(quick(), road, road).await;
+    let ana = Arc::new(ana);
+    ana.media.start(Track::Video(VideoTrack::Screen));
+    beto.media
+        .watch(&ana.id(), VideoTrack::Screen, true)
+        .unwrap();
+    let fake = Fake {
+        fps: 30,
+        bps: 600_000,
+        key_times: 6,
+        layer: Layer::Good,
+    };
+    tokio::spawn(fake.run(ana.clone(), Instant::now()));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    ana.link(&beto).unwrap().bandwidth_bps.unwrap()
+}
+
+/// Tudo chega, só que embaralhado. O iroh conta uns 10% como perdidos, e a banda ia até o fundo.
+#[tokio::test(flavor = "multi_thread")]
+async fn pacote_fora_de_ordem_nao_e_internet_cheia() {
+    let delay = Duration::from_millis(20);
+    let mixed = Road {
+        delay,
+        jitter: Duration::from_millis(15),
+        ..Road::GOOD
+    };
+    let lossy = Road {
+        delay,
+        loss: 0.25,
+        ..Road::GOOD
+    };
+    let (mixed, lossy) = tokio::join!(band_after(mixed), band_after(lossy));
+    println!("fora de ordem: {mixed} bps; perdendo 25%: {lossy} bps");
+    assert!(mixed > 900_000, "{mixed} bps com 100 Mbps de sobra");
+    assert!(lossy < 600_000, "{lossy} bps perdendo um em cada quatro");
 }
 
 #[tokio::test(flavor = "multi_thread")]
