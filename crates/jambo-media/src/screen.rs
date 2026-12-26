@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use crate::{
-    boost::Boost,
+    boost::{Boost, News},
     call::{Event, Events},
     codec::{Air, CodecError, Packer, Packet},
     device::{Devices, Stream},
@@ -172,10 +172,13 @@ impl ScreenPipe {
             );
         }
         // Depois do vigia: ele compara com o que o Windows deu.
-        if let Some(faint) = self.boost.process(&mut self.samples) {
-            let share = self.share;
-            (self.events)(Event::ScreenFaint { share, faint });
-        }
+        let (share, events) = (self.share, &mut self.events);
+        self.boost.process(&mut self.samples, |news| {
+            events(match news {
+                News::Faint(faint) => Event::ScreenFaint { share, faint },
+                News::Levels { got, sent } => Event::ScreenLevels { share, got, sent },
+            });
+        });
         self.pack(at, Air::ON);
         true
     }

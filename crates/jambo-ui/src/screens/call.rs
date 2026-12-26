@@ -581,6 +581,7 @@ fn paused(app: &App, tile: &Tile) -> Option<ProblemId> {
     Some(match why {
         Pause::Minimized => ProblemId::ScreenMinimized,
         Pause::ExclusiveGame => ProblemId::ScreenExclusive,
+        Pause::Blocked => ProblemId::ScreenBlocked,
     })
 }
 

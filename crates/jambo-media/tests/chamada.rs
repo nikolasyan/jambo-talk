@@ -125,8 +125,14 @@ impl Pc {
         settle();
     }
 
+    /// O próximo aviso. As alturas do som da tela vêm a cada 10 s, e não são um.
     fn event(&self) -> Event {
-        self.events.recv_timeout(PATIENCE).unwrap()
+        loop {
+            let event = self.events.recv_timeout(PATIENCE).unwrap();
+            if !matches!(event, Event::ScreenLevels { .. }) {
+                return event;
+            }
+        }
     }
 
     /// Anda o relógio até o próximo aviso: quem cuida dos aparelhos conta o tempo por ele.

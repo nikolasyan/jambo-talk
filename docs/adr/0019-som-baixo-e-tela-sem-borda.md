@@ -40,3 +40,16 @@ saiu igual à do caminho normal, ponto por ponto, e com o cursor mudaram só os 
 leva de 9 a 26 ms, como antes. O primeiro quadro que o Windows entrega vem preto e é pulado.
 
 Falta conferir num PC com Windows 10: o som, a borda e os 60 quadros por segundo num jogo.
+
+## Complemento da v0.2.2
+
+- **O ganho não sai mais do maior pico.** Ele descia 1 dB a cada 4 s, e uma notificação de 1 s a -20 dB deixava
+  um jogo a -65 dB sem reforço por mais de 2 minutos. Agora conta a altura que só um quinto dos últimos 10 s
+  com som passa. Um som alto derruba o ganho só enquanto dura, e ele volta a 12 dB por segundo.
+- **Cena quieta não é programa baixo.** Se nos últimos 3 min o som esteve num volume bom, sobe no máximo 20 dB
+  além do que já subia. Pelo volume não dá pra ter certeza de qual dos dois é: 20 dB serve pros dois.
+- **O aviso olha o que sai**, e não o que entra: abaixo de -50 dB, por 20 s. Chiado parado não conta, e o aviso
+  sai depois de 10 s de som bom ou de silêncio.
+- **A cópia da tela que cai tem prazo:** 3 s sem imagem avisam quem compartilha, e 10 s levam pro caminho com
+  borda. Com uma tela do próprio Windows na frente, ela espera: o outro caminho também não veria nada.
+- Falta provocar essa queda num PC com Windows 10: aqui só os caminhos de abrir e de não ter como copiar rodaram.

@@ -390,6 +390,11 @@ problems! {
         "Um jogo tomou a tela só pra ele, e o Windows não entrega a imagem.",
         "Nas opções do jogo, troque \"tela cheia\" por \"janela sem borda\": a imagem volta sozinha."
     }
+    ScreenBlocked + repeats {
+        "A galera está vendo sua tela parada",
+        "O Windows não está deixando o app copiar a tela. Acontece com um pedido de administrador aberto ou com o PC bloqueado.",
+        "Responda ao pedido do Windows: a imagem volta sozinha. Se não voltar, compartilhe a tela de novo."
+    }
     PictureUnreadable + report + repeats {
         "Não consigo mostrar a imagem de alguém",
         "Ela está chegando, mas este PC não conseguiu abrir.",

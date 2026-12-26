@@ -796,6 +796,7 @@ impl Inner {
                 let why = match why {
                     jambo_video::Pause::Minimized => Pause::Minimized,
                     jambo_video::Pause::ExclusiveGame => Pause::ExclusiveGame,
+                    jambo_video::Pause::Blocked => Pause::Blocked,
                 };
                 self.mail.event(Event::CapturePaused { ticket, why });
             }

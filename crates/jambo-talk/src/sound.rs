@@ -603,6 +603,10 @@ impl Desk {
                     Event::Solved(id)
                 });
             }
+            // Sem isto, o diagnóstico de quem compartilha não diz se o som já saía baixo daqui.
+            Heard::ScreenLevels { share, got, sent } => {
+                tracing::info!("som da tela {share}: entrou {got:.0} dB, saiu {sent:.0} dB");
+            }
             // Já foi dado como parado.
             Heard::ScreenEncodeBack { .. } => {}
         }

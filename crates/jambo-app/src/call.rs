@@ -1595,6 +1595,8 @@ impl App {
             ProblemId::ScreenExclusive,
             paused == Some(Pause::ExclusiveGame),
         );
+        self.cx
+            .tell(ProblemId::ScreenBlocked, paused == Some(Pause::Blocked));
         if self.call.note_until.is_some_and(|until| until <= now) {
             self.dismiss_screen_note();
         }

@@ -94,6 +94,9 @@ pub enum Event {
     ScreenEncodeBack { share: u32 },
     /// O som da tela sai tão baixo que quase não se ouve, mesmo subindo; ou deixou de sair assim.
     ScreenFaint { share: u32, faint: bool },
+    /// As alturas médias do som da tela nos últimos 10 s, em dB: o que o Windows deu e o que
+    /// saiu, já com o ganho.
+    ScreenLevels { share: u32, got: f32, sent: f32 },
 }
 
 /// Por que esse aparelho abriu.

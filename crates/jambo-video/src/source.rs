@@ -13,6 +13,8 @@ pub enum Pause {
     /// Um jogo tomou a tela só pra ele, e o Windows não entrega a imagem. Trocar o jogo pra
     /// "janela sem borda" resolve.
     ExclusiveGame,
+    /// O Windows não está deixando copiar a tela: um pedido de administrador ou a tela bloqueada.
+    Blocked,
 }
 
 /// O que a fonte tem agora.
