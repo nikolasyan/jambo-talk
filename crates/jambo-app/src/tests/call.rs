@@ -197,6 +197,13 @@ fn o_som_do_grupo_nao_segura_o_microfone_ate_o_fim() {
     let mut coming = sounds;
     coming.enter.as_mut().unwrap().data = None;
     assert!(!entering(&coming, true));
+    // O só seu também pode ser comprido.
+    let mut w = World::new();
+    w.app.cx.saved.my_sounds.enter = Some(Blob::from(vec![1]));
+    w.ms.chime = Some(3000);
+    w.act(Action::Join("geral".into()));
+    w.run(1500);
+    assert!(w.app.call.mic.on);
 }
 
 #[test]
@@ -1505,15 +1512,13 @@ fn o_volume_da_entrada_e_da_saida_e_so_delas() {
 
     // "Ouvir" toca no volume da barra, antes de aplicar.
     w.forget();
-    for (group, sound) in [
-        (true, Sound::Hear(Which::Leave)),
-        (false, Sound::HearApp(Which::Leave)),
-    ] {
+    for from in [Some(Whose::Mine), Some(Whose::Group), None] {
         w.act(Action::HearSound {
             which: Which::Leave,
-            group,
+            from,
             volume: 0.7,
         });
+        let sound = Sound::Hear(from, Which::Leave);
         assert_eq!(w.played.last(), Some(&(sound, 0.7)));
     }
 

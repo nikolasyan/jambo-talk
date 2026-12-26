@@ -738,7 +738,8 @@ impl App {
     pub(crate) fn joined(&mut self, channel: String) {
         self.call.joining = None;
         self.call.channel = Some(channel);
-        let own = self.prefs().group_sounds && self.has_sound(Which::Enter);
+        let group = self.prefs().group_sounds;
+        let own = self.sound_from(Which::Enter, group).is_some();
         let mut chime = self.chime(Sound::Entered);
         if own {
             chime = chime.map(|wait| self.cx.no_longer(wait));

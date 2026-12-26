@@ -104,10 +104,10 @@ impl Windows {
     }
 }
 
-/// Os tamanhos tentados pra um som do grupo, em bits por segundo, até caber.
+/// Os tamanhos tentados pra um som de entrada ou saída, em bits por segundo, até caber.
 const BITRATES: [u32; 3] = [64_000, 48_000, 32_000];
 
-/// Do arquivo ao que vai pros amigos.
+/// Do arquivo ao que vai pros amigos. O só deste PC sai no mesmo formato.
 fn group_sound(file: &Path) -> Result<Blob, SoundTrouble> {
     let trouble = |err: ClipError| {
         tracing::warn!("o som escolhido não serviu: {err}");
@@ -146,7 +146,7 @@ impl Pc for Windows {
     }
 
     fn pick_sound(&self) -> Result<Option<Blob>, SoundTrouble> {
-        let chosen = self.choose("Escolha o som do grupo", Files::Sounds);
+        let chosen = self.choose("Escolha o som", Files::Sounds);
         let chosen = chosen.map_err(|err| {
             tracing::warn!("a janela de escolher o som não abriu: {err}");
             SoundTrouble::Window

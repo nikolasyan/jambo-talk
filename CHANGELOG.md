@@ -5,6 +5,9 @@ Cada sprint fecha com uma entrada aqui. O formato segue o
 
 ## [Não lançado]
 
+- Sons de entrada e saída só seus, em Ajustes › Grupo, ao lado dos do grupo todo. Só você ouve, ninguém fica
+  sabendo, e eles valem mais que os do grupo (ADR 0024).
+
 ## [0.2.4] — 2026-12-26
 
 Conversa com as 0.2 anteriores normalmente.

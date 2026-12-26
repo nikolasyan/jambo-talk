@@ -284,7 +284,9 @@ pub const ALL: &[Scene] = &[
             enter: pick("bia", Some(vec![1])),
             leave: pick("gui", None),
         })));
+        w.send(Local::PickSound(Whose::Mine, Which::Enter));
         w.send(Message::Answer(Answer::PickedSound(
+            Whose::Group,
             Which::Leave,
             Err(SoundTrouble::NotASound),
         )));

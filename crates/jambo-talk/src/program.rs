@@ -582,8 +582,14 @@ impl Program {
             Effect::CloseSpeaker { ask } => hands.audio.close_speaker(ask),
             Effect::Silence(on) => hands.audio.silence(on),
             Effect::Gain { id, of, gain } => hands.incoming.gain(&id, of, gain),
-            Effect::GroupSounds { enter, leave, on } => {
-                hands.photos.run(hands.audio.group_sounds(enter, leave, on));
+            Effect::ChosenSounds {
+                mine,
+                enter,
+                leave,
+                on,
+            } => {
+                let opening = hands.audio.chosen_sounds(mine, enter, leave, on);
+                hands.photos.run(opening);
             }
             Effect::Play {
                 ticket,
@@ -705,14 +711,18 @@ impl Program {
                     mail.send(Note::Answer(Answer::PickedBanner(Err(err))));
                 }
             }
-            Ask::PickSound(which) => {
+            Ask::PickSound(whose, which) => {
                 let (pc, to) = (hands.pc.clone(), mail.clone());
                 let started = aside("escolher-som", move || {
-                    to.send(Note::Answer(Answer::PickedSound(which, pc.pick_sound())));
+                    to.send(Note::Answer(Answer::PickedSound(
+                        whose,
+                        which,
+                        pc.pick_sound(),
+                    )));
                 });
                 if let Err(err) = started {
                     tracing::warn!("não abri a escolha do som: {err}");
-                    let failed = Answer::PickedSound(which, Err(SoundTrouble::Failed));
+                    let failed = Answer::PickedSound(whose, which, Err(SoundTrouble::Failed));
                     mail.send(Note::Answer(failed));
                 }
             }

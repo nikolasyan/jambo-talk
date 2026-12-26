@@ -188,7 +188,9 @@ impl World {
                     let moving = moving(motion.first().copied().unwrap_or_default());
                     Answer::Moving(motion, moving)
                 }
-                Ask::PickSound(which) => Answer::PickedSound(which, Ok(Some(Blob::from(vec![1])))),
+                Ask::PickSound(whose, which) => {
+                    Answer::PickedSound(whose, which, Ok(Some(Blob::from(vec![1]))))
+                }
                 Ask::OpenPhoto(url) => {
                     let seed = url.strip_prefix("foto:").and_then(|n| n.parse().ok());
                     Answer::Opened(url, seed.map(photo))
@@ -434,8 +436,7 @@ impl World {
                     | Sound::On
                     | Sound::Off
                     | Sound::Watch
-                    | Sound::Hear(_)
-                    | Sound::HearApp(_),
+                    | Sound::Hear(..),
                 ..
             } => Event::SoundDone {
                 ticket,

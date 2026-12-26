@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use jambo_core::{sounds::Which, Blob};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -231,6 +232,31 @@ impl Prefs {
     }
 }
 
+/// Os sons de entrada e saída só deste PC, no formato dos do grupo. Valem mais que os do grupo, e
+/// ninguém fica sabendo deles.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MySounds {
+    pub enter: Option<Blob>,
+    pub leave: Option<Blob>,
+}
+
+impl MySounds {
+    pub fn of(&self, which: Which) -> Option<&Blob> {
+        match which {
+            Which::Enter => self.enter.as_ref(),
+            Which::Leave => self.leave.as_ref(),
+        }
+    }
+
+    pub(crate) fn set(&mut self, which: Which, data: Option<Blob>) {
+        match which {
+            Which::Enter => self.enter = data,
+            Which::Leave => self.leave = data,
+        }
+    }
+}
+
 /// Tudo o que fica em `settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,6 +269,7 @@ pub struct Saved {
     pub live_volumes: BTreeMap<String, f32>,
     /// O volume que cada tela tinha antes de você silenciar.
     pub live_before_mute: BTreeMap<String, f32>,
+    pub my_sounds: MySounds,
     /// Coluna da direita aberta.
     pub members_open: bool,
     /// Faixa de quadros do modo expandido aberta.
@@ -268,6 +295,7 @@ impl Default for Saved {
             volumes: BTreeMap::new(),
             live_volumes: BTreeMap::new(),
             live_before_mute: BTreeMap::new(),
+            my_sounds: MySounds::default(),
             members_open: true,
             strip_open: true,
             only_sharing: false,
@@ -491,6 +519,20 @@ mod tests {
         assert!(!whole);
         assert_eq!(saved.volumes, BTreeMap::from([("bia".into(), 0.5)]));
         assert_eq!(saved.live_volumes, BTreeMap::from([("davi".into(), 3.0)]));
+    }
+
+    #[test]
+    fn os_sons_so_seus_voltam_do_disco_e_um_ruim_nao_leva_o_resto() {
+        let mut saved = Saved::default();
+        saved
+            .my_sounds
+            .set(Which::Leave, Some(vec![1, 2, 3].into()));
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(Saved::parse(&text).unwrap(), (saved, true));
+        let bad = r#"{"mySounds":{"enter":"não é base64"},"pttKey":"F9"}"#;
+        let (saved, whole) = Saved::parse(bad).unwrap();
+        assert!(!whole && saved.my_sounds == MySounds::default());
+        assert_eq!(saved.prefs.ptt_key, "F9");
     }
 
     #[test]

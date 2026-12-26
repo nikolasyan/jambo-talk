@@ -16,12 +16,13 @@ use crate::{
     call::Call,
     cx::Cx,
     io::{
-        Action, DeviceError, Effect, Hit, MicTune, NodeCmd, NodeReply, Sound, SoundOf, Ticket, View,
+        Action, DeviceError, Effect, Hit, MicTune, NodeCmd, NodeReply, Sound, SoundOf, Ticket,
+        View, Whose,
     },
     mic::TEST_WAIT,
     net::{Net, NoticeAction, Step, StepState, WindowsPage},
     problems::{Alerts, ProblemId},
-    settings::{Devices, Listed, Prefs, Quality, Saved, MAX_VOLUME},
+    settings::{Devices, Listed, MySounds, Prefs, Quality, Saved, MAX_VOLUME},
     storage::Loaded,
     tiles::Ui,
     updates::Updates,
@@ -268,7 +269,7 @@ pub struct App {
     /// Por que a última troca de som não valeu.
     pub sounds_error: Option<String>,
     /// O que o programa já sabe dos sons do grupo.
-    told_sounds: (SoundsView, bool),
+    told_sounds: (MySounds, SoundsView, bool),
     pub net: Net,
     /// A lista como veio do núcleo.
     pub(crate) announced: Vec<MemberView>,
@@ -511,13 +512,16 @@ impl App {
                 self.sounds_error = None;
                 self.node(NodeCmd::SetSound { which, data });
             }
+            Action::SetMySound { which, data } => {
+                self.cx.saved.my_sounds.set(which, data);
+                self.cx.unsaved = true;
+            }
             Action::HearSound {
                 which,
-                group,
+                from,
                 volume,
             } => {
-                let sound = if group { Sound::Hear } else { Sound::HearApp };
-                self.cx.play_at(sound(which), volume);
+                self.cx.play_at(Sound::Hear(from, which), volume);
             }
             Action::UseCode { code, created } => self.use_code(&code, created),
             Action::ForgetGroup(code) => {
@@ -900,26 +904,34 @@ impl App {
 
     /// Conta pro programa que sons tocar, antes de qualquer aviso que os use.
     fn tell_sounds(&mut self) {
-        let on = self.prefs().group_sounds;
-        if self.told_sounds.0 == self.sounds && self.told_sounds.1 == on {
+        let (mine, on) = (&self.cx.saved.my_sounds, self.prefs().group_sounds);
+        let told = &self.told_sounds;
+        if told.0 == *mine && told.1 == self.sounds && told.2 == on {
             return;
         }
-        self.told_sounds = (self.sounds.clone(), on);
+        let mine = mine.clone();
+        self.told_sounds = (mine.clone(), self.sounds.clone(), on);
         let data = |pick: &Option<SoundPick>| pick.as_ref().and_then(|pick| pick.data.clone());
-        self.cx.send(Effect::GroupSounds {
+        self.cx.send(Effect::ChosenSounds {
+            mine,
             enter: data(&self.sounds.enter),
             leave: data(&self.sounds.leave),
             on,
         });
     }
 
-    /// O grupo escolheu esse som, e ele já chegou.
-    pub(crate) fn has_sound(&self, which: Which) -> bool {
+    /// De quem é o som que toca nesse aviso com `group` ligado ou não. `None` é o do app: um do
+    /// grupo que ainda não chegou não conta.
+    pub fn sound_from(&self, which: Which, group: bool) -> Option<Whose> {
+        if self.cx.saved.my_sounds.of(which).is_some() {
+            return Some(Whose::Mine);
+        }
         let pick = match which {
             Which::Enter => &self.sounds.enter,
             Which::Leave => &self.sounds.leave,
         };
-        pick.as_ref().is_some_and(|pick| pick.data.is_some())
+        let here = pick.as_ref().is_some_and(|pick| pick.data.is_some());
+        (group && here).then_some(Whose::Group)
     }
 
     // ——— Núcleo ———

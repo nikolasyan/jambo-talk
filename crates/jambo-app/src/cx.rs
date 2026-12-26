@@ -108,7 +108,7 @@ impl Cx {
         self.play_on(sound, speaker, volume)
     }
 
-    /// Um som de entrada que o grupo escolheu pode ter 3 s: o microfone não espera tudo isso.
+    /// Um som de entrada escolhido por alguém pode ter 3 s: o microfone não espera tudo isso.
     pub fn no_longer(&self, wait: SoundWait) -> SoundWait {
         SoundWait {
             until: self.now + LONG_CAP,

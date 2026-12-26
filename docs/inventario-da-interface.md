@@ -306,6 +306,7 @@ Cada pedido de abrir ou fechar leva um número (`ask`), e só o aviso com o núm
 | Som de entrada e saída | ligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Usar os sons do grupo (desligado, os do app) | ligado | novo (ADR 0017) | `o_som_do_grupo_toca_nos_avisos_so_com_eles_ligados` |
 | Na aba Grupo: trocar, ouvir ou voltar ao do app os sons de entrada e saída, pra todos | os do app | novo (ADR 0017) | `os_sons_do_grupo_se_trocam_e_voltam_em_ajustes` |
+| Na aba Grupo: escolher, ouvir ou tirar um som de entrada e saída só seu, no lugar do do grupo | nenhum | novo (ADR 0024) | `o_som_so_seu_se_escolhe_e_se_tira_sem_mexer_no_do_grupo` |
 | Sons de interação | ligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Modo de voz | microfone aberto | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Tecla de falar (teclado ou Mouse 4 e 5) | F8 | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
