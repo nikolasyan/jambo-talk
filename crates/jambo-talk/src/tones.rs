@@ -1,5 +1,5 @@
 //! Os sons curtos do app: canal, mudo, assistir. Os mesmos da v0.1.3, calculados na hora, e
-//! mais um: a tela que acabou.
+//! mais dois: a tela que começou e a que acabou.
 
 use std::{f32::consts::TAU, sync::Arc};
 
@@ -33,12 +33,15 @@ enum Group {
 
 fn group(sound: Sound) -> Group {
     match sound {
-        Sound::Entered | Sound::Left | Sound::Test | Sound::Hear(_) => Group::Notice,
+        Sound::Entered | Sound::Left | Sound::Test | Sound::Hear(_) | Sound::HearApp(_) => {
+            Group::Notice
+        }
         Sound::On
         | Sound::Off
         | Sound::Watch
         | Sound::ViewerCame
         | Sound::ViewerLeft
+        | Sound::ScreenStarted
         | Sound::ScreenEnded => Group::Touch,
     }
 }
@@ -69,6 +72,14 @@ const WATCH: &[Note] = &[note(698.0, 0.0, 0.12), note(1047.0, 0.08, 0.22)];
 const VIEWER_IN: &[Note] = &[note(1175.0, 0.0, 0.1), note(1568.0, 0.08, 0.2)];
 const VIEWER_OUT: &[Note] = &[note(1175.0, 0.0, 0.1), note(784.0, 0.08, 0.2)];
 
+/// Duas batidas iguais e uma mais alta. O ritmo é que separa este do de quem entra, que também
+/// sobe.
+const SCREEN_START: &[Note] = &[
+    note(880.0, 0.0, 0.08),
+    note(880.0, 0.11, 0.08),
+    note(1175.0, 0.22, 0.26),
+];
+
 /// O de abrir uma tela, ao contrário, com um degrau no meio: três notas, e não as duas de quem sai.
 const SCREEN_END: &[Note] = &[
     note(1047.0, 0.0, 0.1),
@@ -79,14 +90,15 @@ const SCREEN_END: &[Note] = &[
 /// O som inteiro, em estéreo.
 pub fn render(sound: Sound) -> Arc<[f32]> {
     let (notes, volume) = match sound {
-        Sound::Entered | Sound::Hear(Which::Enter) => (ENTER, 0.2),
-        Sound::Left | Sound::Hear(Which::Leave) => (LEAVE, 0.3),
+        Sound::Entered | Sound::Hear(Which::Enter) | Sound::HearApp(Which::Enter) => (ENTER, 0.2),
+        Sound::Left | Sound::Hear(Which::Leave) | Sound::HearApp(Which::Leave) => (LEAVE, 0.3),
         Sound::Test => (TEST, 0.25),
         Sound::On => (ON, 0.09),
         Sound::Off => (OFF, 0.09),
         Sound::Watch => (WATCH, 0.11),
         Sound::ViewerCame => (VIEWER_IN, 0.1),
         Sound::ViewerLeft => (VIEWER_OUT, 0.1),
+        Sound::ScreenStarted => (SCREEN_START, 0.11),
         Sound::ScreenEnded => (SCREEN_END, 0.1),
     };
     let end = notes.iter().map(|n| n.at + n.secs).fold(0.0, f32::max);
@@ -135,6 +147,7 @@ mod tests {
             (Sound::Watch, 0.11),
             (Sound::ViewerCame, 0.1),
             (Sound::ViewerLeft, 0.1),
+            (Sound::ScreenStarted, 0.11),
             (Sound::ScreenEnded, 0.1),
         ];
         for (sound, volume) in sounds {

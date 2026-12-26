@@ -87,6 +87,27 @@ fn o_nucleo_que_nao_liga_mostra_o_motivo_e_ainda_procura_atualizacao() {
 }
 
 #[test]
+fn versao_nova_vai_de_um_app_pro_outro() {
+    // Quem publicou procura, e o grupo fica sabendo.
+    let mut w = World::new();
+    w.act(Action::CheckUpdate);
+    w.on(Event::UpdatePublished("2.0.0".into()));
+    w.run(100);
+    let tells = |e: &Effect| {
+        let release = NodeCmd::TellRelease(2_000_000);
+        matches!(e, Effect::Node { cmd, .. } if *cmd == release)
+    };
+    assert_eq!(w.effects.iter().filter(|e| tells(e)).count(), 1);
+
+    // Do outro lado, o app aberto procura sem ninguém clicar.
+    let mut w = World::new();
+    w.run(5000);
+    w.forget();
+    w.on(Event::Core(CoreEvent::Release(2_000_000)));
+    assert!(w.effects.contains(&Effect::CheckUpdate));
+}
+
+#[test]
 fn nucleo_que_demora_vira_erro_com_o_que_fazer_e_se_ligar_depois_segue() {
     let profile = ProfileView {
         id: "eu".into(),
@@ -357,6 +378,7 @@ fn aplicar_grava_todos_os_campos() {
         voice_mode: VoiceMode::Apertar,
         ptt_key: "F9".into(),
         channel_sounds: false,
+        channel_volume: 0.4,
         group_sounds: false,
         touch_sounds: false,
         join_on_click: false,

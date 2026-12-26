@@ -73,6 +73,10 @@ impl Neighbors {
         someone_new
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &PublicKey> {
+        self.0.iter()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }

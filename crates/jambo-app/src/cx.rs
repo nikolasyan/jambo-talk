@@ -95,8 +95,17 @@ impl Cx {
     }
 
     pub fn play(&mut self, sound: Sound) -> SoundWait {
+        let volume = match sound {
+            Sound::Entered | Sound::Left => self.saved.prefs.channel_volume,
+            _ => 1.0,
+        };
+        self.play_at(sound, volume)
+    }
+
+    /// Na saída de sempre, nesse volume.
+    pub fn play_at(&mut self, sound: Sound, volume: f32) -> SoundWait {
         let speaker = self.saved.prefs.speaker_id.clone();
-        self.play_on(sound, speaker)
+        self.play_on(sound, speaker, volume)
     }
 
     /// Um som de entrada que o grupo escolheu pode ter 3 s: o microfone não espera tudo isso.
@@ -107,13 +116,14 @@ impl Cx {
         }
     }
 
-    pub fn play_on(&mut self, sound: Sound, speaker: Option<String>) -> SoundWait {
+    pub fn play_on(&mut self, sound: Sound, speaker: Option<String>, volume: f32) -> SoundWait {
         let ticket = self.ticket();
         self.playing.insert(ticket, self.now + SOUND_WAIT);
         self.send(Effect::Play {
             ticket,
             sound,
             speaker,
+            volume,
         });
         SoundWait {
             ticket,

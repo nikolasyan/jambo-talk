@@ -511,8 +511,13 @@ impl App {
                 self.sounds_error = None;
                 self.node(NodeCmd::SetSound { which, data });
             }
-            Action::HearGroupSound(which) => {
-                self.cx.play(Sound::Hear(which));
+            Action::HearSound {
+                which,
+                group,
+                volume,
+            } => {
+                let sound = if group { Sound::Hear } else { Sound::HearApp };
+                self.cx.play_at(sound(which), volume);
             }
             Action::UseCode { code, created } => self.use_code(&code, created),
             Action::ForgetGroup(code) => {
@@ -635,7 +640,7 @@ impl App {
             }
             Action::StopMicTest => self.stop_mic_test(),
             Action::TestSound(speaker) => {
-                let wait = self.cx.play_on(Sound::Test, speaker);
+                let wait = self.cx.play_on(Sound::Test, speaker, 1.0);
                 self.sound_test = SoundTest {
                     ticket: Some(wait.ticket),
                     error: None,
@@ -786,6 +791,11 @@ impl App {
                 self.call.audience.window_shown(shown, self.cx.now);
             }
             Event::SettingsSaved(result) => self.cx.save_done(result),
+            Event::UpdatePublished(version) => {
+                if let Some(release) = self.updates.published(&version) {
+                    self.node(NodeCmd::TellRelease(release));
+                }
+            }
             Event::UpdateFound(found) => self.updates.found(found, &mut self.cx),
             Event::UpdateProgress(part) => self.updates.progress(part, &self.cx),
             Event::UpdateDownloaded(result) => self.updates.downloaded(result, &mut self.cx),
@@ -820,6 +830,7 @@ impl App {
             CoreEvent::Report(report) => self.net.apply(report, self.cx.now),
             CoreEvent::Group(group) => self.group = group,
             CoreEvent::Sounds(sounds) => self.sounds = sounds,
+            CoreEvent::Release(release) => self.updates.heard(release, self.cx.now),
             CoreEvent::Problem(problem) => self.cx.show(problem.into()),
             // Mensagens do WebRTC: só a versão antiga manda.
             _ => {}
@@ -964,6 +975,7 @@ impl App {
             NodeCmd::Leave => self.cx.outcome(ProblemId::Leave, done()),
             NodeCmd::Media { .. } => self.published(done()),
             NodeCmd::Recheck => self.cx.outcome(ProblemId::NetTest, done()),
+            NodeCmd::TellRelease(_) => {}
             NodeCmd::SetCode(_)
             | NodeCmd::ForgetGroup(_)
             | NodeCmd::SaveProfile { .. }

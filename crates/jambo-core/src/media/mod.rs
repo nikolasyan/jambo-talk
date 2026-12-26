@@ -45,7 +45,8 @@ pub(crate) use self::hub::Timing;
 /// O nome deste protocolo no iroh. Quem está numa versão sem ele recusa a conexão.
 pub(crate) const ALPN: &[u8] = b"jambo/media/1";
 
-/// Versão da mídia, anunciada no grupo.
+/// Versão da mídia, anunciada no grupo. Quando o [`ALPN`] mudar, este número sobe junto: é ele
+/// que diz, a quem for recusado, qual dos dois precisa atualizar.
 pub(crate) const VERSION: u32 = 1;
 
 /// Maior pacote de som.
@@ -184,6 +185,8 @@ pub enum LinkState {
     Failed(LinkFailure),
     /// O app dessa pessoa é de uma versão sem esta mídia.
     NeedsUpdate,
+    /// O dela é mais novo e não aceita mais esta mídia: quem precisa atualizar é este PC.
+    MineIsOld,
 }
 
 impl LinkState {
@@ -443,8 +446,8 @@ impl Media {
         self.shared.retry(who)
     }
 
-    /// Essa pessoa está numa versão sem esta mídia? Vale também pra quem está fora do meu
-    /// canal. `None` enquanto não dá pra saber.
+    /// Essa pessoa está numa versão anterior a esta mídia? Vale também pra quem está fora do
+    /// meu canal. `None` enquanto não dá pra saber.
     pub fn needs_update(&self, who: &str) -> Option<bool> {
         self.shared.needs_update(who)
     }

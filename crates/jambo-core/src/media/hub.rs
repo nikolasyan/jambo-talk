@@ -528,9 +528,11 @@ impl Shared {
         let Some(seen) = state.seen.get_mut(&key) else {
             return;
         };
-        seen.version = version;
-        // Atualizou o app: não precisa esperar a próxima tentativa.
-        if version.is_some() && std::mem::take(&mut seen.refused) {
+        let before = std::mem::replace(&mut seen.version, version);
+        // Trocou de versão, ou voltou a aceitar: não precisa esperar a próxima tentativa. Com o
+        // mesmo número que já não servia, tentar só faria o aviso piscar a cada anúncio.
+        let hope = version.is_some() && (version != before || version == Some(VERSION));
+        if hope && std::mem::take(&mut seen.refused) {
             if let Some(person) = state.people.get(&key) {
                 person.retry.notify_one();
             }
@@ -542,10 +544,13 @@ impl Shared {
         let state = self.state.lock().unwrap();
         let connected = state.people.get(&key).is_some_and(|p| p.link.is_some());
         let seen = state.seen.get(&key)?;
-        if connected || seen.version.is_some() {
+        if connected {
             return Some(false);
         }
-        (seen.refused || seen.since.elapsed() > VERSION_WAIT).then_some(true)
+        let Some(version) = seen.version else {
+            return (seen.refused || seen.since.elapsed() > VERSION_WAIT).then_some(true);
+        };
+        Some(version < VERSION || (seen.refused && version == VERSION))
     }
 
     // O que o app manda.
@@ -678,11 +683,10 @@ impl Shared {
     }
 
     pub(super) fn set_activity(&self, talking: bool, viewing: &[String]) -> Result<(), MediaError> {
-        if viewing.len() > MAX_VIEWING {
-            return Err(MediaError::OutOfLimits);
-        }
+        // O que passa do limite só deixa de aparecer pros outros como visto por mim.
         let viewing = viewing
             .iter()
+            .take(MAX_VIEWING)
             .map(|id| PublicKey::from_z32(id).map(|key| *key.as_bytes()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| MediaError::NotHere)?;
@@ -958,10 +962,17 @@ impl Shared {
         self.show();
     }
 
-    fn refused_as_old(&self, key: &PublicKey) {
-        if let Some(seen) = self.state.lock().unwrap().seen.get_mut(key) {
-            seen.refused = true;
-            seen.version = None;
+    /// O app dela não aceita esta mídia. Quem precisa atualizar é o do número menor.
+    fn refused_as_old(&self, key: &PublicKey) -> LinkState {
+        let mut state = self.state.lock().unwrap();
+        let Some(seen) = state.seen.get_mut(key) else {
+            return LinkState::NeedsUpdate;
+        };
+        seen.refused = true;
+        if seen.version.is_some_and(|theirs| theirs > VERSION) {
+            LinkState::MineIsOld
+        } else {
+            LinkState::NeedsUpdate
         }
     }
 
@@ -1360,8 +1371,8 @@ async fn attend(
                     // A minha ligação ainda está de pé: ela decide.
                     Err(_) if !mine && dialing.is_some() => {}
                     Err(Miss::Outdated) => {
-                        shared.refused_as_old(&key);
-                        shared.set_state(&key, LinkState::NeedsUpdate, attempts);
+                        let state = shared.refused_as_old(&key);
+                        shared.set_state(&key, state, attempts);
                         dial_at = after(timing.outdated);
                     }
                     Err(Miss::Duplicate) => dial_at = after(timing.other_first),

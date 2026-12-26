@@ -101,8 +101,9 @@ direto e guarda os dados ao lado dela.
    aí ninguém recebe nada.
 
 Quem já tem o app recebe a versão nova sozinho: o app confere os Releases ao
-abrir e a cada 6 horas, baixa em segundo plano, confere a assinatura e mostra
-uma faixa pra reiniciar.
+abrir, a cada 6 horas e quando um amigo avisa, baixa em segundo plano, confere a
+assinatura e mostra uma faixa pra reiniciar. Pra avisar na hora quem está com o
+app aberto, depois de publicar abra Ajustes › Sobre › Procurar atualizações.
 
 O instalador ainda não é assinado com certificado da Microsoft, então o
 Windows mostra um aviso do SmartScreen na primeira instalação: é só clicar em

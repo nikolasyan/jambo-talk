@@ -13,6 +13,7 @@ pub enum Change {
     Cam(Option<String>),
     /// De 0 a 200.
     MicVolume(f32),
+    ChannelVolume(f32),
     Noise(bool),
     CutQuiet(bool),
     /// Em dB.
@@ -125,8 +126,8 @@ impl Settings {
         if self.base != *now {
             follow! {
                 mic_id cam_id speaker_id noise_suppression echo cut_quiet gate_threshold cam_quality
-                screen_quality video_on_click voice_mode ptt_key channel_sounds group_sounds
-                touch_sounds join_on_click animated_background jambos fancy_loader mic_volume
+                screen_quality video_on_click voice_mode ptt_key channel_sounds
+                channel_volume group_sounds touch_sounds join_on_click animated_background jambos fancy_loader mic_volume
             }
             self.base = now.clone();
         }
@@ -155,6 +156,7 @@ impl Settings {
             Change::Voice(mode) => p.voice_mode = mode,
             Change::Key(key) => p.ptt_key = key,
             Change::ChannelSounds(on) => p.channel_sounds = on,
+            Change::ChannelVolume(percent) => p.channel_volume = percent / 100.0,
             Change::GroupSounds(on) => p.group_sounds = on,
             Change::TouchSounds(on) => p.touch_sounds = on,
             Change::JoinOnClick(on) => p.join_on_click = on,

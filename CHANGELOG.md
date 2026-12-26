@@ -3,6 +3,22 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [Não lançado]
+
+Preparação pra grupos maiores e pras próximas versões (ADR 0020). Conversa com as 0.2 anteriores normalmente.
+
+- Quando a versão de um amigo não conversar com a sua, o app diz qual dos dois precisa atualizar. O aviso não
+  pisca mais.
+- A foto de perfil só vai pra quem não tem, em vez de ir pra todos a cada 30 s. Vale quando todos os que estão
+  online atualizarem.
+- Ver mais de 12 telas ao mesmo tempo não impede mais as seguintes de abrir.
+- Quem manda mensagens demais no grupo é ignorado até parar.
+- Um som avisa quando alguém do seu canal começa a compartilhar a tela. Faz parte dos Sons de interação, em
+  Ajustes › Áudio.
+- Volume do som de entrada e saída, em Ajustes › Áudio, de 0% a 200% e com botões pra ouvir. Só muda pra você.
+- Quem está com o app aberto fica sabendo da versão nova na hora em que alguém do grupo souber dela, sem
+  procurar (ADR 0021). Vale entre quem já tiver esta versão.
+
 ## [0.2.2] — 2026-12-26
 
 Os achados da revisão da 0.2.1. Conversa com a 0.2.0 e a 0.2.1 normalmente.

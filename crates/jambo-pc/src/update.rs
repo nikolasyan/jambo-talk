@@ -126,28 +126,29 @@ impl Updater {
         })
     }
 
-    /// `None` se esta já é a mais nova.
-    pub async fn check(&self) -> Result<Option<Found>, UpdateError> {
+    /// A versão publicada e, se ela é mais nova que esta, como baixar.
+    pub async fn check(&self) -> Result<(Version, Option<Found>), UpdateError> {
         let bytes = read(self.get(&self.notice).await?, MAX_NOTICE, |_| {}).await?;
         self.newer(&bytes)
     }
 
-    fn newer(&self, notice: &[u8]) -> Result<Option<Found>, UpdateError> {
+    fn newer(&self, notice: &[u8]) -> Result<(Version, Option<Found>), UpdateError> {
         let mut notice: Notice =
             serde_json::from_slice(notice).map_err(|e| UpdateError::BadNotice(e.to_string()))?;
         let version = version(&notice.version)?;
         if version <= self.current {
-            return Ok(None);
+            return Ok((version, None));
         }
         let mut names = ["windows-x86_64-nsis", "windows-x86_64"].into_iter();
         let platform = names
             .find_map(|name| notice.platforms.remove(name))
             .ok_or_else(|| UpdateError::BadNotice("não há instalador pra este Windows".into()))?;
-        Ok(Some(Found {
-            version,
+        let found = Found {
+            version: version.clone(),
             url: platform.url,
             signature: platform.signature,
-        }))
+        };
+        Ok((version, Some(found)))
     }
 
     /// Baixa e confere. `progress` vai de 0 a 1, e pode não andar se o servidor não disser o
@@ -330,10 +331,12 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
         let ours = updater("", "0.1.3");
         let find = |version| ours.newer(&notice(version, "windows-x86_64"));
         for old in ["0.1.3", "0.1.2", "0.1.3-beta.1"] {
-            assert_eq!(find(old), Ok(None), "{old}");
+            let published = Version::parse(old).unwrap();
+            assert_eq!(find(old), Ok((published, None)), "{old}");
         }
         for new in ["0.2.0", "v1.0.0", "0.1.10"] {
-            assert!(find(new).unwrap().is_some(), "{new}");
+            let (published, found) = find(new).unwrap();
+            assert_eq!(found.unwrap().version, published, "{new}");
         }
         assert!(matches!(find("nova"), Err(UpdateError::BadNotice(_))));
         let mac = ours.newer(&notice("9.0.0", "darwin-aarch64"));
@@ -388,7 +391,7 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
     #[tokio::test]
     async fn baixar_conta_o_andamento_e_recusa_o_que_nao_e_nosso() {
         let url = serve(page("200 OK", &notice("0.2.0", "windows-x86_64-nsis"))).await;
-        let there = updater(&url, "0.1.3").check().await.unwrap();
+        let (_, there) = updater(&url, "0.1.3").check().await.unwrap();
         assert_eq!(there.unwrap().version, Version::new(0, 2, 0));
 
         let fake = Found {
@@ -434,7 +437,8 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
     #[ignore = "usa a internet"]
     async fn o_aviso_publicado_serve() {
         let old = Updater::new(NOTICE, OUR_KEY, "0.0.1").unwrap();
-        let found = old.check().await.unwrap().expect("há uma publicada");
+        let (_, found) = old.check().await.unwrap();
+        let found = found.expect("há uma publicada");
         assert!(found
             .url
             .starts_with("https://github.com/nikolasyan/jambo-talk/"));

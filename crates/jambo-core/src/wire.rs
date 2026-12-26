@@ -32,7 +32,8 @@ pub struct Presence {
     pub screen: bool,
 }
 
-/// Nome e foto. Vai de tempos em tempos, porque é maior que a presença.
+/// Nome e foto. Vai quando muda, quando alguém pede e, com um app antigo no grupo, de tempos em
+/// tempos.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub seq: u64,
@@ -60,6 +61,18 @@ pub const ABILITY_BANNER: u16 = 2;
 
 /// O mesmo, da foto que se mexe.
 pub const ABILITY_MOTION: u16 = 3;
+
+/// A marca do nome e da foto de quem manda ([`crate::parts::profile_mark`]). Quem tem outra pede
+/// o perfil com [`WANT_PROFILE`]. Até a 0.2.2 não existe: pra essas versões o perfil vai sozinho.
+pub const ABILITY_PROFILE: u16 = 4;
+
+/// A versão mais nova que o app de quem manda viu publicada, num número só. Quem monta e lê o
+/// número é o `jambo-app`.
+pub const ABILITY_RELEASE: u16 = 5;
+
+/// O `kind` de um [`Want`] que pede o perfil. Ele vem inteiro, num [`Profile`], e não em
+/// pedaços: assim também serve pra quem não sabe pedir.
+pub const WANT_PROFILE: u8 = 5;
 
 /// Máximo de itens em [`Abilities`].
 const MAX_ABILITIES: usize = 32;
@@ -295,6 +308,64 @@ mod tests {
             encode(&Message::Group(group)),
             b"\x03\x01G\x04\x01a\x01\x05geral\x05Geral\x00\x00\x00\x00\x00\x00"
         );
+    }
+
+    /// Os bytes da 0.2.0 à 0.2.2. Como no teste de cima: não ajuste os números.
+    #[test]
+    fn o_formato_e_o_da_0_2_0() {
+        let encode = |m: &Message| postcard::to_stdvec(m).unwrap();
+        let abilities = Message::Abilities(Abilities {
+            seq: 5,
+            items: vec![(ABILITY_BANNER, 0), (ABILITY_MEDIA, 1), (900, 300)],
+        });
+        assert_eq!(
+            encode(&abilities),
+            b"\x04\x05\x03\x02\x00\x01\x01\x84\x07\xac\x02"
+        );
+        let piece = Message::Piece(Piece {
+            seq: 6,
+            kind: 1,
+            mark: 300,
+            index: 2,
+            total: 3,
+            bytes: b"oi".to_vec(),
+        });
+        assert_eq!(encode(&piece), b"\x05\x06\x01\xac\x02\x02\x03\x02oi");
+        let mut want = vec![6, 7];
+        want.extend([9; 32]);
+        want.extend(b"\x02\xac\x02\x01\x28");
+        let ask = Message::Want(Want {
+            seq: 7,
+            to: [9; 32],
+            kind: 2,
+            mark: 300,
+            first: 1,
+            end: 40,
+        });
+        assert_eq!(encode(&ask), want);
+        let sounds = Message::GroupSounds(GroupSounds {
+            seq: 8,
+            enter: (Lww::new(3, channels::Stamp::new(5, "ana")), true),
+            leave: (Lww::new(0, channels::Stamp::new(0, "")), false),
+        });
+        assert_eq!(
+            encode(&sounds),
+            b"\x07\x08\x03\x05\x03ana\x01\x00\x00\x00\x00"
+        );
+        // Os números que vão dentro delas.
+        let abilities = [
+            ABILITY_MEDIA,
+            ABILITY_BANNER,
+            ABILITY_MOTION,
+            ABILITY_PROFILE,
+        ];
+        assert_eq!(abilities, [1, 2, 3, 4]);
+        assert_eq!(WANT_PROFILE, 5);
+        assert!(crate::parts::Kind::from_number(WANT_PROFILE).is_none());
+        let profile = |name, avatar| crate::parts::profile_mark(name, avatar);
+        assert_eq!(profile("Bia", None), 0x96a1_33ed);
+        assert_eq!(profile(" Bia\n", None), profile("Bia", None));
+        assert_ne!(profile("Bia", Some("x")), profile("Biax", None));
     }
 
     /// As mensagens que a 0.1.3 conhece, copiadas dela.

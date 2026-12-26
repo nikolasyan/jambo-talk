@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use jambo_core::{
-    sounds::{SoundPick, SoundsView},
+    sounds::{SoundPick, SoundsView, Which},
     Blob, CoreEvent, MemberView,
 };
 
@@ -1374,6 +1374,157 @@ fn sair_e_entrar_de_novo_nao_traz_o_som_de_uma_tela_de_antes() {
         assert_eq!(w.app.call.channel.as_deref(), Some("geral"));
         assert!(w.touches.is_empty(), "{over}: {:?}", w.touches);
     }
+}
+
+#[test]
+fn alguem_comeca_a_compartilhar_e_toca_um_som_so() {
+    // Mesmo com a tela esperando um clique pra abrir.
+    for video_on_click in [false, true] {
+        let mut w = World::with(Prefs {
+            video_on_click,
+            ..Prefs::default()
+        });
+        w.enter();
+        w.presence(vec![here("ana"), here("bia"), here("caio")]);
+        w.up(&["ana", "bia", "caio"]);
+        w.run(2000);
+        assert!(w.touches.is_empty());
+        w.presence(vec![live("ana"), here("bia"), here("caio")]);
+        assert_eq!(w.touches, [Sound::ScreenStarted], "toca na hora");
+        // Outra logo em seguida entra no mesmo som, e nada repete depois.
+        w.run(300);
+        w.presence(vec![live("ana"), live("bia"), here("caio")]);
+        w.run(60_000);
+        assert_eq!(w.touches, [Sound::ScreenStarted]);
+        w.presence(vec![live("ana"), live("bia"), live("caio")]);
+        w.run(3000);
+        assert_eq!(w.touches, [Sound::ScreenStarted; 2]);
+    }
+}
+
+#[test]
+fn quem_para_e_compartilha_de_novo_toca_outra_vez() {
+    let mut w = seeing(&["ana"], Prefs::default());
+    ends(&mut w, "ana", vec![here("ana")]);
+    w.run(5000);
+    w.presence(vec![live("ana")]);
+    w.run(5000);
+    assert_eq!(w.touches, [Sound::ScreenEnded, Sound::ScreenStarted]);
+}
+
+#[test]
+fn tela_que_ja_estava_no_ar_nao_toca_o_som_de_comecar() {
+    // Eu entro e ela já compartilha; e a lista chega antes ou depois de eu entrar.
+    for before in [false, true] {
+        let mut w = World::new();
+        if before {
+            w.presence(vec![live("ana")]);
+        }
+        w.enter();
+        w.presence(vec![live("ana")]);
+        w.up(&["ana"]);
+        w.run(3000);
+        // A Bia chega no canal já com a tela ligada: toca só a entrada.
+        w.presence(vec![live("ana"), live("bia")]);
+        w.run(3000);
+        assert!(w.touches.is_empty(), "{before}: {:?}", w.touches);
+    }
+    // Saí e voltei: nada de antes conta.
+    let mut w = World::new();
+    w.enter();
+    w.presence(vec![here("ana")]);
+    w.run(2000);
+    w.act(Action::Leave);
+    w.presence(vec![live("ana")]);
+    w.run(2000);
+    w.act(Action::Join("geral".into()));
+    w.run(5000);
+    assert!(w.touches.is_empty(), "{:?}", w.touches);
+}
+
+#[test]
+fn tela_noutro_canal_e_camera_nao_tocam_o_som_de_comecar() {
+    let mut w = World::new();
+    w.enter();
+    w.presence(vec![here("ana"), person("bia", Some("jogos"))]);
+    w.run(2000);
+    let cam = MemberView {
+        cam: true,
+        ..here("ana")
+    };
+    let away = MemberView {
+        screen: true,
+        ..person("bia", Some("jogos"))
+    };
+    w.presence(vec![cam, away]);
+    w.run(3000);
+    assert!(w.touches.is_empty(), "{:?}", w.touches);
+}
+
+#[test]
+fn o_som_de_comecar_segue_os_sons_de_interacao_e_o_audio_desligado() {
+    for deafen in [false, true] {
+        let mut w = World::with(Prefs {
+            touch_sounds: deafen,
+            ..Prefs::default()
+        });
+        w.enter();
+        w.presence(vec![here("ana")]);
+        w.run(2000);
+        if deafen {
+            w.act(Action::ToggleDeafen);
+        }
+        w.forget();
+        w.presence(vec![live("ana")]);
+        w.run(3000);
+        assert!(w.touches.is_empty(), "{deafen}");
+    }
+}
+
+#[test]
+fn o_volume_da_entrada_e_da_saida_e_so_delas() {
+    let at = |channel_volume| Prefs {
+        channel_volume,
+        ..Prefs::default()
+    };
+    let mut w = World::with(at(0.4));
+    w.enter();
+    w.presence(vec![here("ana")]);
+    w.run(2000);
+    w.presence(vec![live("ana")]);
+    w.run(2000);
+    w.presence(vec![]);
+    w.run(8000);
+    let volume = |sound| {
+        let mut of = w.played.iter().filter(|(s, _)| *s == sound);
+        of.next().map(|(_, volume)| *volume)
+    };
+    assert_eq!(volume(Sound::Entered), Some(0.4));
+    assert_eq!(volume(Sound::Left), Some(0.4));
+    assert_eq!(volume(Sound::ScreenStarted), Some(1.0));
+
+    // "Ouvir" toca no volume da barra, antes de aplicar.
+    w.forget();
+    for (group, sound) in [
+        (true, Sound::Hear(Which::Leave)),
+        (false, Sound::HearApp(Which::Leave)),
+    ] {
+        w.act(Action::HearSound {
+            which: Which::Leave,
+            group,
+            volume: 0.7,
+        });
+        assert_eq!(w.played.last(), Some(&(sound, 0.7)));
+    }
+
+    // No zero não toca, e o microfone não fica esperando um aviso mudo.
+    let mut w = World::with(at(0.0));
+    w.enter();
+    w.presence(vec![here("ana")]);
+    w.run(2000);
+    w.act(Action::Leave);
+    w.run(2000);
+    assert!(w.played.is_empty(), "{:?}", w.played);
 }
 
 #[test]

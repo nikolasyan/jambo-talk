@@ -20,6 +20,8 @@ struct Pc {
     node: Node,
     // A pasta some quando o teste acaba.
     dir: TempDir,
+    /// As versões do app que os amigos contaram.
+    releases: Arc<Mutex<Vec<u32>>>,
 }
 
 impl Pc {
@@ -60,9 +62,21 @@ impl Pc {
         let code = profile.group_code.clone();
         let (node, mut events) =
             Node::open(store, profile, code, key, endpoint, Timing::default(), None);
-        // Ninguém lê os eventos aqui: só esvazia o canal.
-        tokio::spawn(async move { while events.recv().await.is_some() {} });
-        Self { node, dir }
+        let releases = Arc::<Mutex<Vec<u32>>>::default();
+        let heard = releases.clone();
+        // O resto ninguém lê: só esvazia o canal.
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let CoreEvent::Release(release) = event {
+                    heard.lock().unwrap().push(release);
+                }
+            }
+        });
+        Self {
+            node,
+            dir,
+            releases,
+        }
     }
 
     /// Lê do disco como se o app abrisse de novo.
@@ -225,6 +239,144 @@ async fn perfil_e_sinalizacao_fora_do_limite_sao_recusados_aqui() {
     let to = SecretKey::generate().public().to_z32();
     let payload = "x".repeat(config::MAX_SIGNAL_BYTES + 1);
     assert!(ana.node.send_signal(&to, payload).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quem_manda_mensagens_demais_nao_atrapalha_os_outros() {
+    let ana = Pc::open("Ana", &MemoryLookup::new()).await;
+    let say = |key: &SecretKey, seq, mic| {
+        let presence = crate::wire::Presence {
+            seq,
+            channel: None,
+            mic,
+            cam: false,
+            screen: false,
+        };
+        let bytes = crate::wire::seal(key, &Message::Presence(presence)).unwrap();
+        ana.node.inner.on_message(&bytes, CODE);
+    };
+    let (pest, friend) = (SecretKey::generate(), SecretKey::generate());
+    let mic = |key: &SecretKey| {
+        let id = key.public().to_z32();
+        let members = ana.node.members();
+        members.into_iter().find(|m| m.id == id).map(|m| m.mic)
+    };
+    let start = Instant::now();
+    let heard = (1..=2_000)
+        .filter(|n| {
+            let on = n % 2 == 0;
+            say(&pest, *n, on);
+            mic(&pest) == Some(on)
+        })
+        .count();
+    // Metade das ignoradas coincide com o que já se via. As outras contam a folga e o que voltou
+    // dela enquanto o teste rodava, que depende do PC.
+    let most = 1_100 + 20 * (start.elapsed().as_secs() as usize + 1);
+    assert!(heard < most, "ouviu {heard} de 2000, e o máximo era {most}");
+    say(&friend, 1, true);
+    assert_eq!(mic(&friend), Some(true));
+    // Parou um pouco: volta a valer.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = mic(&pest).unwrap();
+    say(&pest, 2_001, !before);
+    assert_eq!(mic(&pest), Some(!before));
+}
+
+fn photo(width: u16) -> Option<String> {
+    use crate::photo::fake;
+    let image = fake::base64(&fake::jpeg(width, 100));
+    Some(format!("data:image/jpeg;base64,{image}"))
+}
+
+/// Quantos perfis este PC já mandou.
+fn profiles_sent(pc: &Pc) -> usize {
+    pc.node.inner.profiles_sent.load(Ordering::Relaxed)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn o_perfil_so_vai_quando_muda_ou_pra_quem_nao_tem() {
+    let (ana, beto) = connected_pair().await;
+    let shown = |width| ana.sees(&beto).is_some_and(|b| b.avatar == photo(width));
+    let save = |width| beto.node.save_profile("Beto".into(), photo(width));
+    save(9).await.unwrap();
+    wait("a foto chegar", PATIENCE, || shown(9)).await;
+    // Todos sabem pedir, e todos já têm.
+    for pc in [&ana, &beto] {
+        wait("saberem que o outro pede", PATIENCE, || {
+            !pc.node.inner.someone_cannot_ask()
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = profiles_sent(&beto);
+    // Um vizinho que volta não faz a foto sair de novo.
+    let id = ana.node.inner.endpoint.id();
+    beto.node.inner.greet([id].iter()).await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(profiles_sent(&beto), before);
+
+    // A Ana perdeu a mensagem com a foto nova: ela mesma pede.
+    let inner = &beto.node.inner;
+    inner.local.lock().unwrap().profile.avatar = photo(8);
+    inner.announce(false).await;
+    wait("a Ana pedir a foto", PATIENCE, || shown(8)).await;
+    assert_eq!(profiles_sent(&beto), before + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_versao_publicada_chega_nos_amigos_uma_vez_so() {
+    let (ana, beto) = connected_pair().await;
+    let heard = |pc: &Pc| pc.releases.lock().unwrap().clone();
+    assert!(heard(&ana).is_empty(), "sem saber de nenhuma, não conta");
+    let start = Instant::now();
+    beto.node.tell_release(2_003).await;
+    wait("a Ana saber", PATIENCE, || heard(&ana) == [2_003]).await;
+    assert!(start.elapsed() < Duration::from_secs(2), "na hora");
+    // Os anúncios seguintes repetem o número, e a Ana não ouve de novo.
+    for _ in 0..3 {
+        beto.node.inner.announce(false).await;
+    }
+    beto.node.tell_release(2_004).await;
+    wait("a Ana saber da outra", PATIENCE, || {
+        heard(&ana) == [2_003, 2_004]
+    })
+    .await;
+    assert!(heard(&beto).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pra_um_app_antigo_o_perfil_continua_indo_sozinho() {
+    let (ana, beto) = connected_pair().await;
+    wait("a Ana saber que o Beto pede", PATIENCE, || {
+        !ana.node.inner.someone_cannot_ask()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let before = profiles_sent(&ana);
+    // Alguém da 0.2.2: anuncia o que sabe fazer, sem a marca do perfil.
+    let old = SecretKey::generate();
+    let presence = Message::Presence(crate::wire::Presence {
+        seq: 1,
+        channel: None,
+        mic: true,
+        cam: false,
+        screen: false,
+    });
+    let abilities = Message::Abilities(crate::wire::Abilities {
+        seq: 2,
+        items: vec![(crate::wire::ABILITY_MEDIA, 1)],
+    });
+    for message in [presence, abilities] {
+        let bytes = crate::wire::seal(&old, &message).unwrap();
+        ana.node.inner.on_message(&bytes, CODE);
+    }
+    assert!(ana.node.inner.someone_cannot_ask());
+    ana.node.inner.greet([old.public()].iter()).await;
+    wait("o perfil ir sozinho", PATIENCE, || {
+        profiles_sent(&ana) == before + 1
+    })
+    .await;
+    drop(beto);
 }
 
 #[tokio::test(flavor = "multi_thread")]

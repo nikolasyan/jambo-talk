@@ -240,8 +240,8 @@ impl Audio {
         }
     }
 
-    pub fn play(&self, ticket: Ticket, tone: Tone, speaker: Option<String>) {
-        let samples = self.desk.samples(tone);
+    pub fn play(&self, ticket: Ticket, tone: Tone, speaker: Option<String>, volume: f32) {
+        let samples = at_volume(self.desk.samples(tone), volume);
         let number = ticket as u32;
         let in_call = lock(&self.desk.speaker).suits(tone, speaker.as_deref());
         // Fora da lista, o fim do que foi cortado não toca por fora.
@@ -267,6 +267,14 @@ impl Audio {
             self.desk.play_apart(number);
         }
     }
+}
+
+/// O som mais alto ou mais baixo. O guardado fica como é.
+fn at_volume(samples: Arc<[f32]>, volume: f32) -> Arc<[f32]> {
+    if volume == 1.0 {
+        return samples;
+    }
+    samples.iter().map(|s| s * volume).collect()
 }
 
 /// Um som do grupo pronto pra tocar. Sem conseguir, fica o do app.
@@ -634,6 +642,15 @@ mod tests {
         assert_eq!(group.of(Tone::Hear(Which::Enter)), Some(enter));
         group.enter = None;
         assert!(group.of(Tone::Hear(Which::Enter)).is_none(), "o do app");
+    }
+
+    #[test]
+    fn o_volume_muda_o_que_toca_e_nao_o_som_guardado() {
+        let kept: Arc<[f32]> = [0.2, -0.4].into();
+        assert_eq!(*at_volume(kept.clone(), 0.5), [0.1, -0.2]);
+        assert_eq!(*at_volume(kept.clone(), 0.0), [0.0, 0.0]);
+        assert!(Arc::ptr_eq(&at_volume(kept.clone(), 1.0), &kept));
+        assert_eq!(*kept, [0.2, -0.4]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # ADR 0003 — Voz em malha pelo WebRTC
 
-**Estado:** aceita · Sprint 1
+**Estado:** substituída pela 0018 na v0.2.0 · Sprint 1. A malha continua; o WebRTC, não.
 
 ## Contexto
 

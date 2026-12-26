@@ -64,6 +64,16 @@ pub fn describe_link(s: &LinkSample) -> LinkStatus {
             )
         };
     }
+    if s.state == LinkState::MineIsOld {
+        return LinkStatus {
+            can_retry: false,
+            ..status(
+                LinkTone::Bad,
+                "Você precisa atualizar o Jambo Talk",
+                "Essa pessoa está numa versão mais nova, que não conversa com a sua. Abra Ajustes › Sobre e clique em \"Procurar atualizações\".".into(),
+            )
+        };
+    }
     if !s.state.is_up() {
         let tries = match s.attempts {
             0 => String::new(),
@@ -376,11 +386,13 @@ mod tests {
 
     #[test]
     fn quem_precisa_atualizar_nao_adianta_tentar_de_novo() {
-        let old = LinkSample {
-            state: LinkState::NeedsUpdate,
-            ..GOOD
-        };
-        assert_eq!(tone(old), (LinkTone::Bad, false));
+        let mut titles = [LinkState::NeedsUpdate, LinkState::MineIsOld].map(|state| {
+            let old = LinkSample { state, ..GOOD };
+            assert_eq!(tone(old), (LinkTone::Bad, false));
+            describe_link(&old).title
+        });
+        titles.sort();
+        assert_ne!(titles[0], titles[1], "precisa dizer quem é o atrasado");
     }
 
     #[test]

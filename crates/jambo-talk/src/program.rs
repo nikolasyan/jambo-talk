@@ -589,7 +589,8 @@ impl Program {
                 ticket,
                 sound,
                 speaker,
-            } => hands.audio.play(ticket, sound, speaker),
+                volume,
+            } => hands.audio.play(ticket, sound, speaker, volume),
 
             // A qualidade vem logo depois, no `Encode`.
             Effect::OpenCam {
@@ -911,7 +912,8 @@ impl Hands {
                 Ok(updater) => updater.check().await.map_err(|e| e.to_string()),
                 Err(err) => Err(err),
             };
-            let result = result.map(|new| {
+            let result = result.map(|(published, new)| {
+                mail.event(Event::UpdatePublished(published.to_string()));
                 let version = new.as_ref().map(|new| new.version.to_string());
                 *lock(&found) = new;
                 version

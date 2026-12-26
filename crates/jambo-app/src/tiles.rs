@@ -248,7 +248,11 @@ impl App {
     pub fn links_tone(&self) -> LinkTone {
         let mut links = self.call.links.values().filter(|l| l.listed);
         let bad = |l: &Link| {
-            l.attempts > 0 || matches!(l.state, LinkState::Failed(_) | LinkState::NeedsUpdate)
+            let stuck = matches!(
+                l.state,
+                LinkState::Failed(_) | LinkState::NeedsUpdate | LinkState::MineIsOld
+            );
+            l.attempts > 0 || stuck
         };
         if links.clone().any(bad) {
             LinkTone::Bad

@@ -128,6 +128,11 @@ pub const ALL: &[Scene] = &[
         w.act(Action::ToggleMute);
         w
     }),
+    ("chamada-versao-velha-aqui", || {
+        let mut w = call();
+        w.link("leo", LinkState::MineIsOld, 0);
+        w
+    }),
     ("chamada-versao-velha", || {
         let mut w = call();
         w.link("leo", LinkState::NeedsUpdate, 0);

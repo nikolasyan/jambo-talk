@@ -3,7 +3,7 @@
 
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         Mutex,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -20,10 +20,11 @@ use crate::{
     clock,
     config::GOODBYE_MS,
     error::Result,
+    flood::{Flood, Verdict},
     media::{self, Media},
     neighbors::Neighbors,
     parts::{self, Inbox, Key, Kind, Outbox, Part},
-    presence::PresenceBook,
+    presence::{short_id, PresenceBook},
     sounds::GroupSounds,
     store::{KnownMembers, SavedGroup, SavedProfile, Store},
     views::{
@@ -71,6 +72,50 @@ impl Twin {
             last.saturating_duration_since(first) >= TWIN_SURE
                 && now.saturating_duration_since(last) < TWIN_GONE
         })
+    }
+}
+
+/// Quanto esperar quem chegou dizer se sabe pedir o perfil, antes de mandar sozinho.
+const GREET_MS: u64 = 1_500;
+/// Quem pede logo depois de o perfil sair ainda vai receber esse.
+const JUST_SENT_MS: u64 = 1_000;
+/// Um envio serve a todos que pedem nesse tempo.
+const PROFILE_EVERY_MS: u64 = 3_000;
+
+/// Quando mandar o próprio nome e a foto sem que tenham mudado. A foto pesa bem mais que o resto
+/// e passa pela mesma internet da voz.
+#[derive(Debug, Default)]
+pub(super) struct ProfileTurn {
+    sent_at: Option<u64>,
+    wanted: bool,
+    /// Quem chegou, e quando já deveria ter dito se sabe pedir.
+    arrived: Vec<(String, u64)>,
+}
+
+impl ProfileTurn {
+    fn sent(&mut self, now: u64) {
+        (self.sent_at, self.wanted) = (Some(now), false);
+    }
+
+    fn ask(&mut self, now: u64) {
+        self.wanted |= self.sent_at.is_none_or(|at| now >= at + JUST_SENT_MS);
+    }
+
+    fn greet(&mut self, who: String, now: u64) {
+        self.arrived.retain(|(id, _)| *id != who);
+        self.arrived.push((who, now + GREET_MS));
+        // O que saiu antes não chegou em quem acabou de conectar.
+        self.sent_at = None;
+    }
+
+    /// É hora de mandar? `can_ask` diz se uma pessoa sabe pedir.
+    fn is_due(&mut self, now: u64, can_ask: impl Fn(&str) -> bool) -> bool {
+        self.arrived.retain(|(who, until)| {
+            let waiting = now < *until;
+            self.wanted |= !waiting && !can_ask(who);
+            waiting
+        });
+        self.wanted && self.sent_at.is_none_or(|at| now >= at + PROFILE_EVERY_MS)
     }
 }
 
@@ -124,6 +169,14 @@ pub(super) struct Inner {
     /// O que falta mandar e o que está chegando, em pedaços.
     pub(super) outbox: Mutex<Outbox>,
     pub(super) inbox: Mutex<Inbox>,
+    pub(super) profile_turn: Mutex<ProfileTurn>,
+    /// A versão do app que este PC viu publicada. Zero é nenhuma ainda.
+    pub(super) release: AtomicU32,
+    /// Quanto cada pessoa ainda pode mandar.
+    pub(super) flood: Mutex<Flood>,
+    /// Num teste, quantas vezes o perfil saiu.
+    #[cfg(test)]
+    pub(super) profiles_sent: AtomicUsize,
     pub(super) router: Router,
     pub(super) media: Media,
     /// Num teste, quem acha os outros no lugar da DHT.
@@ -174,7 +227,7 @@ impl Inner {
             if self.is_closed() {
                 return;
             }
-            let Some(name) = local.profile.name.clone() else {
+            let Some(name) = local.profile.name.as_deref() else {
                 return;
             };
             let mut messages = vec![self.presence_of(&local)];
@@ -183,26 +236,48 @@ impl Inner {
             let mut items = vec![
                 (wire::ABILITY_BANNER, mark(banner)),
                 (wire::ABILITY_MOTION, mark(local.profile.motion.as_deref())),
+                (
+                    wire::ABILITY_PROFILE,
+                    parts::profile_mark(name, local.profile.avatar.as_deref()),
+                ),
             ];
             if self.media.shared().is_enabled() {
                 items.push((wire::ABILITY_MEDIA, media::VERSION));
+            }
+            let release = self.release.load(Ordering::Relaxed);
+            if release != 0 {
+                items.push((wire::ABILITY_RELEASE, release));
             }
             messages.push(Message::Abilities(Abilities {
                 seq: self.next_seq(),
                 items,
             }));
             if with_profile {
-                messages.push(Message::Profile(Profile {
-                    seq: self.next_seq(),
-                    name,
-                    avatar: local.profile.avatar.clone(),
-                }));
+                messages.extend(self.profile_message(&local));
             }
             messages
         };
         for message in &messages {
             self.broadcast(message).await;
         }
+    }
+
+    /// O nome e a foto de agora, já contando como mandados.
+    fn profile_message(&self, local: &Local) -> Option<Message> {
+        let name = local.profile.name.clone()?;
+        self.profile_turn.lock().unwrap().sent(self.steady_ms());
+        #[cfg(test)]
+        self.profiles_sent.fetch_add(1, Ordering::Relaxed);
+        Some(Message::Profile(Profile {
+            seq: self.next_seq(),
+            name,
+            avatar: local.profile.avatar.clone(),
+        }))
+    }
+
+    /// O perfil precisa ir de tempos em tempos, porque alguém não sabe pedir?
+    pub(super) fn someone_cannot_ask(&self) -> bool {
+        self.book.lock().unwrap().someone_cannot_ask()
     }
 
     /// O anúncio de presença do estado atual. Pede o estado já travado pra
@@ -353,9 +428,6 @@ impl Inner {
         }
     }
 
-    /// Sem resposta dos servidores de hora, vale a de um amigo: o número de
-    /// sequência da presença nasce do relógio dele. Dois PCs com a mesma hora
-    /// errada é bem mais raro que uma rede que barra o SNTP.
     /// Uma presença assinada com a minha chave. Acima do último número que saiu daqui, só pode
     /// ser de outro PC.
     fn hear_myself(&self, seq: u64) {
@@ -364,6 +436,9 @@ impl Inner {
         }
     }
 
+    /// Sem resposta dos servidores de hora, vale a de um amigo: o número de
+    /// sequência da presença nasce do relógio dele. Dois PCs com a mesma hora
+    /// errada é bem mais raro que uma rede que barra o SNTP.
     fn compare_clock(&self, their_seq: u64) {
         if self.report.lock().unwrap().clock != CheckState::Pending {
             return;
@@ -437,6 +512,13 @@ impl Inner {
         }
         let left = || self.group_code.lock().unwrap().as_deref() != Some(code);
         let now = self.steady_ms();
+        let verdict = self.flood.lock().unwrap().hear(key, bytes.len(), now);
+        if verdict == Verdict::TooMuch {
+            tracing::warn!(de = %short_id(&from), "mensagens demais, ignorando até parar");
+        }
+        if verdict != Verdict::Fine {
+            return;
+        }
         match message {
             Message::Presence(presence) => {
                 self.compare_clock(presence.seq);
@@ -472,11 +554,23 @@ impl Inner {
                 }
                 self.media
                     .heard_version(&from, theirs.get(wire::ABILITY_MEDIA));
+                if let Some(release) = theirs.get(wire::ABILITY_RELEASE) {
+                    let new = {
+                        let mut book = self.book.lock().unwrap();
+                        !left() && book.hear_release(&from, release)
+                    };
+                    if new {
+                        let _ = self.events.send(CoreEvent::Release(release));
+                    }
+                }
                 let banner = theirs.get(wire::ABILITY_BANNER);
                 let motion = theirs.get(wire::ABILITY_MOTION);
+                let profile = theirs.get(wire::ABILITY_PROFILE);
                 let changed = {
                     let mut book = self.book.lock().unwrap();
-                    !left() && book.hear_marks(&from, banner, motion)
+                    !left()
+                        && (book.hear_marks(&from, banner, motion)
+                            | book.hear_profile_mark(&from, profile))
                 };
                 if changed {
                     self.remember(&from);
@@ -495,6 +589,11 @@ impl Inner {
                     bytes: piece.bytes,
                 };
                 self.hear_part(part, now);
+            }
+            Message::Want(want) if want.kind == wire::WANT_PROFILE => {
+                if want.to == *self.key.public().as_bytes() && !left() {
+                    self.profile_turn.lock().unwrap().ask(now);
+                }
             }
             Message::Want(want) => {
                 let Some(kind) = Kind::from_number(want.kind) else {
@@ -598,11 +697,36 @@ impl Inner {
         }
     }
 
-    /// O que mandar agora: no máximo um pedaço e um pedido. Chamado de tempos em tempos.
+    /// O perfil, se alguém precisa dele agora, e o pedido do perfil de uma pessoa.
+    fn next_profiles(&self, now: u64) -> impl Iterator<Item = Message> {
+        // Uma tranca por vez: o `local` vem sempre antes do `profile_turn`.
+        let due = {
+            let book = self.book.lock().unwrap();
+            let mut turn = self.profile_turn.lock().unwrap();
+            turn.is_due(now, |who| book.asks_for_profiles(who))
+        };
+        let mine = due.then(|| self.profile_message(&self.local.lock().unwrap()));
+        let ask = self.book.lock().unwrap().next_profile_ask(now);
+        let ask = ask.map(|(to, mark)| {
+            Message::Want(Want {
+                seq: self.next_seq(),
+                to,
+                kind: wire::WANT_PROFILE,
+                mark,
+                first: 0,
+                end: 1,
+            })
+        });
+        mine.flatten().into_iter().chain(ask)
+    }
+
+    /// O que mandar agora: no máximo um pedaço, um perfil e um pedido de cada. Chamado de tempos
+    /// em tempos.
     pub(super) fn next_parts(&self) -> Vec<Message> {
         if self.neighbors.load(Ordering::Relaxed) == 0 {
             // Quem pediu saiu, e pede de novo quando voltar.
             self.outbox.lock().unwrap().clear();
+            *self.profile_turn.lock().unwrap() = ProfileTurn::default();
             return Vec::new();
         }
         let part = self.outbox.lock().unwrap().next(|key| self.content(key));
@@ -617,6 +741,7 @@ impl Inner {
             })
         });
         let now = self.steady_ms();
+        let profiles = self.next_profiles(now);
         let free = self.inbox.lock().unwrap().is_free(now);
         let ask = free.then(|| {
             let mut needs = self.book.lock().unwrap().needs();
@@ -633,7 +758,7 @@ impl Inner {
                 end: ask.end,
             })
         });
-        piece.into_iter().chain(want).collect()
+        profiles.chain(piece).chain(want).collect()
     }
 
     /// Guarda o perfil de um membro, pra mostrar mesmo offline.
@@ -873,10 +998,14 @@ impl Inner {
         });
     }
 
-    /// Conta tudo pra quem acabou de chegar, que ainda não sabe nosso nome
-    /// nem os canais.
-    pub(super) async fn greet(&self) {
-        self.announce(true).await;
+    /// Conta tudo pra quem acabou de chegar, que ainda não sabe os canais nem se o nosso perfil
+    /// mudou. O perfil só vai a quem pedir, ou sozinho se a pessoa não souber pedir.
+    pub(super) async fn greet<'a>(&self, who: impl Iterator<Item = &'a PublicKey>) {
+        let now = self.steady_ms();
+        for who in who {
+            self.profile_turn.lock().unwrap().greet(who.to_z32(), now);
+        }
+        self.announce(false).await;
         self.announce_group().await;
         self.announce_sounds().await;
     }
@@ -932,5 +1061,33 @@ mod tests {
         assert!(!twin.is_here(at(86)), "fechou");
         twin.hear(at(90), 200);
         assert!(!twin.is_here(at(90)), "começa a contar de novo");
+    }
+
+    #[test]
+    fn um_envio_serve_a_todos_que_pedem_e_quem_chega_depois_nao_fica_sem() {
+        let mut turn = ProfileTurn::default();
+        let everyone = |_: &str| true;
+        assert!(!turn.is_due(0, everyone));
+        // Saiu quando não havia ninguém. Quem conecta em seguida pede, e é atendido na hora.
+        turn.sent(10_000);
+        turn.greet("bia".into(), 10_200);
+        turn.ask(10_500);
+        assert!(turn.is_due(10_500, everyone));
+        turn.sent(10_500);
+        // Quem pede logo depois já vai receber esse; mais tarde, o próximo espera um pouco.
+        turn.ask(11_000);
+        assert!(!turn.is_due(20_000, everyone));
+        turn.sent(20_000);
+        turn.ask(21_500);
+        assert!(!turn.is_due(22_000, everyone));
+        assert!(turn.is_due(23_000, everyone));
+        turn.sent(23_000);
+
+        // Pra quem não sabe pedir, vai sozinho, depois de dar tempo de ela dizer que sabe.
+        turn.greet("leo".into(), 40_000);
+        assert!(!turn.is_due(41_000, |_| false));
+        assert!(turn.is_due(41_500, |_| false));
+        turn.sent(41_500);
+        assert!(!turn.is_due(60_000, |_| false), "uma vez só");
     }
 }

@@ -145,6 +145,7 @@ fn som_e_rede_respondem_com_o_mesmo_numero() {
             ticket,
             sound,
             speaker: None,
+            volume: 1.0,
         });
     }
     for ticket in [81, 80, 82] {
@@ -158,6 +159,7 @@ fn som_e_rede_respondem_com_o_mesmo_numero() {
         ticket: 83,
         sound: Sound::Test,
         speaker: None,
+        volume: 1.0,
     });
     bench.ask(Effect::CloseSpeaker { ask: 73 });
     bench.event("som com a saída fechando", |e| {

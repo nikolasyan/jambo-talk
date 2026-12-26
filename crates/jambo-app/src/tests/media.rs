@@ -213,6 +213,19 @@ fn quem_precisa_atualizar_aparece_com_o_aviso_ate_atualizar() {
 }
 
 #[test]
+fn quando_o_atrasado_sou_eu_o_aviso_e_pra_mim() {
+    let mut w = World::new();
+    w.enter();
+    w.presence(vec![here("ana"), here("bia")]);
+    w.up(&["ana"]);
+    w.link("bia", LinkState::MineIsOld);
+    assert!(w.app.call.old.is_empty());
+    assert_eq!(w.alerts(), [ProblemId::MyOldVersion]);
+    w.link("bia", LinkState::Direct);
+    assert!(w.alerts().is_empty());
+}
+
+#[test]
 fn a_ligacao_que_volta_fica_sabendo_de_tudo_de_novo() {
     let mut w = World::new();
     w.enter();

@@ -21,6 +21,18 @@ use crate::{
     wire::{Presence, Profile},
 };
 
+/// Quanto esperar por um perfil que já pode estar a caminho, antes de pedir.
+const PROFILE_GRACE_MS: u64 = 500;
+
+/// Quanto esperar pra pedir de novo pela primeira vez: o pedido pode ter se perdido.
+const PROFILE_SOON_MS: u64 = 3_000;
+
+/// Quanto esperar daí em diante. Aumenta a cada pedido sem resposta.
+const PROFILE_AGAIN_MS: u64 = 10_000;
+
+/// Quantas vezes [`PROFILE_AGAIN_MS`], no máximo.
+const MAX_PROFILE_WAITS: u64 = 30;
+
 #[derive(Debug, Clone, Default)]
 struct Entry {
     name: Option<String>,
@@ -29,6 +41,14 @@ struct Entry {
     banner_marks: Marks,
     motion: Option<Blob>,
     motion_marks: Marks,
+    /// Do nome e da foto. Sem marca anunciada, o app dela é antigo.
+    profile_marks: Marks,
+    /// Desde quando falta o perfil ou, já pedido, quando foi; e quantas vezes foi pedido.
+    profile_asked: Option<(u64, u64)>,
+    /// O perfil já foi conferido desde que a pessoa chegou.
+    noted: bool,
+    /// A versão do app que ela diz que saiu.
+    release: u32,
     presence: Option<Presence>,
     presence_seq: u64,
     profile_seq: u64,
@@ -70,6 +90,14 @@ impl Entry {
         }
     }
 
+    /// Quem chega agora ainda não anunciou nada, e pode ter trocado de versão.
+    fn start_over(&mut self) {
+        self.profile_seq = 0;
+        self.noted = false;
+        self.profile_marks.told = 0;
+        self.profile_asked = None;
+    }
+
     /// A animação guardada, se ainda é a da foto de agora.
     fn live_motion(&self) -> Option<Blob> {
         let Marks { held, told } = self.motion_marks;
@@ -93,14 +121,20 @@ impl PresenceBook {
             .map(|(id, m)| {
                 let banner = m.banner.clone().filter(|b| config::is_valid_banner(b));
                 let motion = m.motion.clone().filter(|m| motion::is_valid(m));
+                let name = names::fit(&m.name);
+                // Pode ser de uma versão que conferia menos.
+                let avatar = m.avatar.clone().filter(|a| config::is_valid_avatar(a));
                 let entry = Entry {
+                    profile_marks: Marks {
+                        held: parts::profile_mark(&name, avatar.as_deref()),
+                        told: 0,
+                    },
                     banner_marks: Marks::of(banner.as_deref().map(str::as_bytes)),
                     banner,
                     motion_marks: Marks::of(motion.as_deref()),
                     motion,
-                    name: Some(names::fit(&m.name)),
-                    // Pode ser de uma versão que conferia menos.
-                    avatar: m.avatar.clone().filter(|a| config::is_valid_avatar(a)),
+                    name: Some(name),
+                    avatar,
                     last_seen_ms: m.last_seen_ms,
                     ..Entry::default()
                 };
@@ -150,7 +184,7 @@ impl PresenceBook {
         if !entry.online {
             // Chegou agora: um perfil que veio antes (atrasado, de outra vez
             // que o app estava aberto) não pode barrar os novos.
-            entry.profile_seq = 0;
+            entry.start_over();
         }
         let changed = !entry.online || entry.presence.as_ref() != Some(&presence_state(&presence));
         entry.presence_seq = presence.seq;
@@ -171,10 +205,11 @@ impl PresenceBook {
         if profile.seq <= entry.profile_seq {
             return false;
         }
-        let changed = entry.profile_seq == 0
+        let changed = !std::mem::replace(&mut entry.noted, true)
             || entry.name.as_deref() != Some(profile.name.as_str())
             || entry.avatar != profile.avatar;
         entry.profile_seq = profile.seq;
+        entry.profile_marks.held = parts::profile_mark(&profile.name, profile.avatar.as_deref());
         entry.name = Some(profile.name);
         entry.avatar = profile.avatar;
         entry.heard_at_ms = now_ms;
@@ -205,6 +240,69 @@ impl PresenceBook {
             changed |= before != entry.live_motion().is_some();
         }
         changed
+    }
+
+    /// Anota a marca do nome e da foto. `None` é um app que não tem isso. Como no
+    /// [`apply_profile`](Self::apply_profile), devolve `true` na primeira vez que o perfil
+    /// guardado confere desde que a pessoa chegou.
+    pub fn hear_profile_mark(&mut self, id: &str, mark: Option<u32>) -> bool {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return false;
+        };
+        let told = mark.unwrap_or(0);
+        if entry.profile_marks.told != told {
+            entry.profile_asked = None;
+        }
+        entry.profile_marks.told = told;
+        let checked = told != 0 && !entry.profile_marks.missing();
+        checked && entry.online && !std::mem::replace(&mut entry.noted, true)
+    }
+
+    /// Anota a versão do app que essa pessoa diz que saiu. Devolve `true` se é outra: cada um
+    /// repete a sua a cada poucos segundos.
+    pub fn hear_release(&mut self, id: &str, release: u32) -> bool {
+        let entry = self.entries.get_mut(id);
+        entry.is_some_and(|entry| std::mem::replace(&mut entry.release, release) != release)
+    }
+
+    /// Essa pessoa sabe pedir o perfil que falta?
+    pub fn asks_for_profiles(&self, id: &str) -> bool {
+        let entry = self.entries.get(id);
+        entry.is_some_and(|entry| entry.profile_marks.told != 0)
+    }
+
+    /// Há alguém online que não sabe pedir o perfil? Pra essa pessoa ele precisa ir sozinho.
+    pub fn someone_cannot_ask(&self) -> bool {
+        let mut online = self.entries.values().filter(|entry| entry.online);
+        online.any(|entry| entry.profile_marks.told == 0)
+    }
+
+    /// De quem pedir o perfil agora, e a marca dele. Um por vez, pra quem chega num grupo cheio
+    /// não receber todas as fotos juntas.
+    pub fn next_profile_ask(&mut self, now_ms: u64) -> Option<([u8; 32], u32)> {
+        let mut best: Option<(&String, &mut Entry)> = None;
+        for (id, entry) in &mut self.entries {
+            if !entry.online || !entry.profile_marks.missing() {
+                entry.profile_asked = None;
+                continue;
+            }
+            let (at, times) = *entry.profile_asked.get_or_insert((now_ms, 0));
+            let wait = match times {
+                0 => PROFILE_GRACE_MS,
+                1 => PROFILE_SOON_MS,
+                n => PROFILE_AGAIN_MS * (n - 1).min(MAX_PROFILE_WAITS),
+            };
+            let order = |entry: &Entry| entry.profile_asked.map(|(at, times)| (times, at));
+            let first = best.as_ref().is_none_or(|(_, b)| order(entry) < order(b));
+            if now_ms >= at + wait && first {
+                best = Some((id, entry));
+            }
+        }
+        let (id, entry) = best?;
+        let times = entry.profile_asked.map_or(0, |(_, times)| times);
+        entry.profile_asked = Some((now_ms, times + 1));
+        let to = PublicKey::from_z32(id).ok()?;
+        Some((*to.as_bytes(), entry.profile_marks.told))
     }
 
     /// O que falta de quem está online, e quem tem.
@@ -289,7 +387,7 @@ impl PresenceBook {
                 entry.online = false;
                 entry.presence = None;
                 entry.presence_seq = 0;
-                entry.profile_seq = 0;
+                entry.start_over();
                 changed = true;
             }
         }
@@ -576,6 +674,60 @@ mod tests {
         assert_eq!(book.needs().len(), 2);
         book.expire(1_000_000);
         assert!(book.needs().is_empty());
+    }
+
+    #[test]
+    fn so_pede_o_perfil_que_mudou_e_um_por_vez() {
+        let id = |seed| iroh::SecretKey::from_bytes(&[seed; 32]).public().to_z32();
+        let key = |id: &str| *PublicKey::from_z32(id).unwrap().as_bytes();
+        let (bia, leo) = (id(1), id(2));
+        let saved = |name: &str| KnownMember {
+            name: name.into(),
+            avatar: None,
+            banner: None,
+            motion: None,
+            last_seen_ms: 1,
+        };
+        let known = KnownMembers::from([(bia.clone(), saved("Bia")), (leo.clone(), saved("Leo"))]);
+        let mut book = PresenceBook::from_known(&known);
+        let mark = |name| Some(parts::profile_mark(name, None));
+        for who in [&bia, &leo] {
+            book.apply_presence(who, presence(1, None), 0);
+            assert!(!book.asks_for_profiles(who));
+        }
+        assert!(book.someone_cannot_ask());
+        // O que está no disco confere: conta como vista, uma vez, e nada é pedido.
+        assert!(book.hear_profile_mark(&bia, mark("Bia")));
+        assert!(!book.hear_profile_mark(&bia, mark("Bia")));
+        assert!(book.someone_cannot_ask(), "falta saber do Leo");
+        assert!(book.hear_profile_mark(&leo, mark("Leo")));
+        assert!(!book.someone_cannot_ask());
+        assert_eq!(book.next_profile_ask(60_000), None);
+
+        // Os dois trocaram: dá um tempo pro perfil chegar sozinho, e pede um de cada vez.
+        let new = [(&bia, mark("Beatriz")), (&leo, mark("Leonardo"))];
+        for (who, mark) in new {
+            assert!(!book.hear_profile_mark(who, mark));
+        }
+        assert_eq!(book.next_profile_ask(100_000), None);
+        let mut asked = [100_500, 100_501].map(|now| book.next_profile_ask(now).unwrap());
+        asked.sort();
+        let mut all = new.map(|(who, mark)| (key(who), mark.unwrap()));
+        all.sort();
+        assert_eq!(asked, all);
+        assert_eq!(book.next_profile_ask(100_502), None);
+        // Um chegou. O outro é pedido de novo, cada vez mais devagar.
+        assert!(book.apply_profile(&bia, profile(5, "Beatriz"), 101_000));
+        for (early, due) in [(103_000, 104_000), (113_000, 114_000), (133_000, 134_000)] {
+            assert_eq!(book.next_profile_ask(early), None);
+            assert_eq!(book.next_profile_ask(due).unwrap().0, key(&leo));
+        }
+
+        // Reabriu com um app antigo: não se pede nada, e o perfil volta a ir sozinho.
+        assert!(book.expire(200_000));
+        book.apply_presence(&leo, presence(1, None), 201_000);
+        assert!(book.someone_cannot_ask() && !book.asks_for_profiles(&leo));
+        assert_eq!(book.next_profile_ask(300_000), None);
     }
 
     #[test]

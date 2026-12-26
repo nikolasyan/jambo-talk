@@ -257,9 +257,10 @@ impl Net {
     /// O que eu conto pra essa pessoa. `talking` e `viewing` são os mesmos pra todas.
     pub fn tell(&self, to: &str, state: &PeerState) {
         self.with(|media| {
-            media.set_activity(state.talking, &state.viewing)?;
+            // Os pedidos de vídeo primeiro: nada do resto pode impedir que eles saiam.
             media.watch(to, VideoTrack::Camera, state.wants_cam)?;
-            media.watch(to, VideoTrack::Screen, state.wants_screen)
+            media.watch(to, VideoTrack::Screen, state.wants_screen)?;
+            media.set_activity(state.talking, &state.viewing)
         });
     }
 
@@ -414,6 +415,7 @@ fn state(state: media::LinkState) -> LinkState {
         media::LinkState::Relayed => LinkState::Relayed,
         media::LinkState::Reconnecting => LinkState::Reconnecting,
         media::LinkState::NeedsUpdate => LinkState::NeedsUpdate,
+        media::LinkState::MineIsOld => LinkState::MineIsOld,
         media::LinkState::Failed(why) => LinkState::Failed(match why {
             // Foi a pessoa que pediu: não é uma falha.
             Why::Retried => return LinkState::Reconnecting,
@@ -513,6 +515,10 @@ async fn run(node: &Node, cmd: NodeCmd) -> Result<NodeReply, String> {
         NodeCmd::RenameGroup(name) => node.rename_group(name).await.map(done),
         NodeCmd::Recheck => {
             node.recheck();
+            Ok(NodeReply::Done)
+        }
+        NodeCmd::TellRelease(release) => {
+            node.tell_release(release).await;
             Ok(NodeReply::Done)
         }
     };

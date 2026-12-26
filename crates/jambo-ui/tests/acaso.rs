@@ -111,7 +111,11 @@ fn action(dice: &mut Dice) -> Action {
     let kind = dice.pick(&[Video::Cam, Video::Screen]);
     let of = dice.pick(&[SoundOf::Voice, SoundOf::Screen]);
     match dice.below(23) {
-        22 => Action::HearGroupSound(dice.pick(&Which::ALL)),
+        22 => Action::HearSound {
+            which: dice.pick(&Which::ALL),
+            group: true,
+            volume: 1.0,
+        },
         0 | 1 => Action::Join(channel),
         2 => Action::Leave,
         3 => Action::ToggleMute,
@@ -249,6 +253,7 @@ fn outside(w: &mut World, dice: &mut Dice) -> String {
                 LinkState::Connecting,
                 LinkState::Direct,
                 LinkState::NeedsUpdate,
+                LinkState::MineIsOld,
                 LinkState::Failed(LinkFailure::Unreachable),
                 LinkState::Failed(LinkFailure::OpenElsewhere),
             ]);
