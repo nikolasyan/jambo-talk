@@ -143,3 +143,12 @@ O item 7 já foi conferido na chamada; os outros esperam a próxima.
 - Agora ele tenta 4 vezes, em 7 segundos, depois de soltar microfone, câmera e tela. Se nem assim der, a caixa conta o
   motivo do Windows e o que fazer.
 - **Onde:** `crates/jambo-talk/src/comeback.rs`.
+
+## Captura presa uma vez, no teste (25/12/2026)
+
+- **O quê:** `jambo-video/tests/janela.rs` travou 1 vez em cerca de 190, com o processador lotado de propósito, depois
+  de a janela mudar de tamanho. Não se repetiu em 90 rodadas marcadas nem em 150 reaberturas seguidas com miniaturas.
+- **O que se sabe:** parou esperando o Windows, sem gastar processador. A etapa exata não foi vista.
+- **No app:** a captura roda numa thread só dela, então a voz e as telas seguem; a transmissão ficaria congelada até a
+  pessoa parar e compartilhar de novo.
+- **Falta:** se acontecer numa chamada, o "Exportar diagnóstico" de quem compartilhava.
