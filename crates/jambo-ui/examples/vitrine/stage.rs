@@ -2,7 +2,7 @@
 //! janela de verdade.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -28,6 +28,10 @@ use jambo_ui::{theme, Local, Message};
 
 use super::world::World;
 
+/// Um desenho por vez. Sem placa de vídeo, o desenhista por software do Windows cai de vez em quando
+/// com dois juntos (0xc0000005 no GitHub, em 25/12/2026). O app tem uma janela só.
+static TURN: Mutex<()> = Mutex::new(());
+
 pub struct Stage {
     renderer: iced::Renderer,
     cache: Cache,
@@ -35,11 +39,14 @@ pub struct Stage {
     pub cursor: mouse::Cursor,
     /// O que pôr em volta da tela na hora de desenhar. Os testes usam.
     pub wrap: fn(iced::Element<'_, Message>) -> iced::Element<'_, Message>,
+    /// Por último: a vez só passa depois de o desenho se desfazer.
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl Stage {
     /// `None` se este PC não tem placa que sirva.
     pub fn new(size: Size) -> Option<Self> {
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         for font in theme::fonts() {
             let system = iced::advanced::graphics::text::font_system();
             system.write().ok()?.load_font(font.into());
@@ -51,6 +58,7 @@ impl Stage {
             size,
             cursor: mouse::Cursor::Unavailable,
             wrap: |view| view,
+            _turn: turn,
         })
     }
 
