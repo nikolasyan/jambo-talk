@@ -11,6 +11,12 @@
 //! mais ou menos o dobro do que está sendo usado, então ficar abaixo dela sem experimentar
 //! prenderia a imagem na leve pra sempre.
 //!
+//! Enquanto nada reclamou, sobe rápido: quem abre uma tela não espera 20 segundos pela imagem boa.
+//! Quem segura a voz numa subida dessas é o `jambo-core`, que solta o vídeo no ritmo da banda.
+//!
+//! Quem chega depois não puxa a imagem dos outros pro fundo: entra na boa com o que já saía pra
+//! todos dividido por igual, e daí sobem juntos. A soma não aumenta nessa hora.
+//!
 //! Deu fila, desce na hora. Se foi logo depois de subir, aquele é o teto por um tempo, que
 //! dobra a cada vez: assim não fica trocando sem parar. Várias pessoas saem pela mesma
 //! internet, e a fila dela aparece em todas: todas descem juntas. A internet fraca de um só
@@ -42,6 +48,9 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// Um passo por segundo, de 13%: passando do que cabe, a voz atrasa pouco e por pouco tempo.
 const STEP: Duration = Duration::from_secs(1);
 const GROW: f64 = 1.13;
+/// Sem fila, perda nem queda há `CLEAN`, sobe assim.
+const FAST: f64 = 1.5;
+const CLEAN: Duration = Duration::from_secs(600);
 /// Voltando de um engasgo, até 70% do que já cabia, não há o que descobrir: sobe mais rápido.
 const REGROW: f64 = 1.25;
 const KNOWN: f64 = 0.7;
@@ -322,6 +331,8 @@ struct Pace {
     bps: f64,
     /// O que está sendo gasto.
     cost: u64,
+    /// O que está recebendo.
+    sends: Sends,
     /// A última medida já contada.
     seen: Option<Duration>,
     /// Desde quando não há fila nem perda.
@@ -362,6 +373,7 @@ impl Pace {
         Self {
             bps: VOICE as f64,
             cost: VOICE,
+            sends: Sends::default(),
             seen: None,
             good: None,
             raised: None,
@@ -404,6 +416,12 @@ impl Pace {
     /// Com mais gente recebendo, quem já não aguentou só volta com folga.
     fn careful(&self, room: &Room) -> bool {
         self.tight && !room.alone
+    }
+
+    /// Nada reclamou desta internet há um bom tempo.
+    fn is_clean(&self, now: Duration) -> bool {
+        let recent = |at: Option<Duration>| at.is_some_and(|at| now < at + CLEAN);
+        !self.weak && self.ceiling.is_none() && !recent(self.bad) && !recent(self.fell)
     }
 
     /// Se é a internet que não deixa gastar `need` com ela.
@@ -500,6 +518,8 @@ impl Pace {
         let above = cuts.filter(|need| *need > self.cost).min();
         let grow = if self.bps < self.held * KNOWN {
             REGROW
+        } else if self.is_clean(now) && !recent(room.fell, CLEAN) {
+            FAST
         } else {
             GROW
         };
@@ -668,6 +688,9 @@ impl Budget {
             let (cut, rates) = ask.fit(pace.bps, careful);
             fits.insert(id, (ask, cut, rates));
         }
+        for kind in [Video::Screen, Video::Cam] {
+            self.welcome(&mut fits, kind, now);
+        }
         // A boa primeiro: quem não alcança a taxa dela cai pra leve.
         let mut rates = Rates::new();
         let mut stuck: BTreeMap<&PeerId, u64> = BTreeMap::new();
@@ -722,6 +745,7 @@ impl Budget {
                 pace.raised = Some(now);
             }
             pace.cost = cost;
+            pace.sends = now_ask.sends(*cut);
             let since = pace.stuck.map_or(now, |(_, since)| since);
             pace.stuck = stuck.get(*id).map(|need| (*need, since));
             let less = cost < ask.full(0);
@@ -765,6 +789,51 @@ impl Budget {
             plans.insert((*id).clone(), plan);
         }
         plans
+    }
+
+    /// Quem chega agora na boa entra com o que já saía pra todos dividido por igual. Entrando na
+    /// taxa mais baixa, que é onde a subida dele está, a imagem de quem já via cairia com ele.
+    fn welcome(
+        &mut self,
+        fits: &mut BTreeMap<&PeerId, (Ask, Cut, Rates)>,
+        kind: Video,
+        now: Duration,
+    ) {
+        let good = (kind, Level::Good);
+        let (mut new, mut sum, mut people, mut least) = (Vec::new(), 0, 0, u64::MAX);
+        for (id, (.., rates)) in fits.iter() {
+            let (Some(rate), Some(pace)) = (rates.get(&good), self.people.get(*id)) else {
+                continue;
+            };
+            let level = match kind {
+                Video::Cam => pace.sends.cam,
+                Video::Screen => pace.sends.screen,
+            };
+            let before = self.rates.get(&(kind, level)).copied().unwrap_or(0);
+            if level == Level::Good {
+                least = least.min(*rate);
+            } else if pace.is_clean(now) && pace.band.is_none() {
+                new.push(*id);
+            } else {
+                continue;
+            }
+            sum += before;
+            people += 1;
+        }
+        if least == u64::MAX {
+            return; // Ninguém via ainda: sobem juntos, de baixo.
+        }
+        let share = (sum / people).min(least);
+        for id in new {
+            let (Some((ask, cut, rates)), Some(pace)) = (fits.get_mut(id), self.people.get_mut(id))
+            else {
+                continue;
+            };
+            if rates.get(&good).is_some_and(|rate| *rate < share) {
+                rates.insert(good, share);
+                pace.bps = pace.bps.max(ask.cost(*cut, rates) as f64);
+            }
+        }
     }
 
     /// A taxa de uma compressão, que é uma só pra todos que recebem ela: a menor entre os que

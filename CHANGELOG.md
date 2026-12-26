@@ -13,6 +13,10 @@ Conversa com as 0.2 anteriores normalmente.
   Wi-Fi ruim ou 4G. O app contava parte deles como perdidos, achava que a internet estava cheia e baixava a imagem
   até o fundo. Agora só conta como perdido o que não chegou mesmo. Vale pra quem manda a imagem: quem
   compartilha precisa estar nesta versão.
+- A tela e a câmera ficam boas bem mais rápido quando a internet dá conta: a tela em 1080p sai do 480p em uns 4 s,
+  e não 11, e chega na qualidade inteira em uns 8 s, e não 22. Também vale pra quem manda a imagem (ADR 0023).
+- Mais um amigo abrindo a sua tela não derruba mais a imagem de quem já via. Antes ela caía pra um quarto da
+  qualidade e levava uns 10 s pra voltar. Agora perde no máximo metade, por até 3 s, no mesmo tamanho.
 
 ## [0.2.3] — 2026-12-26
 

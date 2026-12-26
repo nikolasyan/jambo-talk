@@ -61,6 +61,9 @@ entra no meio também começa por um quadro-chave. Pedidos repetidos são juntad
   recebe uma das duas. Uma internet fraca não piora a imagem dos outros.
 - **Teto:** a soma do que sai fica em até 80% da banda estimada. Se não couber, nesta ordem: tela na leve,
   câmera na leve, câmera parada, tela parada. A voz nunca é cortada.
+- **O começo é rápido:** a imagem começa na leve, na taxa mais baixa, e sobe 50% por segundo enquanto nada
+  reclamou daquela internet nos últimos 10 minutos. Depois de um engasgo, 13% (ADR 0023).
+- **Quem chega depois** entra na boa com o que já saía pra todos dividido por igual, e daí sobem juntos.
 - **Pelo intermediário:** só a voz e a versão leve, com aviso do motivo. O gratuito segura a conexão inteira ao
   passar do limite, e a voz atrasaria junto.
 - Contas pra 6 pessoas (5 envios), que é o tamanho do grupo; 8 tem que funcionar, com qualidade menor.
