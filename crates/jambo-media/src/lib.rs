@@ -5,6 +5,7 @@
 
 mod alone;
 pub mod apart;
+mod boost;
 pub mod call;
 pub mod clean;
 pub mod clip;

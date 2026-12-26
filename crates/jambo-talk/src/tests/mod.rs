@@ -118,8 +118,8 @@ impl Room {
                 kept.store((strength(&heard, hz) * 1_000.0) as u32, SeqCst);
             }
             if turn % 2 == 0 && self.noisy.load(SeqCst) {
-                let chunk: Vec<i16> = (0..CHUNK_FRAMES)
-                    .flat_map(|i| [(tone(NOISE, i) * 32_767.0) as i16; 2])
+                let chunk: Vec<f32> = (0..CHUNK_FRAMES)
+                    .flat_map(|i| [tone(NOISE, i); 2])
                     .collect();
                 self.devices.screen(&chunk, at);
             }

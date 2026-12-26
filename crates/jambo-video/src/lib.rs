@@ -21,6 +21,8 @@ mod convert;
 #[cfg(windows)]
 mod decode;
 #[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
 mod encode;
 #[cfg(windows)]
 mod frame;

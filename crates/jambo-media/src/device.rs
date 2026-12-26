@@ -65,7 +65,7 @@ pub type Feed = Box<dyn FnMut(&[f32], u64) + Send>;
 pub type Fill = Box<dyn FnMut(&mut [f32]) + Send>;
 
 /// Recebe o som da tela em pedaços de 20 ms (ver [`crate::loopback::Capture::start_timed`]).
-pub type ScreenFeed = Box<dyn FnMut(&[i16], u64) -> bool + Send>;
+pub type ScreenFeed = Box<dyn FnMut(&[f32], u64) -> bool + Send>;
 
 pub trait Devices: Send + Sync {
     /// Os que estão conectados agora.

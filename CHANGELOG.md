@@ -3,6 +3,17 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.2.1] — 2026-12-26
+
+O que apareceu na primeira chamada com a 0.2.0 (ADR 0019). Conversa com a 0.2.0 normalmente.
+
+- O som da tela que sai baixo demais do PC de quem compartilha sobe sozinho, sem estourar. Antes, com o
+  programa baixo e o fone alto, quem compartilhava ouvia bem e a galera quase nada, nem em 400%.
+- Tela com o som quase mudo avisa quem compartilha e diz o que fazer.
+- No Windows 10, compartilhar a tela inteira não mostra mais a borda amarela. Ao compartilhar uma janela, ela
+  continua: esse Windows não deixa tirar.
+- O diagnóstico diz se foi a tela inteira ou uma janela, e se o som foi pedido.
+
 ## [0.2.0] — 2026-12-25
 
 O app foi refeito por dentro, inteiro em Rust: não usa mais um navegador pra funcionar (ADR 0018). **Não faz
