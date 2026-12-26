@@ -1,6 +1,6 @@
 # ADR 0004 — Câmera e tela na mesma malha, com limite de resolução
 
-**Estado:** aceita · Sprints 3 e 4
+**Estado:** substituída pela 0018 na v0.2.0 · Sprints 3 e 4. A malha continua; o WebRTC, não.
 
 ## Contexto
 

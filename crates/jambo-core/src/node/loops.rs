@@ -82,7 +82,7 @@ pub(super) async fn connect_loop(inner: Arc<Inner>) {
                     r.status = NetStatus::Searching;
                     r.retry_in_secs = None;
                 });
-                inner.announce(true).await;
+                inner.announce(false).await;
 
                 let started = Instant::now();
                 let helper = tokio::spawn(known_peers_loop(inner.clone(), sender));
@@ -172,7 +172,7 @@ pub(super) async fn receive_loop(
                 tracing::info!(peer = %short_id(&peer.to_z32()), "amigo conectado");
                 neighbors.up(peer);
                 inner.set_neighbors(&neighbors);
-                inner.greet().await;
+                inner.greet([peer].iter()).await;
             }
             Step::Down(peer) => {
                 tracing::info!(peer = %short_id(&peer.to_z32()), "amigo desconectado");
@@ -188,7 +188,7 @@ pub(super) async fn receive_loop(
                     );
                     inner.set_neighbors(&neighbors);
                     if someone_new {
-                        inner.greet().await;
+                        inner.greet(neighbors.iter()).await;
                     }
                 }
                 // O gossip parou: o próximo `next` devolve o canal fechado.
@@ -244,7 +244,7 @@ pub(super) async fn heartbeat_loop(inner: Arc<Inner>) {
         }
         tick += 1;
         let full = tick % PROFILE_EVERY_N_HEARTBEATS == 1;
-        inner.announce(full).await;
+        inner.announce(full && inner.someone_cannot_ask()).await;
         if full {
             inner.announce_group().await;
             inner.announce_sounds().await;

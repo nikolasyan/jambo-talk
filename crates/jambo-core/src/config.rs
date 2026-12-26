@@ -28,7 +28,8 @@ pub const HEARTBEAT_SECS: u64 = 5;
 /// Depois desse tempo sem anúncio, o membro aparece como offline.
 pub const OFFLINE_AFTER_SECS: u64 = 15;
 
-/// A cada quantos anúncios de presença o perfil (nome e foto) vai junto.
+/// A cada quantos anúncios de presença os canais e os sons vão junto. O perfil (nome e foto) só
+/// vai se houver alguém com um app que não sabe pedir.
 pub const PROFILE_EVERY_N_HEARTBEATS: u64 = 6;
 
 /// Tamanho máximo da foto de perfil, já em data URL.
@@ -63,13 +64,6 @@ pub const GOODBYE_MS: u64 = 300;
 
 /// Quanto esperar a rede fechar depois da despedida.
 pub const CLOSE_MS: u64 = 1_000;
-
-/// Servidores STUN públicos que o WebRTC usa pra descobrir o endereço
-/// público de cada PC.
-pub const STUN_SERVERS: &[&str] = &[
-    "stun:stun.l.google.com:19302",
-    "stun:stun.cloudflare.com:3478",
-];
 
 /// Confere o código digitado e tira espaços das pontas.
 pub fn clean_group_code(code: &str) -> Result<String> {

@@ -3,7 +3,7 @@ name = "jambo-core"
 description = "Núcleo do Jambo Talk: identidade, presença e sinalização entre os PCs, sem servidor."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [features]
@@ -12,10 +12,12 @@ lab = []
 
 [dependencies]
 bytes = "1"
-distributed-topic-tracker = "0.3.8"
+# As duas do grupo ficam presas: o formato delas atravessa a rede, e uma versão nova pode não
+# conversar com quem ainda não atualizou. Pra subir, testar contra a versão publicada do app.
+distributed-topic-tracker = "=0.3.8"
 ed25519-dalek = "3"
 iroh = "1.7"
-iroh-gossip = "0.103"
+iroh-gossip = "=0.103.0"
 mainline = "8"
 postcard = { version = "1", features = ["use-std"] }
 serde.workspace = true

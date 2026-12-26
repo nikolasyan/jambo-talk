@@ -786,6 +786,68 @@ async fn versao_antiga_aparece_como_precisa_atualizar() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn recusado_por_versao_diz_quem_esta_atrasado_e_nao_pisca() {
+    use LinkState::{MineIsOld, NeedsUpdate};
+    let [a, b, c] = keys();
+    let ana = Pc::open(b, V4, quick()).await;
+    ana.enter(Some("geral"));
+    let cases = [(a, VERSION + 1, MineIsOld), (c, VERSION - 1, NeedsUpdate)];
+    for (key, version, expected) in cases {
+        // Uma versão que trocou a mídia: só conhece a dela.
+        let config = QuicTransportConfig::builder().build();
+        let (other, _) = endpoint(key.clone(), V4, config, None).await;
+        let media = Media::new(other.clone(), quick());
+        let router = Router::builder(other.clone())
+            .accept(b"jambo/media/outra", media.protocol())
+            .spawn();
+        ana.finds(&other, other.bound_sockets()[0]);
+        let id = other.id().to_z32();
+        ana.see(&id, true, Some("geral"));
+        ana.media.heard_version(&id, Some(version));
+        let state = || {
+            let links = ana.media.links();
+            links.into_iter().find(|l| *l.who == *id).map(|l| l.state)
+        };
+        wait("a recusa chegar", PATIENCE, || state() == Some(expected)).await;
+        // O anúncio se repete, e o aviso fica.
+        for n in 0..60 {
+            if n % 15 == 0 {
+                ana.media.heard_version(&id, Some(version));
+            }
+            assert_eq!(state(), Some(expected), "piscou");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let theirs = expected == NeedsUpdate;
+        assert_eq!(ana.media.needs_update(&id), Some(theirs));
+        router.shutdown().await.unwrap();
+
+        // Agora com a mesma versão: conecta sem esperar.
+        let new = Pc::open(key, V4, quick()).await;
+        meet(&ana, &new);
+        new.see(&ana.id(), true, Some("geral"));
+        new.enter(Some("geral"));
+        ana.media.heard_version(&id, Some(VERSION));
+        wait("conectar com a mesma versão", PATIENCE, || ana.is_up(&new)).await;
+        ana.see(&id, true, None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ver_telas_demais_nao_impede_de_contar_as_primeiras() {
+    let (ana, beto) = pair(quick()).await;
+    let many: Vec<String> = (0..=MAX_VIEWING)
+        .map(|_| SecretKey::generate().public().to_z32())
+        .collect();
+    ana.media.set_activity(true, &many).unwrap();
+    wait("o Beto saber das primeiras", PATIENCE, || {
+        beto.count(|e| {
+            matches!(e, MediaEvent::Activity { viewing, .. } if *viewing == many[..MAX_VIEWING])
+        }) == 1
+    })
+    .await;
+}
+
 /// Bytes sem sentido, sempre os mesmos.
 struct Noise(u64);
 

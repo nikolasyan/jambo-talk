@@ -19,6 +19,9 @@ pub const MAX_VOLUME: f32 = 4.0;
 /// Volume máximo do próprio microfone: 2 = 200%.
 pub const MAX_MIC_VOLUME: f32 = 2.0;
 
+/// Volume máximo dos avisos de entrada e saída: 2 = 200%.
+pub const MAX_CHANNEL_VOLUME: f32 = 2.0;
+
 /// Passo dos controles de volume, em %.
 pub const VOLUME_STEP: u32 = 5;
 
@@ -166,6 +169,8 @@ pub struct Prefs {
     pub ptt_key: String,
     /// Aviso quando alguém entra ou sai do seu canal.
     pub channel_sounds: bool,
+    /// Volume desses avisos, de 0 a 2, só neste PC.
+    pub channel_volume: f32,
     /// Nesses avisos, os sons que o grupo escolheu. Desligado, os do app.
     pub group_sounds: bool,
     /// Sons curtos ao clicar e quando alguém entra ou sai da sua transmissão.
@@ -197,6 +202,7 @@ impl Default for Prefs {
             voice_mode: VoiceMode::Aberto,
             ptt_key: "F8".into(),
             channel_sounds: true,
+            channel_volume: 1.0,
             group_sounds: true,
             touch_sounds: true,
             join_on_click: true,
@@ -328,6 +334,7 @@ impl Saved {
         let prefs = &mut self.prefs;
         prefs.gate_threshold = prefs.gate_threshold.clamp(GATE_MIN, GATE_MAX);
         prefs.mic_volume = prefs.mic_volume.clamp(0.0, MAX_MIC_VOLUME);
+        prefs.channel_volume = prefs.channel_volume.clamp(0.0, MAX_CHANNEL_VOLUME);
         if prefs.ptt_key.is_empty() {
             prefs.ptt_key = Prefs::default().ptt_key;
         }
@@ -442,6 +449,8 @@ mod tests {
                 voice_mode: VoiceMode::Apertar,
                 ptt_key: "Shift+KeyV".into(),
                 channel_sounds: false,
+                // Também não existia.
+                channel_volume: 1.0,
                 group_sounds: true,
                 touch_sounds: false,
                 join_on_click: false,
@@ -499,11 +508,12 @@ mod tests {
     #[test]
     fn valores_fora_do_limite_sao_trazidos_pra_dentro() {
         let (saved, _) = Saved::parse(
-            r#"{"gateThreshold":-300,"micVolume":9,"volumes":{"ana":40,"bia":-1},"pttKey":""}"#,
+            r#"{"gateThreshold":-300,"micVolume":9,"channelVolume":7,"volumes":{"ana":40,"bia":-1},"pttKey":""}"#,
         )
         .unwrap();
         assert_eq!(saved.prefs.gate_threshold, GATE_MIN);
         assert_eq!(saved.prefs.mic_volume, MAX_MIC_VOLUME);
+        assert_eq!(saved.prefs.channel_volume, MAX_CHANNEL_VOLUME);
         assert_eq!([saved.volume_of("ana"), saved.volume_of("bia")], [4.0, 0.0]);
         assert_eq!(saved.prefs.ptt_key, "F8");
     }

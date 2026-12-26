@@ -23,8 +23,9 @@ faz nada sozinho, e por isso é testado inteiro sem rede nem som. Quem cumpre os
 1. O app liga um endpoint do iroh com a chave do PC.
 2. Entra no tópico do grupo e procura os outros na DHT do BitTorrent, usando o código do grupo. Ninguém precisa
    estar online antes.
-3. A cada 5 segundos, cada PC anuncia canal, microfone, câmera e tela; a cada 30 segundos, e sempre que chega
-   alguém novo, manda também nome, foto e a sua cópia do nome do grupo e dos canais, que cada PC funde com a dele.
+3. A cada 5 segundos, cada PC anuncia canal, microfone, câmera, tela e uma marca do nome e da foto: quem tem
+   outra pede o perfil (ADR 0020). A cada 30 segundos, e sempre que chega alguém novo, manda também a sua cópia
+   do nome do grupo e dos canais, que cada PC funde com a dele.
 4. Ao entrar num canal, o app abre uma conexão com cada pessoa que está nele. Se a direta não fecha, ela passa
    pelo servidor de reserva do iroh, e o app continua procurando o caminho direto.
 5. A voz vai primeiro; o vídeo usa a banda que sobra, medida o tempo todo.
@@ -41,6 +42,7 @@ faz nada sozinho, e por isso é testado inteiro sem rede nem som. Quem cumpre os
 | `neighbors` | Quem está conectado direto e o que fazer com cada evento da rede |
 | `error` | Os erros do núcleo, já com o texto que a tela mostra |
 | `files` | Leitura e gravação que insistem, gravam de forma atômica e guardam o arquivo estragado |
+| `flood` | Ignora quem manda mensagens demais, até parar |
 | `names` | Limite e limpeza dos nomes que vêm da pessoa ou da rede |
 | `wire` | Formato das mensagens (postcard) e assinatura de cada uma |
 | `parts` | O que é grande, em pedaços: banner, GIF e sons |

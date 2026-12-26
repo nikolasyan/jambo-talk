@@ -51,6 +51,8 @@ pub struct World {
     pub log: Vec<String>,
     /// Sons de interação.
     pub touches: Vec<Sound>,
+    /// Todos os sons, com o volume de cada um.
+    pub played: Vec<(Sound, f32)>,
     /// Todos os efeitos.
     pub effects: Vec<Effect>,
     pub ms: Ms,
@@ -341,6 +343,7 @@ impl World {
             seq: 0,
             log: Vec::new(),
             touches: Vec::new(),
+            played: Vec::new(),
             effects: Vec::new(),
             ms: Ms {
                 join: Some(1),
@@ -432,6 +435,7 @@ impl World {
     pub fn forget(&mut self) {
         self.log.clear();
         self.touches.clear();
+        self.played.clear();
         self.effects.clear();
     }
 
@@ -765,7 +769,13 @@ impl World {
             }
             Effect::CloseSpeaker { ask } => self.out.close(ask),
             Effect::Transmit(on) => self.transmit = on,
-            Effect::Play { ticket, sound, .. } => {
+            Effect::Play {
+                ticket,
+                sound,
+                volume,
+                ..
+            } => {
+                self.played.push((sound, volume));
                 if matches!(sound, Sound::Entered | Sound::Left) {
                     self.log.push(format!("toca {sound:?}"));
                 } else {

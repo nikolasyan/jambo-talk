@@ -29,6 +29,7 @@ pub mod config;
 mod door;
 pub mod error;
 mod files;
+mod flood;
 pub mod identity;
 #[cfg(any(test, feature = "lab"))]
 pub mod lab;

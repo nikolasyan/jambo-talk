@@ -1,0 +1,16 @@
+Copyright (c) 2026 nikolasyan. Todos os direitos reservados.
+
+O código, as telas, as imagens e os sons do Jambo Talk pertencem ao autor.
+Sem autorização por escrito dele, ninguém pode copiar, modificar, distribuir,
+vender nem usar este código, inteiro ou em parte, em outro projeto.
+
+Quem recebeu o instalador oficial do autor pode instalar e usar o aplicativo
+para uso pessoal.
+
+Esta licença não vale para:
+
+- as versões publicadas antes dela com a licença MIT, que continuam com a MIT;
+- as bibliotecas e fontes de terceiros usadas pelo aplicativo, que seguem as
+  licenças dos seus autores (as das fontes estão em crates/jambo-ui/fonts/).
+
+O aplicativo é fornecido como está, sem garantia de nenhum tipo.

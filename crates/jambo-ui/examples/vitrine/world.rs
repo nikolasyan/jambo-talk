@@ -434,7 +434,8 @@ impl World {
                     | Sound::On
                     | Sound::Off
                     | Sound::Watch
-                    | Sound::Hear(_),
+                    | Sound::Hear(_)
+                    | Sound::HearApp(_),
                 ..
             } => Event::SoundDone {
                 ticket,

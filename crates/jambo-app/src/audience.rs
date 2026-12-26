@@ -1,9 +1,9 @@
 //! Quem está assistindo a tela de quem.
 //!
 //! Cada PC conta pros outros que telas vê, e aqui isso vira a lista de espectadores de cada
-//! tela e o som de quando alguém começa ou para de ver a sua. Daqui sai também o som de quando
-//! acaba a que você via. Assistir é receber a imagem
-//! com o Jambo à vista.
+//! tela e o som de quando alguém começa ou para de ver a sua. Daqui saem também o som de quando
+//! alguém começa a compartilhar e o de quando acaba a tela que você via. Assistir é receber a
+//! imagem com o Jambo à vista.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -43,6 +43,13 @@ pub(crate) struct Audience {
     /// As que acabaram e ainda não tocaram, e quando tocar.
     over: BTreeSet<PeerId>,
     over_at: Option<Duration>,
+    /// Quem mais estava no canal na última olhada, e quem deles tinha a tela no ar.
+    around: BTreeSet<PeerId>,
+    on_air: BTreeSet<PeerId>,
+    /// Quando saiu do ar a tela de quem continua no canal.
+    off_at: BTreeMap<PeerId, Duration>,
+    /// O último som de uma tela que começou.
+    started_at: Option<Duration>,
 }
 
 impl Audience {
@@ -129,6 +136,33 @@ impl Audience {
         Some(Sound::ScreenEnded)
     }
 
+    /// Confere quem começou a compartilhar a tela. `live` são as telas no ar no canal, e `here`,
+    /// quem está nele, os dois sem você. Só vale pra quem já estava no canal com a tela
+    /// desligada: chegar num canal com telas no ar não toca nada.
+    pub fn started(
+        &mut self,
+        live: BTreeSet<PeerId>,
+        here: BTreeSet<PeerId>,
+        now: Duration,
+    ) -> Option<Sound> {
+        for id in self.on_air.difference(&live) {
+            self.off_at.insert(id.clone(), now);
+        }
+        // Voltou logo: é a mesma, depois de uma queda curta ou de trocar de janela.
+        self.off_at
+            .retain(|id, at| here.contains(id) && now < *at + MAY_RETURN);
+        let new = live
+            .difference(&self.on_air)
+            .any(|id| self.around.contains(id) && !self.off_at.contains_key(id));
+        (self.on_air, self.around) = (live, here);
+        // Várias quase juntas são um som só.
+        if !new || self.started_at.is_some_and(|at| now < at + TOGETHER) {
+            return None;
+        }
+        self.started_at = Some(now);
+        Some(Sound::ScreenStarted)
+    }
+
     /// Tocou o aviso de saída: o som de uma tela que estava pra tocar cairia em cima dele.
     pub fn give_way(&mut self) {
         self.over.clear();
@@ -139,6 +173,10 @@ impl Audience {
     pub fn leave(&mut self) {
         self.viewing.clear();
         self.seen.clear();
+        self.around.clear();
+        self.on_air.clear();
+        self.off_at.clear();
+        self.started_at = None;
         self.give_way();
     }
 

@@ -188,6 +188,60 @@ mod tests {
         }
     }
 
+    /// Os bytes da 0.2.0. Se este teste quebrar, quem ainda não atualizou para de entender este
+    /// PC na chamada: não ajuste os números.
+    #[test]
+    fn o_formato_e_o_da_0_2_0() {
+        let body = |message: &Control| encode(message).unwrap()[2..].to_vec();
+        let key = |bytes: &[u8]| [bytes, &[7; 32]].concat();
+        let sending = Control::Sending(Sending {
+            voice: Some(300),
+            camera: None,
+            screen: Some(1),
+            screen_sound: None,
+        });
+        let receiving = Control::Receiving(Receiving {
+            lost: 5,
+            camera: None,
+            screen: Some(300),
+        });
+        let activity = Control::Activity {
+            talking: true,
+            viewing: vec![[7; 32]],
+        };
+        let jambo = Control::Jambo {
+            at: [7; 32],
+            on: VideoTrack::Screen,
+            x: 0.5,
+            y: 1.0,
+        };
+        let want = Control::Want {
+            camera: true,
+            screen: false,
+        };
+        let hello = Control::Hello(Hello {
+            abilities: vec![(ABILITY_MEDIA, 1), (ABILITY_RUN, 300)],
+        });
+        let expected = [
+            (hello, b"\x00\x02\x01\x01\x02\xac\x02".to_vec()),
+            (Control::Welcome, vec![1]),
+            (want, vec![2, 1, 0]),
+            (Control::NeedKey(VideoTrack::Camera), vec![3, 0]),
+            (Control::NeedKey(VideoTrack::Screen), vec![3, 1]),
+            (receiving, b"\x04\x05\x00\x01\xac\x02".to_vec()),
+            (activity, key(&[5, 1, 1])),
+            (
+                jambo,
+                [&key(&[6])[..], b"\x01\x00\x00\x00\x3f\x00\x00\x80\x3f"].concat(),
+            ),
+            (sending, b"\x07\x01\xac\x02\x00\x01\x01\x00".to_vec()),
+        ];
+        for (message, bytes) in expected {
+            assert_eq!(body(&message), bytes, "{message:?}");
+        }
+        assert_eq!(encode(&Control::Welcome).unwrap(), [1, 0, 1], "o tamanho");
+    }
+
     #[test]
     fn mensagem_nova_e_pulada_e_a_estragada_e_recusada() {
         assert_eq!(decode(&[KNOWN as u8, 1, 2, 3]), Ok(None));

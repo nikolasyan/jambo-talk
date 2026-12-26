@@ -3,7 +3,7 @@ name = "jambo-app"
 description = "As regras da chamada e da interface, sem desenho"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

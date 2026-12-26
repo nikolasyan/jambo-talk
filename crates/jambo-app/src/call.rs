@@ -807,7 +807,8 @@ impl App {
 
     /// Aviso de entrada ou saída, se estiver ligado e com o áudio ligado.
     fn chime(&mut self, sound: Sound) -> Option<SoundWait> {
-        let on = self.prefs().channel_sounds && !self.call.deafened;
+        let prefs = self.prefs();
+        let on = prefs.channel_sounds && prefs.channel_volume > 0.0 && !self.call.deafened;
         on.then(|| self.cx.play(sound))
     }
 
@@ -1556,7 +1557,12 @@ impl App {
         let picture = |id: &str| call.arriving.contains(&(id.to_owned(), Video::Screen));
         let viewing = &call.my_viewing;
         let over = call.audience.ended(viewing, picture, &screens, &here, now);
-        if let Some(sound) = over {
+        // A sua já toca o som de ligar.
+        let me = &self.profile.id;
+        let others = |all: BTreeSet<PeerId>| all.into_iter().filter(|id| id != me).collect();
+        let started = (call.audience).started(others(screens), others(here), now);
+        // Juntas, uma cortaria a outra: a que começou é a novidade.
+        if let Some(sound) = started.or(over) {
             self.touch(sound);
         }
 
@@ -1680,8 +1686,11 @@ impl App {
         let elsewhere = LinkState::Failed(LinkFailure::OpenElsewhere);
         let mut listed = call.links.values().filter(|l| l.listed);
         let me_twice = listed.any(|l| l.state == elsewhere);
+        let mut listed = call.links.values().filter(|l| l.listed);
+        let mine_is_old = listed.any(|l| l.state == LinkState::MineIsOld);
         let old = !call.old.is_empty();
         self.cx.tell(ProblemId::OldVersion, old);
+        self.cx.tell(ProblemId::MyOldVersion, mine_is_old);
         self.cx.tell(ProblemId::PictureUnreadable, unreadable);
         self.cx.tell(ProblemId::OpenTwice, twice);
         self.cx.tell(ProblemId::SelfTwice, me_twice);

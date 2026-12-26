@@ -457,6 +457,7 @@ fn frame<'a>(ui: &'a Ui, app: &'a App, tile: Tile, look: Look, size: Size) -> El
         Some(LinkState::Failed(LinkFailure::OpenElsewhere)) => Some("No seu outro PC"),
         Some(LinkState::Failed(_)) => Some("Não conectou · tentando de novo"),
         Some(LinkState::NeedsUpdate) => Some("Precisa atualizar o app"),
+        Some(LinkState::MineIsOld) => Some("Atualize o seu app"),
         _ => None,
     };
     let inside: El<'a> = if linking && failed.is_none() {

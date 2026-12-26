@@ -105,7 +105,13 @@ pub enum Action {
         data: Option<Blob>,
     },
     /// Toca um som do grupo, mesmo com eles desligados.
-    HearGroupSound(Which),
+    /// Ouvir o aviso de entrada ou saída: o do grupo ou o do app, nesse volume, antes mesmo de
+    /// aplicar.
+    HearSound {
+        which: Which,
+        group: bool,
+        volume: f32,
+    },
     /// Abriu ou fechou uma janelinha: o resultado da anterior some.
     ClearForm,
 
@@ -229,6 +235,8 @@ pub enum NodeCmd {
     DeleteChannel(String),
     RenameGroup(String),
     Recheck,
+    /// Conta pro grupo que essa versão do app está publicada.
+    TellRelease(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -310,8 +318,10 @@ pub enum LinkState {
     Reconnecting,
     /// Já tentou algumas vezes, e continua tentando.
     Failed(LinkFailure),
-    /// A versão dessa pessoa não conversa com esta.
+    /// A versão dessa pessoa é antiga e não conversa com esta.
     NeedsUpdate,
+    /// A dela é mais nova e não conversa com esta: quem precisa atualizar sou eu.
+    MineIsOld,
 }
 
 impl LinkState {
@@ -593,6 +603,8 @@ pub enum Event {
     /// A janela do app apareceu ou sumiu (bandeja, minimizada).
     WindowShown(bool),
     SettingsSaved(Result<(), String>),
+    /// A versão que está publicada, nova ou não. Vem antes do `UpdateFound`.
+    UpdatePublished(String),
     /// A versão nova que existe, ou `None`.
     UpdateFound(Result<Option<String>, String>),
     /// De 0 a 1.
@@ -620,12 +632,16 @@ pub enum Sound {
     Watch,
     ViewerCame,
     ViewerLeft,
+    /// Alguém do canal começou a compartilhar a tela.
+    ScreenStarted,
     /// A tela que você via acabou.
     ScreenEnded,
     /// O botão "Testar som".
     Test,
     /// O botão "Ouvir" dos sons do grupo.
     Hear(Which),
+    /// O mesmo, com o som do app.
+    HearApp(Which),
 }
 
 /// Como tratar a voz que sai.
@@ -799,6 +815,8 @@ pub enum Effect {
         sound: Sound,
         /// A escolhida. Se não está conectada, toca na padrão, menos no `Sound::Test`.
         speaker: Option<String>,
+        /// 1 é como o som é.
+        volume: f32,
     },
 
     // Câmera e tela.

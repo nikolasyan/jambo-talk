@@ -37,7 +37,7 @@ mod tests;
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -108,6 +108,9 @@ pub enum CoreEvent {
     Group(GroupView),
     /// Os sons de entrada e saída do grupo mudaram, ou um deles chegou.
     Sounds(SoundsView),
+    /// Alguém do grupo diz que essa versão do app saiu ([`Node::tell_release`]). É só uma dica:
+    /// quem decide é o que está publicado.
+    Release(u32),
     /// Algo falhou neste PC e a pessoa precisa saber.
     Problem(Problem),
 }
@@ -297,6 +300,11 @@ impl Node {
             sounds_unsaved: AtomicBool::new(false),
             outbox: Mutex::default(),
             inbox: Mutex::default(),
+            profile_turn: Mutex::default(),
+            release: AtomicU32::new(0),
+            flood: Mutex::default(),
+            #[cfg(test)]
+            profiles_sent: AtomicUsize::new(0),
             router,
             media,
             #[cfg(any(test, feature = "lab"))]
@@ -455,6 +463,12 @@ impl Node {
         }
         self.inner.announce(false).await;
         self.inner.emit_presence();
+    }
+
+    /// Conta pro grupo, agora e daqui em diante, que essa versão do app está publicada.
+    pub async fn tell_release(&self, release: u32) {
+        self.inner.release.store(release, Ordering::Relaxed);
+        self.inner.announce(false).await;
     }
 
     /// Manda uma mensagem do WebRTC pra um membro.

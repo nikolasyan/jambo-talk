@@ -285,6 +285,11 @@ problems! {
         "A versão antiga não conversa com a nova, então vocês não se ouvem.",
         "Peça pra pessoa abrir Ajustes › Sobre, clicar em \"Procurar atualizações\" e reiniciar o app."
     }
+    MyOldVersion + repeats {
+        "Você precisa atualizar o Jambo Talk",
+        "Alguém do canal está numa versão mais nova, que não conversa com a sua, então vocês não se ouvem.",
+        "Abra Ajustes › Sobre, clique em \"Procurar atualizações\" e reinicie o app."
+    }
     ScreenSoundLeak + repeats {
         "Cortei o som da sua tela",
         "A voz da galera estava indo junto com ele, e todo mundo se ouviria de volta.",

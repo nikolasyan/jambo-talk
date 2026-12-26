@@ -7,8 +7,8 @@ use iced::{
 };
 use jambo_app::{
     settings::{
-        Device, Echo, Quality, VideoPreset, VoiceMode, GATE_MAX, GATE_MIN, MAX_MIC_VOLUME,
-        VOLUME_STEP,
+        Device, Echo, Quality, VideoPreset, VoiceMode, GATE_MAX, GATE_MIN, MAX_CHANNEL_VOLUME,
+        MAX_MIC_VOLUME, VOLUME_STEP,
     },
     texts,
     updates::CheckResult,
@@ -390,6 +390,7 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
             "Toca um aviso curto quando alguém entra ou sai do canal em que você está.",
             Change::ChannelSounds,
         ))
+        .push(p.channel_sounds.then(|| channel_volume(s)))
         .push(p.channel_sounds.then(|| {
             switch(
                 p.group_sounds,
@@ -401,11 +402,50 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
         .push(switch(
             p.touch_sounds,
             "Sons de interação",
-            "Sons curtos ao ligar e desligar coisas, ao abrir uma tela, quando acaba a que você estava vendo e quando alguém começa ou para de ver a sua.",
+            "Sons curtos ao ligar e desligar coisas, ao abrir uma tela, quando alguém do canal começa a compartilhar a dele, quando acaba a que você estava vendo e quando alguém começa ou para de ver a sua.",
             Change::TouchSounds,
         ))
         .push(choices("Modo de voz", voice(app, s)));
     all.into()
+}
+
+/// O volume dos avisos de entrada e saída, só neste PC, e como eles ficam.
+fn channel_volume<'a>(s: &Settings) -> El<'a> {
+    let p = &s.prefs;
+    let percent = (p.channel_volume * 100.0).round();
+    let volume = Range::new(
+        (0.0, MAX_CHANNEL_VOLUME * 100.0),
+        VOLUME_STEP as f32,
+        percent,
+        |percent| change(Change::ChannelVolume(percent)),
+    );
+    let (group, volume_now) = (p.group_sounds, p.channel_volume);
+    let hear = |label, which| {
+        small(label).on_press(Message::from(Action::HearSound {
+            which,
+            group,
+            volume: volume_now,
+        }))
+    };
+    let about = "Só muda pra você. No zero, não toca.";
+    column![
+        Line::new(
+            format!("Volume do som de entrada e saída · {percent}%"),
+            13.0
+        )
+        .font(SEMI)
+        .color(INK_SOFT),
+        volume,
+        row![
+            hear("Ouvir entrada", Which::Enter),
+            hear("Ouvir saída", Which::Leave),
+            container(help(about)).width(Length::Fill)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+    ]
+    .spacing(8)
+    .into()
 }
 
 /// Uma barra que se mexe com a voz, já com o aparelho e o tratamento escolhidos.
@@ -768,8 +808,15 @@ fn sounds<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
         let back = pick
             .is_some()
             .then(|| small("Voltar ao do app").on_press(Message::from(Local::DropSound(which))));
+        let hear = |which| {
+            Message::from(Action::HearSound {
+                which,
+                group: true,
+                volume: s.prefs.channel_volume,
+            })
+        };
         row![words]
-            .push(small("Ouvir").on_press(Message::from(Action::HearGroupSound(which))))
+            .push(small("Ouvir").on_press(hear(which)))
             .push(small("Trocar").on_press(Message::from(Local::PickSound(which))))
             .push(back)
             .spacing(8)
@@ -778,6 +825,8 @@ fn sounds<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
     let prefs = app.prefs();
     let off = if !prefs.channel_sounds {
         Some("Você desligou o som de entrada e saída em Áudio, então não ouve nenhum destes.")
+    } else if s.prefs.channel_volume == 0.0 {
+        Some("O volume do som de entrada e saída está no zero em Áudio, então você não ouve nenhum destes.")
     } else if !prefs.group_sounds {
         Some("Você desligou os sons do grupo em Áudio, então ouve os do app.")
     } else {
@@ -788,7 +837,7 @@ fn sounds<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
         Line::new("Sons de entrada e saída", 13.0)
             .font(SEMI)
             .color(INK_SOFT),
-        help("Valem pra todo o grupo, e qualquer um pode trocar. Do arquivo que você escolher, tocam os primeiros 3 segundos."),
+        help("Valem pra todo o grupo, e qualquer um pode trocar. Do arquivo que você escolher, tocam os primeiros 3 segundos. O volume cada um escolhe o seu, em Áudio."),
     ]
     .extend(Which::ALL.map(|which| line(which).into()))
     .push(off.map(help))

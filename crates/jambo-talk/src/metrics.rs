@@ -129,6 +129,7 @@ fn person(row: &Row) -> Value {
         LinkState::Reconnecting => "disconnected",
         LinkState::Failed(_) => "failed",
         LinkState::NeedsUpdate => "outdated",
+        LinkState::MineIsOld => "outdated-here",
     };
     let why = match row.state {
         LinkState::Failed(why) => Some(format!("{why:?}")),

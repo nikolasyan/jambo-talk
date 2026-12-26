@@ -26,8 +26,12 @@ use jambo_video::{Engine, Graphics};
 /// O mesmo desde a v0.1: dele saem a pasta de dados e a trava de um app só.
 const ID: &str = "com.nikolasyan.jambotalk";
 
-const NOTICE: &str =
-    "https://github.com/nikolasyan/jambo-talk/releases/latest/download/latest.json";
+/// Onde procurar versão nova: o repositório só dos instaladores, que pode ainda não existir, e o
+/// do código, de onde elas saem hoje e que um dia fecha (ADR 0022).
+const NOTICES: [&str; 2] = [
+    "https://github.com/nikolasyan/jambo-talk-instaladores/releases/latest/download/latest.json",
+    "https://github.com/nikolasyan/jambo-talk/releases/latest/download/latest.json",
+];
 /// A chave que confere os instaladores. É a pública, a mesma da v0.1.3.
 const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDExODE3QjE2MjM3NzFCN0QKUldSOUczY2pGbnVCRVdpKzNGUkppR0d1RndnRnN1bUtTVlgxUk9kWTVsS0p4VGM0b3VvU1NXSDIK";
 
@@ -98,7 +102,7 @@ fn main() {
     // O app de teste não vira o publicado, nem oferece isso: seria voltar pra uma versão velha.
     let updater = match apart || TEST.is_some() {
         true => Err("aberto só pra testar".into()),
-        false => Updater::new(NOTICE, KEY, VERSION)
+        false => Updater::new(&NOTICES, KEY, VERSION)
             .map(Arc::new)
             .map_err(|e| e.to_string()),
     };

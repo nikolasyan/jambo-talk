@@ -263,6 +263,54 @@ mod tests {
         assert!(read_datagram(&bytes.slice(..24)).is_err());
     }
 
+    /// Os bytes da 0.2.0. Se este teste quebrar, quem ainda não atualizou para de ouvir e de ver
+    /// este PC: não ajuste os números.
+    #[test]
+    fn o_formato_e_o_da_0_2_0() {
+        let voice = OutSound {
+            time_us: 0x0102_0304_0506_0708,
+            level_db: -37.0,
+            last: true,
+            data: b"opus",
+        };
+        assert_eq!(
+            &sound(SoundTrack::Voice, 0x0a0b, 0x0c0d_0e0f, &voice)[..],
+            b"\x10\xa5\x0b\x0a\x0f\x0e\x0d\x0c\x08\x07\x06\x05\x04\x03\x02\x01opus"
+        );
+        let screen = sound(SoundTrack::Screen, 0, 0, &voice);
+        assert_eq!(screen[0], 0x11);
+        assert_eq!(&probe(0x0102)[..], b"\x1f\x02\x01\0\0\0\0\0\0");
+        let back = Echo {
+            sent_us: 1,
+            arrived_us: 2,
+            bytes: 3,
+        };
+        assert_eq!(
+            &echo(back)[..],
+            b"\x1e\x01\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0\x03\0\0\0\0\0\0\0"
+        );
+        let head = FrameHead {
+            track: VideoTrack::Camera,
+            layer: Layer::Light,
+            key: true,
+            epoch: 0x0a0b,
+            seq: 0x0c0d_0e0f,
+            time_us: 0x0102_0304_0506_0708,
+            len: 0x01_0203,
+        };
+        assert_eq!(
+            &head.write()[..],
+            b"\x12\x03\x0b\x0a\x0f\x0e\x0d\x0c\x08\x07\x06\x05\x04\x03\x02\x01\x03\x02\x01\x00"
+        );
+        let screen = FrameHead {
+            track: VideoTrack::Screen,
+            layer: Layer::Good,
+            key: false,
+            ..head
+        };
+        assert_eq!(screen.write()[..2], [0x13, 0]);
+    }
+
     #[test]
     fn volume_estranho_nao_mexe_no_aviso_de_pausa() {
         let odd = [

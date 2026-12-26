@@ -10,6 +10,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::names;
+
 /// Tamanho de um pedaço.
 pub const PART_BYTES: usize = 3 * 1024;
 
@@ -37,7 +39,8 @@ const MAX_ARRIVING: usize = 4;
 /// Máximo de conteúdos estragados lembrados.
 const MAX_REFUSED: usize = 32;
 
-/// O que é. O número vai na mensagem e não pode mudar.
+/// O que é. O número vai na mensagem e não pode mudar. O 5 é do perfil
+/// ([`crate::wire::WANT_PROFILE`]), que não vai em pedaços.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     /// O banner de um perfil, em data URL.
@@ -71,6 +74,14 @@ pub fn mark(bytes: &[u8]) -> u32 {
         (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
     });
     hash.max(1)
+}
+
+/// A marca do nome e da foto juntos. O nome entra já limpo, que é como os outros guardam: um que
+/// uma versão antiga salvou sem conferir nunca bateria, e seria pedido pra sempre.
+pub fn profile_mark(name: &str, avatar: Option<&str>) -> u32 {
+    let name = names::fit(name);
+    let avatar = avatar.unwrap_or_default().as_bytes();
+    mark(&[name.as_bytes(), &[0], avatar].concat())
 }
 
 /// Um pedaço que chegou ou que vai sair.

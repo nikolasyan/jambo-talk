@@ -101,8 +101,9 @@ direto e guarda os dados ao lado dela.
    aí ninguém recebe nada.
 
 Quem já tem o app recebe a versão nova sozinho: o app confere os Releases ao
-abrir e a cada 6 horas, baixa em segundo plano, confere a assinatura e mostra
-uma faixa pra reiniciar.
+abrir, a cada 6 horas e quando um amigo avisa, baixa em segundo plano, confere a
+assinatura e mostra uma faixa pra reiniciar. Pra avisar na hora quem está com o
+app aberto, depois de publicar abra Ajustes › Sobre › Procurar atualizações.
 
 O instalador ainda não é assinado com certificado da Microsoft, então o
 Windows mostra um aviso do SmartScreen na primeira instalação: é só clicar em
@@ -131,3 +132,8 @@ docs/                arquitetura e decisões (ADRs)
 | `bash testes/rodar.sh` | Estilo, avisos do compilador e os testes, sem tocar som nem abrir aparelho |
 | `bash testes/rodar.sh --tudo` | Também as simulações de rede e de vídeo. Antes de um pacote |
 | `cargo run -p jambo-ui --example vitrine` | Mostra as telas com gente de mentira |
+
+## Licença
+
+Todos os direitos reservados. O código não pode ser copiado, modificado nem distribuído sem
+autorização por escrito do autor: veja [`LICENSE`](LICENSE).

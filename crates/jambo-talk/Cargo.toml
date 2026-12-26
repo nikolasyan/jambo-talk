@@ -3,7 +3,7 @@ name = "jambo-talk"
 description = "O Jambo Talk: junta as regras, as telas, a rede, o som e a imagem num programa só"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 publish = false
 
