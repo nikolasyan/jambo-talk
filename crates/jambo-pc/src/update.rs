@@ -64,7 +64,7 @@ impl From<reqwest::Error> for UpdateError {
 /// Onde procurar, e a chave que assina os instaladores.
 pub struct Updater {
     client: Client,
-    notice: String,
+    notices: Vec<String>,
     key: PublicKey,
     current: Version,
 }
@@ -96,13 +96,14 @@ struct Platform {
 }
 
 impl Updater {
+    /// `notices` são os endereços do aviso, e vale a versão mais nova entre eles (ADR 0022).
     /// `key` é a pública, em base64.
-    pub fn new(notice: &str, key: &str, current: &str) -> Result<Self, UpdateError> {
-        Self::build(notice, key, current, true)
+    pub fn new(notices: &[&str], key: &str, current: &str) -> Result<Self, UpdateError> {
+        Self::build(notices, key, current, true)
     }
 
     fn build(
-        notice: &str,
+        notices: &[&str],
         key: &str,
         current: &str,
         https_only: bool,
@@ -120,15 +121,31 @@ impl Updater {
                 .connect_timeout(CONNECT)
                 .read_timeout(STALL)
                 .build()?,
-            notice: notice.into(),
+            notices: notices.iter().map(|&notice| notice.into()).collect(),
             key: PublicKey::decode(&key).map_err(|_| bad("a chave não serve"))?,
             current: version(current)?,
         })
     }
 
-    /// A versão publicada e, se ela é mais nova que esta, como baixar.
+    /// A versão publicada e, se ela é mais nova que esta, como baixar. Só falha se nenhum dos
+    /// endereços servir.
     pub async fn check(&self) -> Result<(Version, Option<Found>), UpdateError> {
-        let bytes = read(self.get(&self.notice).await?, MAX_NOTICE, |_| {}).await?;
+        let mut best: Option<(Version, Option<Found>)> = None;
+        let mut failed = None;
+        for notice in &self.notices {
+            match self.ask(notice).await {
+                Ok(new) if best.as_ref().is_none_or(|best| new.0 > best.0) => best = Some(new),
+                Ok(_) => {}
+                Err(err) => failed = Some(err),
+            }
+        }
+        best.ok_or_else(|| {
+            failed.unwrap_or_else(|| UpdateError::BadNotice("não há onde procurar".into()))
+        })
+    }
+
+    async fn ask(&self, notice: &str) -> Result<(Version, Option<Found>), UpdateError> {
+        let bytes = read(self.get(notice).await?, MAX_NOTICE, |_| {}).await?;
         self.newer(&bytes)
     }
 
@@ -308,7 +325,7 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
 
     fn updater(notice: &str, current: &str) -> Updater {
         let key = base64(KEY.as_bytes());
-        Updater::build(notice, &key, current, false).unwrap()
+        Updater::build(&[notice], &key, current, false).unwrap()
     }
 
     fn found(version: &str) -> Found {
@@ -358,7 +375,7 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
         assert_eq!(result, Err(UpdateError::BadSignature));
 
         // A nossa, publicada, diz a versão.
-        assert!(Updater::new(NOTICE, OUR_KEY, "0.1.3").is_ok());
+        assert!(Updater::new(&[NOTICE], OUR_KEY, "0.1.3").is_ok());
         let text = text_of(OUR_SIGNATURE).unwrap();
         let comment = Signature::decode(&text).unwrap();
         let signed = signed_version(comment.trusted_comment());
@@ -407,6 +424,31 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
     }
 
     #[tokio::test]
+    async fn com_dois_enderecos_vale_a_versao_mais_nova() {
+        let there = |version| serve(page("200 OK", &notice(version, "windows-x86_64")));
+        let (old, new) = (there("0.2.3").await, there("0.2.4").await);
+        let gone = serve(page("404 Not Found", b"")).await;
+        let broken = serve(page("200 OK", b"<html>")).await;
+        let key = base64(KEY.as_bytes());
+        for (notices, version) in [
+            ([&new, &old], "0.2.4"),
+            ([&old, &new], "0.2.4"),
+            // O endereço novo ainda não existe, ou o antigo já fechou.
+            ([&gone, &old], "0.2.3"),
+            ([&new, &gone], "0.2.4"),
+            ([&broken, &old], "0.2.3"),
+        ] {
+            let notices = notices.map(String::as_str);
+            let ours = Updater::build(&notices, &key, "0.2.2", false).unwrap();
+            let (published, found) = ours.check().await.unwrap();
+            assert_eq!(published.to_string(), version);
+            assert_eq!(found.unwrap().version, published);
+        }
+        let ours = Updater::build(&[&gone, &gone], &key, "0.2.2", false).unwrap();
+        assert!(matches!(ours.check().await, Err(UpdateError::Network(_))));
+    }
+
+    #[tokio::test]
     async fn servidor_com_problema_diz_o_motivo() {
         let missing = updater(&serve(page("404 Not Found", b"")).await, "0.1.3");
         assert!(
@@ -429,14 +471,14 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
 
         // Fora dos testes, só vale endereço protegido.
         let open = serve(page("200 OK", b"")).await;
-        let strict = Updater::new(&open, OUR_KEY, "0.1.3").unwrap();
+        let strict = Updater::new(&[&open], OUR_KEY, "0.1.3").unwrap();
         assert!(matches!(strict.check().await, Err(UpdateError::Network(_))));
     }
 
     #[tokio::test]
     #[ignore = "usa a internet"]
     async fn o_aviso_publicado_serve() {
-        let old = Updater::new(NOTICE, OUR_KEY, "0.0.1").unwrap();
+        let old = Updater::new(&[NOTICE], OUR_KEY, "0.0.1").unwrap();
         let (_, found) = old.check().await.unwrap();
         let found = found.expect("há uma publicada");
         assert!(found

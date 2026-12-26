@@ -1,6 +1,6 @@
 # ADR 0021 — A versão nova chega de amigo em amigo
 
-**Estado:** aceita · sai na próxima versão.
+**Estado:** aceita · v0.2.3.
 
 ## Contexto
 

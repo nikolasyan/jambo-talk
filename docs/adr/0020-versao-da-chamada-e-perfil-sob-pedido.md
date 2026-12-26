@@ -1,6 +1,6 @@
 # ADR 0020 — Quem está atrasado, e o perfil só pra quem não tem
 
-**Estado:** aceita · sai na próxima versão.
+**Estado:** aceita · v0.2.3.
 
 ## Contexto
 

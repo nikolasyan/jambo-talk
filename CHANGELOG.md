@@ -5,6 +5,8 @@ Cada sprint fecha com uma entrada aqui. O formato segue o
 
 ## [Não lançado]
 
+## [0.2.3] — 2026-12-26
+
 Preparação pra grupos maiores e pras próximas versões (ADR 0020). Conversa com as 0.2 anteriores normalmente.
 
 - Quando a versão de um amigo não conversar com a sua, o app diz qual dos dois precisa atualizar. O aviso não
@@ -20,6 +22,8 @@ Preparação pra grupos maiores e pras próximas versões (ADR 0020). Conversa c
   procurar (ADR 0021). Vale entre quem já tiver esta versão.
 - A licença deixou de ser MIT: agora são todos os direitos reservados (`LICENSE`). As versões já publicadas como
   MIT continuam como estavam.
+- O app procura versão nova em dois endereços, pra continuar se atualizando quando o repositório do código for
+  fechado (ADR 0022).
 
 ## [0.2.2] — 2026-12-26
 

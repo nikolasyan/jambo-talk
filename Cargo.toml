@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/jambo-app", "crates/jambo-core", "crates/jambo-media", "crates/jambo-pc", "crates/jambo-talk", "crates/jambo-ui", "crates/jambo-video"]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 license-file = "LICENSE"
 repository = "https://github.com/nikolasyan/jambo-talk"
