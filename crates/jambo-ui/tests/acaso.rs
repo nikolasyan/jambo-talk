@@ -110,7 +110,7 @@ fn action(dice: &mut Dice) -> Action {
     let channel = dice.pick(&["geral", "jogos", "filmes", "sumiu"]).to_owned();
     let kind = dice.pick(&[Video::Cam, Video::Screen]);
     let of = dice.pick(&[SoundOf::Voice, SoundOf::Screen]);
-    match dice.below(23) {
+    match dice.below(24) {
         22 => Action::HearSound {
             which: dice.pick(&Which::ALL),
             from: dice.pick(&[Some(Whose::Mine), Some(Whose::Group), None]),
@@ -144,6 +144,7 @@ fn action(dice: &mut Dice) -> Action {
             volume: dice.pick(&[0.0, 1.0, 4.0, 99.0, -1.0]),
         },
         20 => Action::Restart,
+        21 => Action::ToggleClean(id),
         _ => Action::ExportDiagnostics,
     }
 }

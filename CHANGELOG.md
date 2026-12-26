@@ -7,6 +7,10 @@ Cada sprint fecha com uma entrada aqui. O formato segue o
 
 - Sons de entrada e saída só seus, em Ajustes › Grupo, ao lado dos do grupo todo. Só você ouve, ninguém fica
   sabendo, e eles valem mais que os do grupo (ADR 0024).
+- Três supressores de ruído pra escolher em Ajustes › Áudio: Suave, Padrão (o de antes) e Forte, que limpa mais e
+  pesa mais no PC. Se o PC não der conta do Forte, o app volta pro Padrão e avisa (ADR 0025).
+- "Tirar o ruído desta pessoa", no volume de cada um: limpa a voz dela só aí, sem ela precisar fazer nada nem
+  atualizar.
 
 ## [0.2.4] — 2026-12-26
 

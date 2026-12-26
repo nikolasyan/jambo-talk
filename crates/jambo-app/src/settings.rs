@@ -2,7 +2,7 @@
 //!
 //! Os nomes no arquivo são os mesmos que as versões com navegador usavam.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jambo_core::{sounds::Which, Blob};
 use serde::{Deserialize, Serialize};
@@ -148,6 +148,37 @@ impl Echo {
     }
 }
 
+/// Como tirar o ruído de fundo da sua voz, com o supressor ligado (ADR 0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Denoise {
+    Suave,
+    Padrao,
+    Forte,
+}
+
+impl Denoise {
+    /// Na ordem do menu.
+    pub const ALL: [Denoise; 3] = [Self::Suave, Self::Padrao, Self::Forte];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Suave => "Suave",
+            Self::Padrao => "Padrão",
+            Self::Forte => "Forte",
+        }
+    }
+
+    /// Pra que serve.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Suave => "Tira só uma parte do barulho e quase não mexe na sua voz. Bom pra quem já fala num lugar quieto.",
+            Self::Padrao => "Tira bem ventilador e teclado, e não pesa no PC. Serve pra quase todo mundo.",
+            Self::Forte => "Tira mais barulho e deixa a voz mais limpa. Pesa mais no PC, e a voz chega um pouquinho depois. Se o PC não der conta, o app volta pro Padrão e avisa.",
+        }
+    }
+}
+
 /// O que se muda na janela de Ajustes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,6 +188,8 @@ pub struct Prefs {
     pub cam_id: Option<String>,
     pub speaker_id: Option<String>,
     pub noise_suppression: bool,
+    /// Qual, com ele ligado.
+    pub denoise: Denoise,
     pub echo: Echo,
     /// Corta do microfone o que ficar abaixo de `gate_threshold` (dB).
     pub cut_quiet: bool,
@@ -194,6 +227,7 @@ impl Default for Prefs {
             cam_id: None,
             speaker_id: None,
             noise_suppression: true,
+            denoise: Denoise::Padrao,
             echo: Echo::Automatico,
             cut_quiet: false,
             gate_threshold: -40.0,
@@ -225,7 +259,7 @@ impl Prefs {
     pub fn mic_tune(&self) -> MicTune {
         MicTune {
             volume: self.mic_volume,
-            noise: self.noise_suppression,
+            noise: self.noise_suppression.then_some(self.denoise),
             gate: self.gate(),
             echo: self.echo,
         }
@@ -270,6 +304,8 @@ pub struct Saved {
     /// O volume que cada tela tinha antes de você silenciar.
     pub live_before_mute: BTreeMap<String, f32>,
     pub my_sounds: MySounds,
+    /// De quem você tira o ruído aqui, sem a pessoa precisar fazer nada.
+    pub cleaned: BTreeSet<String>,
     /// Coluna da direita aberta.
     pub members_open: bool,
     /// Faixa de quadros do modo expandido aberta.
@@ -296,6 +332,7 @@ impl Default for Saved {
             live_volumes: BTreeMap::new(),
             live_before_mute: BTreeMap::new(),
             my_sounds: MySounds::default(),
+            cleaned: BTreeSet::new(),
             members_open: true,
             strip_open: true,
             only_sharing: false,
@@ -467,6 +504,7 @@ mod tests {
                 cam_id: None,
                 speaker_id: None,
                 noise_suppression: false,
+                denoise: Denoise::Padrao,
                 // Não existia.
                 echo: Echo::Automatico,
                 cut_quiet: true,

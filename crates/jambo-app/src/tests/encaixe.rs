@@ -18,7 +18,7 @@ use jambo_media::{
     device::{self, Choice, DeviceId, Devices, Direction, Feed, Fill, ScreenFeed, Stream},
     fake::{FakeCodec, FakeDevices},
     loopback::Source,
-    mic::{EchoMode, Steps},
+    mic::{EchoMode, NoiseMode, Steps},
 };
 
 use super::world::{group, person, report};
@@ -263,7 +263,10 @@ impl Rig {
                 Effect::TuneMic(tune) => {
                     mic.set_volume(tune.volume);
                     mic.set_gate(tune.gate);
-                    mic.set_noise_suppression(tune.noise);
+                    mic.set_noise(match tune.noise {
+                        None => NoiseMode::Off,
+                        Some(_) => NoiseMode::Standard,
+                    });
                     mic.set_echo(match tune.echo {
                         Echo::Automatico => EchoMode::Auto,
                         Echo::Sempre => EchoMode::Always,

@@ -289,16 +289,76 @@ fn ganho_aproxima_quem_fala_baixo_de_quem_fala_alto() {
 /// A voz gerada não serve pra julgar o quanto a fala de gente muda.
 #[test]
 fn o_ruido_sai() {
-    for loud in [-35.0, -60.0] {
-        let (mut noise, hiss) = (Noise::new(), noise(loud));
-        let mut out = hiss.clone();
-        for block in out.as_chunks_mut::<BLOCK>().0 {
-            noise.process(block);
+    use NoiseMode::{Light, Standard, Strong};
+    std::thread::scope(|scope| {
+        for (mode, least) in [(Light, 5.0), (Standard, 25.0), (Strong, 25.0)] {
+            for loud in [-35.0, -60.0] {
+                scope.spawn(move || {
+                    let (mut step, hiss) = (Noise::new(), noise(loud));
+                    if mode == Strong {
+                        wait_for_strong(&mut step);
+                    }
+                    let mut out = hiss.clone();
+                    for block in out.as_chunks_mut::<BLOCK>().0 {
+                        step.process(block, mode);
+                    }
+                    let removed = db(power(after(&hiss, LEARN)) / power(after(&out, LEARN)));
+                    println!("{mode:?}, chiado a {loud} dB: tira {removed:.1} dB");
+                    assert!(!step.gave_up());
+                    assert!(removed > least);
+                });
+            }
         }
-        let removed = db(power(after(&hiss, LEARN)) / power(after(&out, LEARN)));
-        println!("chiado a {loud} dB: tira {removed:.1} dB");
-        assert!(removed > 25.0);
+    });
+}
+
+fn wait_for_strong(noise: &mut Noise) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let deep::Strong::Open(_, pace) = &mut noise.strong {
+            *pace = deep::Pace::patient();
+            return;
+        }
+        assert!(!noise.gave_up() && std::time::Instant::now() < until);
+        noise.process(&mut [0.0; BLOCK], NoiseMode::Strong);
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// Quem tira o mudo conta com isto: nada do que o Forte solta é mais velho que 30 ms.
+#[test]
+fn o_forte_segura_30_ms() {
+    let mut step = Noise::new();
+    wait_for_strong(&mut step);
+    let voice = speech(2, 4, -26.0);
+    let mut out = voice.clone();
+    for block in out.as_chunks_mut::<BLOCK>().0 {
+        step.process(block, NoiseMode::Strong);
+    }
+    let alike = |late: usize| -> f32 {
+        let pairs = voice.iter().zip(&out[late..]);
+        pairs.map(|(a, b)| a * b).sum()
+    };
+    let most = (0..6 * BLOCK).max_by(|a, b| alike(*a).total_cmp(&alike(*b)));
+    let late = most.unwrap();
+    println!("o forte atrasa {late} amostras");
+    assert!(late.abs_diff(3 * BLOCK) < BLOCK / 4, "{late}");
+}
+
+/// Enquanto o forte abre, o normal já vai limpando. Escolher outro jeito esquece o anterior.
+#[test]
+fn trocar_de_supressor_nunca_deixa_o_ruido_passar() {
+    let mut step = Noise::new();
+    let hiss = noise(-35.0);
+    let mut out = hiss.clone();
+    for block in out.as_chunks_mut::<BLOCK>().0 {
+        step.process(block, NoiseMode::Strong);
+    }
+    let removed = db(power(after(&hiss, LEARN)) / power(after(&out, LEARN)));
+    println!("do normal pro forte: tira {removed:.1} dB");
+    assert!(removed > 15.0);
+    step.process(&mut [0.0; BLOCK], NoiseMode::Standard);
+    assert!(matches!(step.strong, deep::Strong::Closed) && !step.gave_up());
 }
 
 /// Um microfone ou uma caixa com defeito não pode derrubar o app: a cadeia conserta os

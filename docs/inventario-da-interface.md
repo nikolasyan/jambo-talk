@@ -299,6 +299,8 @@ Cada pedido de abrir ou fechar leva um número (`ask`), e só o aviso com o núm
 | Microfone | padrão do Windows | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Volume do seu microfone, 0 a 200% | 100% | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Supressor de ruído | ligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
+| Qual supressor: Suave, Padrão ou Forte, cada um com pra que serve (`Denoise::hint`) | Padrão | novo (ADR 0025) | `o_teste_aberto_acompanha_a_copia` |
+| No volume de cada pessoa: tirar o ruído dela, só aqui | desligado | novo (ADR 0025) | `da_pra_tirar_o_ruido_de_alguem_pelo_menu_do_volume` |
 | Tirar o eco: Automático, Sempre ou Nunca, cada um com pra que serve (`Echo::hint`) | Automático | novo (no navegador era sempre) | `tirar_o_eco_vale_na_chamada_na_hora_e_cada_chamada_diz_tudo_de_novo` |
 | Cortar sons baixos | desligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Cortar o que ficar abaixo de, −60 a −20 dB | −40 dB | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |

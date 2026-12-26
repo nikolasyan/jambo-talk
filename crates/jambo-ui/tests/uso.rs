@@ -270,6 +270,24 @@ fn o_volume_da_tela_fica_so_no_botao_direito() {
 }
 
 #[test]
+fn da_pra_tirar_o_ruido_de_alguem_pelo_menu_do_volume() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("volume");
+    for on in [true, false] {
+        stage.frame(&mut world);
+        let placed = stage.placed(&world);
+        let wanted = "Tirar o ruído desta pessoa";
+        let (at, _) = placed.iter().find(|(_, t)| t == wanted).expect(wanted);
+        stage.click(&mut world, at.center());
+        assert_eq!(world.app.saved().cleaned.contains("bia"), on);
+        assert!(
+            matches!(world.ui.menu(), Some(Menu::Volume { .. })),
+            "o menu fica"
+        );
+    }
+}
+
+#[test]
 fn da_pra_parar_de_ver_uma_tela_que_abriu_sozinha() {
     let mut stage = stage(theme::WINDOW);
     let mut world = scene("chamada-videos");

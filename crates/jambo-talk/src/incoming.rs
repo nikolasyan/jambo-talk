@@ -2,7 +2,7 @@
 //! entregue na caixa que as telas desenham. As regras só ficam sabendo do que mudou.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -44,6 +44,8 @@ pub struct Incoming {
     card: Card,
     /// O volume de cada um, mesmo de quem ainda não falou.
     gains: Mutex<BTreeMap<(String, SoundOf), f32>>,
+    /// De quem tirar o ruído, também antes de falar.
+    cleaned: Mutex<BTreeSet<String>>,
     voices: Mutex<BTreeMap<(Who, SoundOf), Voice>>,
     films: Mutex<BTreeMap<(Who, Video), Film>>,
     refused: Mutex<Option<Instant>>,
@@ -131,6 +133,7 @@ impl Incoming {
             engine,
             card,
             gains: Mutex::default(),
+            cleaned: Mutex::default(),
             voices: Mutex::default(),
             films: Mutex::default(),
             refused: Mutex::default(),
@@ -143,6 +146,20 @@ impl Incoming {
         lock(&self.gains).insert((who.into(), of), gain);
         if let Some(voice) = lock(&self.voices).get(&(who.into(), of)) {
             voice.source.set_volume(gain);
+        }
+    }
+
+    /// Tira o ruído da voz de alguém. Como o volume, vale também pra quem ainda vai falar.
+    pub fn clean(&self, who: &str, on: bool) {
+        let mut cleaned = lock(&self.cleaned);
+        if on {
+            cleaned.insert(who.into());
+        } else {
+            cleaned.remove(who);
+        }
+        drop(cleaned);
+        if let Some(voice) = lock(&self.voices).get(&(who.into(), SoundOf::Voice)) {
+            voice.source.set_clean(on);
         }
     }
 
@@ -224,6 +241,7 @@ impl Incoming {
                 let gains = lock(&self.gains);
                 let gain = gains.get(&(who.to_string(), *of));
                 source.set_volume(gain.copied().unwrap_or(0.0));
+                source.set_clean(lock(&self.cleaned).contains(&**who));
                 *refused = None;
                 Some(source)
             }

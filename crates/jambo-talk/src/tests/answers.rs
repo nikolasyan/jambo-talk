@@ -65,7 +65,7 @@ impl Bench {
 
 const TUNE: MicTune = MicTune {
     volume: 1.0,
-    noise: false,
+    noise: None,
     gate: None,
     echo: jambo_app::settings::Echo::Nunca,
 };
@@ -224,6 +224,10 @@ fn som_e_rede_respondem_com_o_mesmo_numero() {
             id: "ninguem".into(),
             of: SoundOf::Voice,
             gain: 0.5,
+        },
+        Effect::Clean {
+            id: "ninguem".into(),
+            on: true,
         },
         Effect::Send {
             to: "ninguem".into(),

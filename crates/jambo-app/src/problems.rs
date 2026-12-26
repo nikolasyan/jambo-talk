@@ -193,6 +193,11 @@ problems! {
         "A parte do app que tira o ruído não abriu.",
         export!("Sua voz vai normalmente, só que com o ruído de fundo. Saia do canal e entre de novo. Se continuar, ")
     }
+    NoiseStrong + repeats {
+        "Troquei o supressor de ruído pro Padrão",
+        "Este PC não deu conta do Forte, e a sua voz ia chegar picotada.",
+        "Sua voz continua limpa, e não precisa fazer nada. Pra usar o Forte, feche programas pesados, saia do canal e entre de novo. Se repetir, deixe no Padrão em Ajustes › Áudio."
+    }
     Gate + report {
         "\"Cortar sons baixos\" não ligou",
         "A parte do app que corta esses sons não abriu.",

@@ -1,7 +1,7 @@
 //! A cópia dos ajustes que a pessoa mexe. Só vale depois do "Aplicar".
 
 use jambo_app::{
-    settings::{Echo, Prefs, Quality, VoiceMode},
+    settings::{Denoise, Echo, Prefs, Quality, VoiceMode},
     Action, App,
 };
 
@@ -15,6 +15,7 @@ pub enum Change {
     MicVolume(f32),
     ChannelVolume(f32),
     Noise(bool),
+    Denoise(Denoise),
     CutQuiet(bool),
     /// Em dB.
     Gate(f32),
@@ -125,7 +126,7 @@ impl Settings {
         }
         if self.base != *now {
             follow! {
-                mic_id cam_id speaker_id noise_suppression echo cut_quiet gate_threshold cam_quality
+                mic_id cam_id speaker_id noise_suppression denoise echo cut_quiet gate_threshold cam_quality
                 screen_quality video_on_click voice_mode ptt_key channel_sounds
                 channel_volume group_sounds touch_sounds join_on_click animated_background jambos fancy_loader mic_volume
             }
@@ -147,6 +148,7 @@ impl Settings {
             Change::Cam(id) => p.cam_id = id,
             Change::MicVolume(percent) => p.mic_volume = percent / 100.0,
             Change::Noise(on) => p.noise_suppression = on,
+            Change::Denoise(which) => p.denoise = which,
             Change::CutQuiet(on) => p.cut_quiet = on,
             Change::Gate(db) => p.gate_threshold = db,
             Change::Echo(echo) => p.echo = echo,
@@ -245,8 +247,13 @@ mod tests {
         // Trocar de aparelho reabre; mexer no tratamento, não.
         let actions = settings.change(Change::Mic(Some("outro".into())), &app);
         assert!(matches!(&actions[1], Action::TestMic { device: Some(id), .. } if id == "outro"));
-        let actions = settings.change(Change::Noise(!tune.noise), &app);
-        assert!(matches!(actions[1], Action::TuneMicTest(t) if t.noise != tune.noise));
+        let actions = settings.change(Change::Denoise(Denoise::Forte), &app);
+        assert!(matches!(actions[1], Action::TuneMicTest(t) if t.noise == Some(Denoise::Forte)));
+        let actions = settings.change(Change::Noise(false), &app);
+        assert!(matches!(actions[1], Action::TuneMicTest(t) if t.noise.is_none()));
+        // Com ele desligado, qual é não muda nada no som.
+        let actions = settings.change(Change::Denoise(Denoise::Suave), &app);
+        assert_eq!(actions, [Action::EditSettings]);
         // O que não é do microfone não mexe no teste.
         assert_eq!(settings.change(Change::Jambos(false), &app).len(), 1);
     }

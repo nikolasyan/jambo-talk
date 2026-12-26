@@ -13,7 +13,7 @@ use std::{
 
 use jambo_app::{
     problems::ProblemId,
-    settings::{Device, Echo, MySounds},
+    settings::{Denoise, Device, Echo, MySounds},
     DeviceError, DeviceEvent, Event, MicTune, OpenedBy, Silence, Sound as Tone, SoundOf, Ticket,
     Whose,
 };
@@ -27,7 +27,7 @@ use jambo_media::{
     clock::Clock,
     codec::Codec,
     device::{self, Choice, DeviceId, Devices, Direction},
-    mic::{EchoMode, MicControl, Steps},
+    mic::{EchoMode, MicControl, NoiseMode, Steps},
 };
 
 use crate::{jobs::aside, mail::Mail, net::Net, tones};
@@ -321,7 +321,12 @@ fn choice(id: Option<String>) -> Choice {
 
 fn apply(mic: &MicControl, tune: MicTune) {
     mic.set_volume(tune.volume);
-    mic.set_noise_suppression(tune.noise);
+    mic.set_noise(match tune.noise {
+        None => NoiseMode::Off,
+        Some(Denoise::Suave) => NoiseMode::Light,
+        Some(Denoise::Padrao) => NoiseMode::Standard,
+        Some(Denoise::Forte) => NoiseMode::Strong,
+    });
     mic.set_gate(tune.gate);
     mic.set_echo(match tune.echo {
         Echo::Automatico => EchoMode::Auto,
@@ -608,6 +613,8 @@ impl Desk {
                 self.mail.event(Event::Problem(ProblemId::VoiceOut));
             }
             Heard::EncodeBack => self.mail.event(Event::Solved(ProblemId::VoiceOut)),
+            Heard::NoiseGaveUp => self.mail.event(Event::Problem(ProblemId::NoiseStrong)),
+            Heard::NoiseBack => self.mail.event(Event::Solved(ProblemId::NoiseStrong)),
             Heard::Played {
                 number,
                 whole: true,

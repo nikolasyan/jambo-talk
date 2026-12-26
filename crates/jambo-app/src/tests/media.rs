@@ -1,5 +1,7 @@
 //! O que vai pra cada um, ligações, versões e gente demais.
 
+use std::collections::BTreeMap;
+
 use super::world::*;
 use crate::{
     problems::ProblemId,
@@ -236,6 +238,31 @@ fn a_ligacao_que_volta_fica_sabendo_de_tudo_de_novo() {
     assert!(w.told.is_empty());
     w.link("ana", LinkState::Direct);
     assert_eq!(w.told["ana"].viewing, ["ana"]);
+}
+
+#[test]
+fn tirar_o_ruido_de_uma_pessoa_fica_salvo_e_vale_quando_ela_volta() {
+    let mut w = World::new();
+    w.enter();
+    w.presence(vec![live("ana"), live("bia")]);
+    w.up(&["ana", "bia"]);
+    assert!(w.cleaned.is_empty(), "já vem desligado: nada a dizer");
+    w.act(Action::ToggleClean("ana".into()));
+    assert_eq!(w.cleaned, BTreeMap::from([("ana".into(), true)]));
+    w.run(1000);
+    assert!(w.saved.as_ref().unwrap().cleaned.contains("ana"));
+    // Saiu do canal e entrou de novo: a voz dela é outra, e o pedido vai de novo.
+    w.cleaned.clear();
+    w.act(Action::Leave);
+    w.run(1000);
+    w.enter();
+    w.presence(vec![live("ana"), live("bia")]);
+    w.up(&["ana", "bia"]);
+    assert_eq!(w.cleaned.get("ana"), Some(&true));
+    w.act(Action::ToggleClean("ana".into()));
+    assert_eq!(w.cleaned.get("ana"), Some(&false));
+    w.run(1000);
+    assert!(w.saved.as_ref().unwrap().cleaned.is_empty());
 }
 
 #[test]

@@ -10,11 +10,12 @@ use std::sync::{
 };
 
 use crate::{
+    clean::RnNoise,
     clock::Clock,
     codec::{Decoder, Kind, Packet, MAX_PACKET},
     level::{ramp, Limiter, Meter, SILENCE_DB},
     mic::clean_volume,
-    pcm::{BLOCK, CHANNELS},
+    pcm::{Block, BLOCK, CHANNELS},
     queue::{Parcel, Queue},
     ring::{ring, AtomicF32, Reader, Writer},
 };
@@ -85,6 +86,7 @@ pub enum SourceError {
 /// O que os dois lados de uma pessoa dividem.
 struct Shared {
     volume: AtomicF32,
+    clean: AtomicBool,
     gone: AtomicBool,
     level: AtomicF32,
     average: AtomicF32,
@@ -134,6 +136,12 @@ impl Source {
         self.shared.volume.set(clean_volume(volume, MAX_VOLUME));
     }
 
+    /// Tira daqui o ruído de fundo desta voz, sem depender do outro lado. No som de uma tela
+    /// não faz nada.
+    pub fn set_clean(&self, on: bool) {
+        self.shared.clean.store(on, Ordering::Relaxed);
+    }
+
     /// A altura agora, em dB, antes do volume escolhido aqui: serve pra mostrar quem fala.
     pub fn level(&self) -> f32 {
         self.shared.level.get()
@@ -166,10 +174,35 @@ impl Drop for Source {
     }
 }
 
+/// Tira o ruído de uma voz que chega.
+struct Cleaner {
+    noise: RnNoise,
+    on: bool,
+}
+
+impl Cleaner {
+    /// Ligar e desligar passa de um som pro outro em 10 ms, sem estalo.
+    fn process(&mut self, block: &mut Block, on: bool) {
+        let before = std::mem::replace(&mut self.on, on);
+        if !on && !before {
+            return;
+        }
+        let raw = *block;
+        self.noise.process(block);
+        let (from, to) = (f32::from(u8::from(before)), f32::from(u8::from(on)));
+        for (i, (out, raw)) in block.iter_mut().zip(raw).enumerate() {
+            let part = from + (to - from) * i as f32 / BLOCK as f32;
+            *out = *out * part + raw * (1.0 - part);
+        }
+    }
+}
+
 /// O lado da thread do som.
 struct Lane {
     kind: Kind,
     queue: Queue,
+    /// Só nas vozes.
+    cleaner: Option<Cleaner>,
     inbox: Receiver<Parcel>,
     shared: Arc<Shared>,
     volume: f32,
@@ -192,6 +225,9 @@ impl Lane {
             self.queue.push(parcel);
         }
         self.queue.pull(now, out);
+        if let (Some(cleaner), Ok(voice)) = (&mut self.cleaner, <&mut Block>::try_from(&mut *out)) {
+            cleaner.process(voice, self.shared.clean.load(Ordering::Relaxed));
+        }
         self.shared.level.set(self.now.push(out));
         self.shared.average.set(self.average.push(out));
         self.shared.publish(self.queue.stats());
@@ -306,6 +342,7 @@ impl MixerControl {
         }
         let shared = Arc::new(Shared {
             volume: AtomicF32::new(1.0),
+            clean: AtomicBool::new(false),
             gone: AtomicBool::new(false),
             level: AtomicF32::new(SILENCE_DB),
             average: AtomicF32::new(SILENCE_DB),
@@ -323,6 +360,10 @@ impl MixerControl {
         let lane = Box::new(Lane {
             kind,
             queue: Queue::new(kind, decoder),
+            cleaner: (kind == Kind::Voice).then(|| Cleaner {
+                noise: RnNoise::new(),
+                on: false,
+            }),
             inbox,
             shared,
             volume: 1.0,
@@ -635,6 +676,45 @@ mod tests {
         near(talk(&mut room, &mut [&mut a]), [0.1; 2]);
         assert_eq!(room.mixer.lanes.len(), 1);
         room.control.tidy();
+    }
+
+    /// Limpar a voz de alguém aqui não depende do PC dele, e não mexe na dos outros.
+    #[test]
+    fn da_pra_tirar_o_ruido_de_uma_pessoa_so() {
+        let mut cleaner = Cleaner {
+            noise: RnNoise::new(),
+            on: false,
+        };
+        let mut seed = 1_u32;
+        let mut hiss = || -> Block {
+            std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed as f32 / u32::MAX as f32 - 0.5) * 0.05
+            })
+        };
+        let power = crate::level::power;
+        crate::no_alloc::check(|| {
+            let raw = hiss();
+            let mut same = raw;
+            cleaner.process(&mut same, false);
+            assert!(same == raw, "desligado, não encosta no som");
+            let (mut before, mut after) = (0.0, 0.0);
+            for n in 0..600 {
+                let raw = hiss();
+                let mut out = raw;
+                cleaner.process(&mut out, true);
+                if n >= 400 {
+                    (before, after) = (before + power(&raw), after + power(&out));
+                }
+            }
+            assert!(before / after > 100.0, "{}", before / after);
+            // Desligar passa de um pro outro dentro de um bloco.
+            cleaner.process(&mut hiss(), false);
+            let raw = hiss();
+            let mut same = raw;
+            cleaner.process(&mut same, false);
+            assert!(same == raw);
+        });
     }
 
     #[test]

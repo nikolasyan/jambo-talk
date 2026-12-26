@@ -582,6 +582,7 @@ impl Program {
             Effect::CloseSpeaker { ask } => hands.audio.close_speaker(ask),
             Effect::Silence(on) => hands.audio.silence(on),
             Effect::Gain { id, of, gain } => hands.incoming.gain(&id, of, gain),
+            Effect::Clean { id, on } => hands.incoming.clean(&id, on),
             Effect::ChosenSounds {
                 mine,
                 enter,

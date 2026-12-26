@@ -588,6 +588,13 @@ impl App {
                 };
                 self.set_volume(id, SoundOf::Screen, volume);
             }
+            Action::ToggleClean(id) => {
+                let all = &mut self.cx.saved.cleaned;
+                if !all.remove(&id) {
+                    all.insert(id);
+                }
+                self.cx.unsaved = true;
+            }
 
             Action::Select(id) => {
                 self.ui.picked = Some(id.clone());

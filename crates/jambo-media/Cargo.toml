@@ -8,6 +8,11 @@ repository.workspace = true
 
 [dependencies]
 # Presas de propósito: mudança nelas muda o som, e só entra depois da prova.
+# O DeepFilterNet, com o modelo junto (ADR 0025). O do crates.io parou em 2022: este é o
+# repositório do autor, num commit fixo.
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "d375b2d8309e0935d165700c91da9de862a99c31", default-features = false, features = ["default-model", "tract"] }
+# A versão que ele usa nas contas.
+ndarray = "0.15"
 nnnoiseless = { version = "=0.5.2", default-features = false }
 ropus = "=0.12.18"
 sonora = "=0.3.0"

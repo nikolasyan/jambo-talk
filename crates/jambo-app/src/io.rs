@@ -8,7 +8,7 @@ use crate::{
     links::LinkNumbers,
     net::{NoticeAction, WindowsPage},
     problems::ProblemId,
-    settings::{Echo, Listed, MySounds, Prefs, Quality, Saved, VideoPreset, VoiceMode},
+    settings::{Denoise, Echo, Listed, MySounds, Prefs, Quality, Saved, VideoPreset, VoiceMode},
 };
 
 pub type PeerId = String;
@@ -156,6 +156,8 @@ pub enum Action {
     /// Pegou no controle de volume da tela: guarda como estava, pra religar igual.
     GrabVolume(PeerId),
     ToggleScreenMute(PeerId),
+    /// "Tirar o ruído desta pessoa".
+    ToggleClean(PeerId),
 
     // Telas.
     /// Clicou no nome do canal.
@@ -659,7 +661,8 @@ pub enum Whose {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MicTune {
     pub volume: f32,
-    pub noise: bool,
+    /// `None` deixa o ruído passar.
+    pub noise: Option<Denoise>,
     /// Corta o que ficar abaixo disto, em dB.
     pub gate: Option<f32>,
     pub echo: Echo,
@@ -669,7 +672,7 @@ impl MicTune {
     /// O som como vem do aparelho, só pra saber se ele abre.
     pub(crate) const RAW: Self = Self {
         volume: 1.0,
-        noise: false,
+        noise: None,
         gate: None,
         echo: Echo::Nunca,
     };
@@ -813,6 +816,11 @@ pub enum Effect {
         id: PeerId,
         of: SoundOf,
         gain: f32,
+    },
+    /// Tira ou não, aqui, o ruído de fundo da voz de alguém.
+    Clean {
+        id: PeerId,
+        on: bool,
     },
     /// Os sons de entrada e saída escolhidos. Vale o só deste PC, depois o do grupo, depois o do
     /// app: um que não abre é como se não existisse. Com `on` desligado, os do grupo valem só

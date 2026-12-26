@@ -7,8 +7,8 @@ use iced::{
 };
 use jambo_app::{
     settings::{
-        Device, Echo, Quality, VideoPreset, VoiceMode, GATE_MAX, GATE_MIN, MAX_CHANNEL_VOLUME,
-        MAX_MIC_VOLUME, VOLUME_STEP,
+        Denoise, Device, Echo, Quality, VideoPreset, VoiceMode, GATE_MAX, GATE_MIN,
+        MAX_CHANNEL_VOLUME, MAX_MIC_VOLUME, VOLUME_STEP,
     },
     texts,
     updates::CheckResult,
@@ -362,6 +362,14 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
             Change::Echo(echo),
         )
     });
+    let denoise = Denoise::ALL.into_iter().map(|which| {
+        option(
+            p.denoise == which,
+            which.label(),
+            which.hint(),
+            Change::Denoise(which),
+        )
+    });
     let cut = p.cut_quiet.then(|| gate(p.gate_threshold));
     let mut all = page()
         .push(device(ui, app, s, Select::Mic))
@@ -370,9 +378,13 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
         .push(switch(
             p.noise_suppression,
             "Supressor de ruído",
-            "Tira ventilador, teclado e barulho de fundo da sua voz (RNNoise).",
+            "Tira ventilador, teclado e barulho de fundo da sua voz.",
             Change::Noise,
         ))
+        .push(
+            p.noise_suppression
+                .then(|| choices("Qual supressor", column(denoise).spacing(10))),
+        )
         .push(switch(
             p.cut_quiet,
             "Cortar sons baixos",

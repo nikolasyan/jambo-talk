@@ -163,7 +163,7 @@ fn mexer_no_tratamento_vale_na_hora_no_teste() {
     w.run(100);
     let gate = Some(-30.0);
     let tune = MicTune {
-        noise: false,
+        noise: None,
         gate,
         ..tune
     };

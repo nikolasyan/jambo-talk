@@ -9,7 +9,7 @@ use jambo_core::{
 use super::world::*;
 use crate::{
     problems::ProblemId,
-    settings::{Devices, Echo, MySounds, Prefs, Quality, VoiceMode},
+    settings::{Denoise, Devices, Echo, MySounds, Prefs, Quality, VoiceMode},
     storage::Loaded,
     texts::people,
     tiles::TileKey,
@@ -409,6 +409,7 @@ fn aplicar_grava_todos_os_campos() {
         cam_id: Some("webcam".into()),
         speaker_id: Some("caixa".into()),
         noise_suppression: false,
+        denoise: Denoise::Forte,
         echo: Echo::Nunca,
         cut_quiet: true,
         gate_threshold: -30.0,
