@@ -132,3 +132,8 @@ docs/                arquitetura e decisões (ADRs)
 | `bash testes/rodar.sh` | Estilo, avisos do compilador e os testes, sem tocar som nem abrir aparelho |
 | `bash testes/rodar.sh --tudo` | Também as simulações de rede e de vídeo. Antes de um pacote |
 | `cargo run -p jambo-ui --example vitrine` | Mostra as telas com gente de mentira |
+
+## Licença
+
+Todos os direitos reservados. O código não pode ser copiado, modificado nem distribuído sem
+autorização por escrito do autor: veja [`LICENSE`](LICENSE).

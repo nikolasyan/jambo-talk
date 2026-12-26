@@ -3,7 +3,7 @@ name = "jambo-media"
 description = "Som do Jambo Talk, direto com o Windows e sem navegador."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

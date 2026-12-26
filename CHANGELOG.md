@@ -18,6 +18,8 @@ Preparação pra grupos maiores e pras próximas versões (ADR 0020). Conversa c
 - Volume do som de entrada e saída, em Ajustes › Áudio, de 0% a 200% e com botões pra ouvir. Só muda pra você.
 - Quem está com o app aberto fica sabendo da versão nova na hora em que alguém do grupo souber dela, sem
   procurar (ADR 0021). Vale entre quem já tiver esta versão.
+- A licença deixou de ser MIT: agora são todos os direitos reservados (`LICENSE`). As versões já publicadas como
+  MIT continuam como estavam.
 
 ## [0.2.2] — 2026-12-26
 

@@ -5,7 +5,7 @@ members = ["crates/jambo-app", "crates/jambo-core", "crates/jambo-media", "crate
 [workspace.package]
 version = "0.2.2"
 edition = "2021"
-license = "MIT"
+license-file = "LICENSE"
 repository = "https://github.com/nikolasyan/jambo-talk"
 
 [workspace.dependencies]

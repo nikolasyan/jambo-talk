@@ -3,7 +3,7 @@ name = "jambo-pc"
 description = "O que o Jambo Talk pede ao Windows, fora som e imagem."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 publish = false
 
