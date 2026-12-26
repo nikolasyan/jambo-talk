@@ -485,6 +485,7 @@ fn janela_minimizada_ou_jogo_em_tela_cheia_avisa_ate_voltar() {
     for (why, alert) in [
         (Pause::Minimized, ProblemId::ScreenMinimized),
         (Pause::ExclusiveGame, ProblemId::ScreenExclusive),
+        (Pause::Blocked, ProblemId::ScreenBlocked),
     ] {
         let (mut w, ticket) = with_screen();
         w.on(Event::CapturePaused { ticket, why });

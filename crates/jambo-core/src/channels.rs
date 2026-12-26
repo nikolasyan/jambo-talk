@@ -268,10 +268,19 @@ impl GroupState {
         let before = self.visible();
         let limit = latest(now_ms);
         self.name.merge(&other.name, limit);
+        // Um estado de fora nunca toma o lugar dos canais daqui: até a v0.2.1, 96 canais
+        // inventados com data antiga expulsavam todos, até o Geral.
+        let mut room = MAX_ENTRIES.saturating_sub(self.live().count());
         for (id, theirs) in &other.channels {
             if let Some(mine) = self.channels.get_mut(id) {
                 mine.merge(theirs, limit);
             } else if theirs.name.stamp.at_ms.max(theirs.deleted.stamp.at_ms) <= limit {
+                if !theirs.deleted.value {
+                    if room == 0 {
+                        continue;
+                    }
+                    room -= 1;
+                }
                 self.channels.insert(id.clone(), theirs.clone());
             }
         }
@@ -364,9 +373,10 @@ impl GroupState {
     /// Corta o que passa dos tetos. Canal vivo nunca perde lugar pra lápide:
     /// com vivos demais (vários PCs criaram offline e se juntaram), sobram
     /// menos lápides. Passar de [`MAX_ENTRIES`] vivos é só por abuso, e aí
-    /// ficam os mais antigos.
+    /// ficam o Geral e os mais antigos.
     fn prune(&mut self) {
-        let live = self.live_by_age();
+        let mut live = self.live_by_age();
+        live.sort_by_key(|(id, _)| id.as_str() != GENERAL_ID);
         let room = MAX_TOMBSTONES.min(MAX_ENTRIES.saturating_sub(live.len()));
         let mut excess: Vec<String> = live
             .into_iter()
@@ -628,6 +638,35 @@ mod tests {
         }
         assert!(ana.is_live(&id));
         assert_fits(&ana);
+    }
+
+    #[test]
+    fn uma_enxurrada_de_canais_inventados_nao_tira_os_de_verdade() {
+        let mut mine = GroupState::default();
+        let real = mine.create("Jogatina", at(T, "ana")).unwrap();
+        // Mais antigos que tudo, e com ids que vêm antes de "geral".
+        let mut flood = GroupState::default();
+        for n in 0..MAX_ENTRIES {
+            let name = Lww::new("x".to_owned(), at(1, "zzz"));
+            let mut fake = Channel::live(name, Stamp::default());
+            fake.created_ms = 0;
+            flood.channels.insert(format!("{n:02}"), fake);
+        }
+        let flood = flood.clean();
+        for _ in 0..3 {
+            mine.merge(&flood, T + DAY);
+            assert!(mine.is_live(GENERAL_ID) && mine.is_live(&real));
+            assert_fits(&mine);
+        }
+        // Quem chega agora também fica com o Geral, venha o que vier.
+        let mut new = GroupState::default();
+        new.merge(&flood, T + DAY);
+        assert!(new.is_live(GENERAL_ID));
+        // E o que já estava guardado com canais demais não perde o Geral no corte.
+        let mut full = flood;
+        full.prune();
+        assert!(full.is_live(GENERAL_ID));
+        assert_fits(&full);
     }
 
     #[test]

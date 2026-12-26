@@ -3,6 +3,21 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.2.2] — 2026-12-26
+
+Os achados da revisão da 0.2.1. Conversa com a 0.2.0 e a 0.2.1 normalmente.
+
+- O som da tela não some mais depois de um barulho alto. Na 0.2.1, com o jogo baixo, uma notificação de 1 s
+  deixava ele quase mudo por mais de 2 minutos.
+- Numa cena quieta depois de som normal, o volume sobe menos, e a fala volta sem susto.
+- O aviso de "quase mudo" só aparece quando a galera quase não ouve mesmo, e sai sozinho se o som parar.
+- No Windows 10, se o Windows impedir a cópia da tela (pedido de administrador, PC bloqueado), quem compartilha
+  recebe um aviso. Se a cópia não voltar, o app tenta o outro caminho, com a borda.
+- Ninguém consegue mais apagar todos os canais, nem o Geral, com uma mensagem adulterada.
+- O diagnóstico de quem compartilha mostra a cada 10 s o volume do som que entrou e do que saiu, e se a tela foi
+  copiada sem borda.
+- Atualizada a biblioteca que lê as mensagens da rede pública (RUSTSEC-2026-0715).
+
 ## [0.2.1] — 2026-12-26
 
 O que apareceu na primeira chamada com a 0.2.0 (ADR 0019). Conversa com a 0.2.0 normalmente.

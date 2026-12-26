@@ -387,6 +387,8 @@ pub enum Pause {
     Minimized,
     /// Um jogo tomou a tela só pra ele.
     ExclusiveGame,
+    /// O Windows não está deixando copiar a tela.
+    Blocked,
 }
 
 /// Por que esse aparelho abriu.
