@@ -1,15 +1,17 @@
 # Gera o instalador do Windows e deixa um rascunho nos Releases quando uma tag v* sobe.
 # Pra lançar: baixe o instalador do rascunho, teste e clique em Publish release.
 # Só aí o app de todo o grupo se atualiza sozinho. Antes de montar o rascunho:
-#   1. a tag tem que bater com a versão dos arquivos do projeto;
-#   2. todas as checagens do ci.yml têm que passar.
+#   1. a tag tem que bater com a versão do projeto;
+#   2. todas as checagens do ci.yml têm que passar;
+#   3. o instalador novo tem que atualizar a versão publicada, com ela aberta, e desinstalar.
 # As actions ficam presas a um commit: a chave que assina passa por elas, e uma
 # tag pode ser trocada por outra pessoa. Pra atualizar, troque o commit e o comentário.
 # Pra rodar à mão (Run workflow), escolha uma tag na lista; numa branch, falha.
 #
 # Antes de usar, crie em Settings › Secrets and variables › Actions:
 #   - secret TAURI_SIGNING_PRIVATE_KEY: o conteúdo do arquivo .chaves/jambo-talk-updater.key,
-#     que assina cada versão pra atualização automática aceitar
+#     que assina cada versão pra atualização automática aceitar. O nome vem da ferramenta que
+#     assina, a única parte do Tauri que ficou;
 #   - secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD (opcional): a senha da chave, se tiver
 #   - variável JAMBO_GROUP_NAME (opcional): o nome inicial do grupo
 name: Release
@@ -48,17 +50,11 @@ jobs:
 
       - name: Conferir se a tag bate com a versão
         run: |
-          falhou=0
-          conferir() {
-            if [ "v$2" != "$GITHUB_REF_NAME" ]; then
-              echo "::error file=$1::A tag é $GITHUB_REF_NAME, mas a versão em $1 é '$2'."
-              falhou=1
-            fi
-          }
-          conferir package.json "$(node -p 'require("./package.json").version')"
-          conferir src-tauri/tauri.conf.json "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
-          conferir Cargo.toml "$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)"
-          exit $falhou
+          versao="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)"
+          if [ "v$versao" != "$GITHUB_REF_NAME" ]; then
+            echo "::error file=Cargo.toml::A tag é $GITHUB_REF_NAME, mas a versão em Cargo.toml é '$versao'."
+            exit 1
+          fi
 
   checagens:
     name: Checagens
@@ -68,36 +64,68 @@ jobs:
   windows:
     name: Instalador do Windows
     needs: checagens
-    runs-on: windows-latest
+    # A windows-latest não traz mais o NSIS, que monta o instalador.
+    runs-on: windows-2022
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
-          version: 10
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 22
-          cache: pnpm
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: "1.100.1"
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - run: pnpm install --frozen-lockfile
-
-      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+      - name: Compilar
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           JAMBO_GROUP_NAME: ${{ vars.JAMBO_GROUP_NAME }}
+        run: cargo build --release --locked -p jambo-talk
+
+      - name: Montar o instalador
+        run: instalador/montar.ps1 -App target/release/jambo-talk.exe -Versao $env:GITHUB_REF_NAME.TrimStart('v') -Saida saida
+
+      - name: Atualizar a versão publicada e desinstalar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern "*x64-setup.exe" --output antigo.exe
+          if ($LASTEXITCODE -ne 0) { throw "Não achei a versão publicada pra testar a atualização." }
+          $env:GH_TOKEN = ""
+          $versao = $env:GITHUB_REF_NAME.TrimStart('v')
+          instalador/testar.ps1 -Novo "saida/Jambo.Talk_${versao}_x64-setup.exe" -Versao $versao -Antigo antigo.exe -Pronto "Jambo Talk pronto"
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+      - name: Pegar a ferramenta que assina
+        working-directory: instalador/assinatura
+        run: pnpm install --frozen-lockfile --ignore-workspace
+
+      - name: Assinar
+        working-directory: instalador/assinatura
+        env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Jambo Talk ${{ github.ref_name }}"
-          releaseBody: "Baixe o instalador (.exe) aqui embaixo e rode no Windows. Quem já tem o app recebe esta versão sozinho."
-          includeUpdaterJson: true
-          # Rascunho: ninguém recebe nada até alguém testar e clicar em publicar.
-          releaseDraft: true
-          prerelease: false
+        run: |
+          $versao = $env:GITHUB_REF_NAME.TrimStart('v')
+          pnpm exec tauri signer sign --app-version $versao "../../saida/Jambo.Talk_${versao}_x64-setup.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Não deu pra assinar o instalador." }
+
+      # Rascunho: ninguém recebe nada até alguém testar e clicar em publicar.
+      - name: Deixar o rascunho
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $versao = $env:GITHUB_REF_NAME.TrimStart('v')
+          $notas = "Baixe o instalador (.exe) aqui embaixo e rode no Windows. Quem já tem o app recebe esta versão sozinho."
+          instalador/aviso.ps1 -Instalador "saida/Jambo.Talk_${versao}_x64-setup.exe" -Versao $versao -Repositorio $env:GITHUB_REPOSITORY -Notas $notas
+          $arquivos = Get-ChildItem saida | ForEach-Object { $_.FullName }
+          gh release create $env:GITHUB_REF_NAME $arquivos --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "Jambo Talk $env:GITHUB_REF_NAME" --notes $notas
+          if ($LASTEXITCODE -ne 0) { throw "Não deu pra criar o rascunho." }

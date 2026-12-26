@@ -1,16 +1,37 @@
-//! Tipos que atravessam a ponte com o front.
-//!
-//! Cada um deriva `TS`, então o `cargo test` gera o mesmo tipo em TypeScript
-//! em `src/lib/api/types/`. Assim o contrato entre front e back não sai de
-//! sincronia.
+//! O que o núcleo conta pro resto do app: a lista de pessoas, os canais, o estado da rede.
 
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
+
+use crate::blob::Blob;
+
+/// Algo falhou neste PC e a pessoa precisa saber. O texto de cada um, com o motivo e o
+/// que fazer, fica em `jambo-app` (`problems.rs`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    /// A chave que identifica este PC estragou, e o app criou outra.
+    IdentityReset,
+    /// O perfil estragou: nome, foto e código do grupo voltaram ao zero.
+    ProfileReset,
+    /// O arquivo dos canais estragou: voltou a ter só o Geral.
+    GroupReset,
+    /// O arquivo dos canais existe, mas não abriu. O app tenta de novo sozinho.
+    GroupUnread,
+    /// A lista de grupos guardados estragou ou não abriu.
+    GroupsUnread,
+    /// Não dá pra gravar no disco.
+    NotSaving,
+    /// O app fechou por um erro na última vez. Daqui pra baixo, quem avisa é o programa.
+    Crashed,
+    /// O registro em arquivo não ligou.
+    NoLog,
+    /// Não dá pra perceber quando o microfone padrão do Windows muda.
+    MicWatch,
+}
 
 /// O próprio perfil: id, nome e foto.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ProfileView {
     /// Id do membro (chave pública do iroh, em z-base-32).
     pub id: String,
@@ -18,18 +39,53 @@ pub struct ProfileView {
     pub name: Option<String>,
     /// Foto em data URL, ou `None`.
     pub avatar: Option<String>,
+    /// O banner do perfil em data URL, ou `None`. O front antigo não usa.
+    #[serde(skip)]
+    pub banner: Option<String>,
+    /// Os quadros da foto que se mexe, ou `None`. O front antigo não usa.
+    #[serde(skip)]
+    pub motion: Option<Blob>,
     /// Código do grupo salvo neste PC, ou `None` antes de digitar.
     pub group_code: Option<String>,
+    /// Os outros grupos em que a pessoa já esteve, do mais recente pro mais antigo.
+    #[serde(skip)]
+    pub groups: Vec<OtherGroup>,
+}
+
+impl ProfileView {
+    /// Todos os códigos guardados neste PC. Nenhum pode ir no diagnóstico.
+    pub fn codes(&self) -> Vec<&str> {
+        let others = self.groups.iter().map(|g| g.code.as_str());
+        self.group_code
+            .as_deref()
+            .into_iter()
+            .chain(others)
+            .collect()
+    }
+}
+
+/// Um grupo guardado, pra voltar sem digitar o código.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherGroup {
+    pub code: String,
+    pub name: String,
+    /// Os nomes dos canais: dois grupos podem ter o mesmo nome.
+    pub channels: Vec<String>,
 }
 
 /// Um membro do grupo, como aparece nas listas.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct MemberView {
     pub id: String,
     pub name: String,
     pub avatar: Option<String>,
+    /// O banner do perfil em data URL, ou `None`. O front antigo não usa.
+    #[serde(skip)]
+    pub banner: Option<String>,
+    /// Os quadros da foto que se mexe, ou `None`. O front antigo não usa.
+    #[serde(skip)]
+    pub motion: Option<Blob>,
     pub online: bool,
     pub is_me: bool,
     /// Canal de voz em que está, ou `None`.
@@ -40,9 +96,8 @@ pub struct MemberView {
 }
 
 /// Estado da conexão com o grupo.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum NetStatus {
     /// Abrindo o endpoint do iroh.
     Starting,
@@ -55,9 +110,8 @@ pub enum NetStatus {
 }
 
 /// Nome do grupo, canais e servidores STUN.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct GroupInfo {
     pub name: String,
     pub channels: Vec<ChannelView>,
@@ -65,9 +119,8 @@ pub struct GroupInfo {
 }
 
 /// Mensagem do WebRTC que chegou de outro membro.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct SignalFrom {
     pub from: String,
     /// JSON montado pelo front: uma descrição SDP ou um candidato ICE.
@@ -75,9 +128,8 @@ pub struct SignalFrom {
 }
 
 /// Um canal de voz, como aparece na barra.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ChannelView {
     /// Id fixo do canal. Renomear não muda o id.
     pub id: String,
@@ -85,18 +137,16 @@ pub struct ChannelView {
 }
 
 /// Nome do grupo e canais vivos, como a galera deixou.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct GroupView {
     pub name: String,
     pub channels: Vec<ChannelView>,
 }
 
 /// Resultado de uma etapa do diagnóstico de conexão.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum CheckState {
     /// Ainda testando.
     Pending,
@@ -107,9 +157,8 @@ pub enum CheckState {
 }
 
 /// O que o núcleo sabe sobre a conexão, pra tela de diagnóstico.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct NetReport {
     pub status: NetStatus,
     /// Servidor de reserva do iroh.

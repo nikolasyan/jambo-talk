@@ -1,11 +1,12 @@
-# Confere o núcleo em Rust, o front e o app do Windows a cada push e pull request.
+# Confere o código e o app do Windows a cada push e pull request.
 # A release (release.yml) chama este mesmo arquivo: o que falha aqui não é publicado.
 # O Rust tem versão fixa: um aviso novo do clippy não pode barrar uma release urgente.
 name: CI
 
 on:
   push:
-    branches: [main]
+    # As de versão também: dá pra ver o que falha antes de ir pra main e de criar a tag.
+    branches: [main, "v*.*"]
   pull_request:
   workflow_call:
 
@@ -14,59 +15,41 @@ permissions:
 
 jobs:
   core:
-    name: Núcleo em Rust
+    name: Núcleo
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: "1.100.1"
-          components: clippy, rustfmt
-      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo fmt -p jambo-core --check
-      - run: cargo clippy -p jambo-core --all-targets -- -D warnings
-      - run: cargo test -p jambo-core
-      - name: Tipos do front em dia com o Rust
-        run: git diff --exit-code src/lib/api/types
-
-  front:
-    name: Front em Svelte
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm check
-      - run: pnpm test
-      - run: pnpm build
-
-  windows:
-    name: App do Windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 22
-          cache: pnpm
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: "1.100.1"
           components: clippy, rustfmt
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --all --check
-      - run: pnpm install --frozen-lockfile
-      # O Tauri embute a pasta dist no app: sem ela o src-tauri nem compila.
-      - run: pnpm build
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      # Os testes do núcleo já rodam no outro job: aqui, só os do app do Windows.
-      - run: cargo test -p jambo-talk
+      - run: cargo clippy --locked -p jambo-core --all-targets -- -D warnings
+      - run: cargo test --locked -p jambo-core
+
+  windows:
+    name: App do Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.100.1"
+          components: clippy
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Os testes do núcleo já rodam no outro job.
+      # Ficam de fora `chamada`, que mede fluidez, e `janela`, que captura a tela: esta máquina não tem
+      # placa de vídeo nem área de trabalho. As duas rodam no PC, com `testes/rodar.sh --tudo` e à mão.
+      # Quem não entra na conta não vê o registro: os testes que falharam vão num aviso.
+      - name: Testes
+        shell: bash
+        run: |
+          testes() { cargo test --locked --no-fail-fast "$@"; }
+          { testes --workspace --exclude jambo-core --exclude jambo-video &&
+            testes -p jambo-video --lib --test compressao; } 2>&1 | tee saida.txt && exit 0
+          falhas=$(grep -aE "\.\.\. FAILED|panicked at|^error|SIGSEGV|exit code" -A3 saida.txt | grep -av "\.\.\. ok" | cut -c1-300 | head -c 3500 || true)
+          falhas=${falhas//'%'/'%25'}; falhas=${falhas//$'\r'/}
+          echo "::error::${falhas//$'\n'/'%0A'}"
+          exit 1

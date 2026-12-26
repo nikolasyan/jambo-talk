@@ -20,11 +20,16 @@ use crate::{
     clock,
     config::GOODBYE_MS,
     error::Result,
+    media::{self, Media},
     neighbors::Neighbors,
+    parts::{self, Inbox, Key, Kind, Outbox, Part},
     presence::PresenceBook,
-    store::{KnownMember, KnownMembers, SavedProfile, Store},
-    views::{CheckState, GroupView, MemberView, NetReport, NetStatus, SignalFrom},
-    wire::{self, Message, Presence, Profile},
+    sounds::GroupSounds,
+    store::{KnownMembers, SavedGroup, SavedProfile, Store},
+    views::{
+        CheckState, GroupView, MemberView, NetReport, NetStatus, OtherGroup, Problem, SignalFrom,
+    },
+    wire::{self, Abilities, Message, Piece, Presence, Profile, Want},
 };
 
 /// Estado local: o que este PC anuncia.
@@ -35,6 +40,38 @@ pub(super) struct Local {
     pub(super) mic: bool,
     pub(super) cam: bool,
     pub(super) screen: bool,
+}
+
+/// Outro PC com a mesma chave que este, percebido pelas mensagens dele.
+#[derive(Debug, Default)]
+pub(super) struct Twin {
+    /// A primeira e a última presença dele, e o número da última.
+    heard: Option<(Instant, Instant, u64)>,
+}
+
+/// Sem ouvir mais nada por isso, o outro fechou.
+const TWIN_GONE: Duration = Duration::from_secs(30);
+/// Sobras de antes de o app reabrir chegam de uma vez. Só um PC aberto segue anunciando.
+const TWIN_SURE: Duration = Duration::from_secs(10);
+
+impl Twin {
+    fn hear(&mut self, now: Instant, seq: u64) {
+        match &mut self.heard {
+            Some((_, last, number)) if now.saturating_duration_since(*last) < TWIN_GONE => {
+                if seq > *number {
+                    (*last, *number) = (now, seq);
+                }
+            }
+            heard => *heard = Some((now, now, seq)),
+        }
+    }
+
+    pub(super) fn is_here(&self, now: Instant) -> bool {
+        self.heard.is_some_and(|(first, last, _)| {
+            last.saturating_duration_since(first) >= TWIN_SURE
+                && now.saturating_duration_since(last) < TWIN_GONE
+        })
+    }
 }
 
 pub(super) struct Inner {
@@ -50,11 +87,15 @@ pub(super) struct Inner {
     pub(super) book: Mutex<PresenceBook>,
     pub(super) known: Mutex<KnownMembers>,
     pub(super) group: Mutex<GroupState>,
+    /// Os outros grupos em que a pessoa já esteve. Eles inteiros ficam só no disco.
+    pub(super) others: Mutex<Vec<OtherGroup>>,
     /// O `group.json` existe e ainda não abriu. Até abrir, nada é gravado por
     /// cima dele.
     pub(super) group_unread: AtomicBool,
     /// Os canais mudaram e a gravação falhou: falta tentar de novo.
     pub(super) group_unsaved: AtomicBool,
+    /// A pessoa já sabe que o disco não grava. Um aviso por vez que o app abre.
+    pub(super) told_not_saving: AtomicBool,
     pub(super) endpoint: Endpoint,
     pub(super) gossip: Gossip,
     /// Por onde mandar pro grupo. `None` enquanto a conexão é refeita.
@@ -68,13 +109,40 @@ pub(super) struct Inner {
     pub(super) wake: Notify,
     /// Pede pra conferir a hora do PC agora.
     pub(super) check_clock: Notify,
+    /// Qual teste do servidor de reserva vale. Um novo encerra o de antes.
+    pub(super) relay_round: AtomicU64,
+    /// O mesmo pro teste da DHT.
+    pub(super) dht_round: AtomicU64,
     /// Quando o nó abriu. Base do contador que só anda pra frente.
     pub(super) started: Instant,
     pub(super) closed: AtomicBool,
+    pub(super) twin: Mutex<Twin>,
+    /// Os sons de entrada e saída do grupo de agora.
+    pub(super) sounds: Mutex<GroupSounds>,
+    /// Os sons mudaram e a gravação falhou: falta tentar de novo.
+    pub(super) sounds_unsaved: AtomicBool,
+    /// O que falta mandar e o que está chegando, em pedaços.
+    pub(super) outbox: Mutex<Outbox>,
+    pub(super) inbox: Mutex<Inbox>,
     pub(super) router: Router,
+    pub(super) media: Media,
+    /// Num teste, quem acha os outros no lugar da DHT.
+    #[cfg(any(test, feature = "lab"))]
+    pub(super) lab: Option<crate::lab::Lab>,
 }
 
 impl Inner {
+    /// Conta pra pessoa que algo falhou neste PC.
+    pub(super) fn tell(&self, problem: Problem) {
+        let _ = self.events.send(CoreEvent::Problem(problem));
+    }
+
+    fn tell_not_saving(&self) {
+        if !self.told_not_saving.swap(true, Ordering::Relaxed) {
+            self.tell(Problem::NotSaving);
+        }
+    }
+
     /// Número de sequência sempre crescente, mesmo depois de reiniciar o app.
     pub(super) fn next_seq(&self) -> u64 {
         let floor = now_ms() * 1000;
@@ -110,6 +178,19 @@ impl Inner {
                 return;
             };
             let mut messages = vec![self.presence_of(&local)];
+            let mark = |bytes: Option<&[u8]>| bytes.map_or(0, parts::mark);
+            let banner = local.profile.banner.as_deref().map(str::as_bytes);
+            let mut items = vec![
+                (wire::ABILITY_BANNER, mark(banner)),
+                (wire::ABILITY_MOTION, mark(local.profile.motion.as_deref())),
+            ];
+            if self.media.shared().is_enabled() {
+                items.push((wire::ABILITY_MEDIA, media::VERSION));
+            }
+            messages.push(Message::Abilities(Abilities {
+                seq: self.next_seq(),
+                items,
+            }));
             if with_profile {
                 messages.push(Message::Profile(Profile {
                     seq: self.next_seq(),
@@ -162,6 +243,52 @@ impl Inner {
         self.broadcast(&Message::Group(state)).await;
     }
 
+    /// Conta quais são os sons do grupo. Com os do app, que ninguém trocou, não há o que
+    /// contar.
+    pub(super) async fn announce_sounds(&self) {
+        let message = {
+            let sounds = self.sounds.lock().unwrap();
+            (!sounds.untouched()).then(|| Message::GroupSounds(sounds.tell(self.next_seq())))
+        };
+        if let Some(message) = message {
+            self.broadcast(&message).await;
+        }
+    }
+
+    /// Mostra e grava os sons do grupo. Falhar em gravar não é erro de quem trocou: o som já
+    /// vale, e o [`heartbeat_loop`](super::loops::heartbeat_loop) tenta de novo.
+    pub(super) fn sounds_changed(&self) {
+        self.emit_sounds();
+        self.save_sounds();
+    }
+
+    pub(super) fn save_sounds(&self) {
+        let saved = on_disk(|| {
+            let turn = self.store.turn();
+            let mut all = self.store.load_sounds()?;
+            let Some(code) = self.group_code.lock().unwrap().clone() else {
+                return Ok(());
+            };
+            all.insert(code, self.sounds.lock().unwrap().clone());
+            turn.save_sounds(&all)
+        });
+        if let Err(err) = &saved {
+            tracing::warn!("não consegui salvar os sons do grupo, tento de novo depois: {err}");
+            self.tell_not_saving();
+        }
+        self.sounds_unsaved.store(saved.is_err(), Ordering::Relaxed);
+    }
+
+    /// Os sons guardados de um grupo. Sem conseguir ler, os amigos contam de novo.
+    pub(super) fn saved_sounds(store: &Store, code: Option<&str>) -> GroupSounds {
+        let all = store.load_sounds().unwrap_or_else(|err| {
+            tracing::warn!("seguindo com os sons padrão por enquanto: {err}");
+            Default::default()
+        });
+        code.and_then(|code| all.get(code).cloned())
+            .unwrap_or_default()
+    }
+
     /// Salva, mostra e espalha uma mudança feita aqui nos canais.
     pub(super) async fn group_changed(&self) {
         self.emit_group();
@@ -184,9 +311,14 @@ impl Inner {
             });
             if let Err(err) = &saved {
                 tracing::warn!("não consegui salvar os canais, tento de novo depois: {err}");
+                self.tell_not_saving();
             }
             self.group_unsaved.store(saved.is_err(), Ordering::Relaxed);
         });
+        // O `group.json` pode ter aberto só agora, e estragado.
+        for problem in self.store.take_problems() {
+            self.tell(problem);
+        }
     }
 
     /// Se o `group.json` não abriu quando o app começou, tenta de novo e junta
@@ -224,6 +356,14 @@ impl Inner {
     /// Sem resposta dos servidores de hora, vale a de um amigo: o número de
     /// sequência da presença nasce do relógio dele. Dois PCs com a mesma hora
     /// errada é bem mais raro que uma rede que barra o SNTP.
+    /// Uma presença assinada com a minha chave. Acima do último número que saiu daqui, só pode
+    /// ser de outro PC.
+    fn hear_myself(&self, seq: u64) {
+        if seq > self.seq.load(Ordering::Relaxed) {
+            self.twin.lock().unwrap().hear(Instant::now(), seq);
+        }
+    }
+
     fn compare_clock(&self, their_seq: u64) {
         if self.report.lock().unwrap().clock != CheckState::Pending {
             return;
@@ -245,6 +385,10 @@ impl Inner {
             tracing::info!("mudanças feitas com a hora adiantada voltaram pro presente");
             self.emit_group();
             self.save_group();
+        }
+        let settled = self.sounds.lock().unwrap().settle(now_ms());
+        if settled {
+            self.save_sounds();
         }
     }
 
@@ -280,8 +424,15 @@ impl Inner {
                 return;
             }
         };
+        if self.media.shared().is_cut(from.as_bytes()) {
+            return;
+        }
+        let key = *from.as_bytes();
         let from = from.to_z32();
         if from == self.id {
+            if let Message::Presence(presence) = message {
+                self.hear_myself(presence.seq);
+            }
             return;
         }
         let left = || self.group_code.lock().unwrap().as_deref() != Some(code);
@@ -315,6 +466,57 @@ impl Inner {
                     }));
                 }
             }
+            Message::Abilities(theirs) => {
+                if left() {
+                    return;
+                }
+                self.media
+                    .heard_version(&from, theirs.get(wire::ABILITY_MEDIA));
+                let banner = theirs.get(wire::ABILITY_BANNER);
+                let motion = theirs.get(wire::ABILITY_MOTION);
+                let changed = {
+                    let mut book = self.book.lock().unwrap();
+                    !left() && book.hear_marks(&from, banner, motion)
+                };
+                if changed {
+                    self.remember(&from);
+                    self.emit_presence();
+                }
+            }
+            Message::Piece(piece) => {
+                let Some(kind) = Kind::from_number(piece.kind) else {
+                    return;
+                };
+                let mark = piece.mark;
+                let part = Part {
+                    key: Key { kind, mark },
+                    index: piece.index,
+                    total: piece.total,
+                    bytes: piece.bytes,
+                };
+                self.hear_part(part, now);
+            }
+            Message::Want(want) => {
+                let Some(kind) = Kind::from_number(want.kind) else {
+                    return;
+                };
+                let mark = want.mark;
+                let key = Key { kind, mark };
+                let mine = want.to == *self.key.public().as_bytes();
+                if mine && !left() && self.content(key).is_some() {
+                    let mut outbox = self.outbox.lock().unwrap();
+                    outbox.ask(key, want.first, want.end);
+                }
+            }
+            Message::GroupSounds(theirs) => {
+                let changed = {
+                    let mut mine = self.sounds.lock().unwrap();
+                    !left() && mine.hear(key, &theirs, now_ms())
+                };
+                if changed {
+                    self.sounds_changed();
+                }
+            }
             Message::Group(theirs) => {
                 let (changed, visible) = {
                     let mut mine = self.group.lock().unwrap();
@@ -338,21 +540,112 @@ impl Inner {
         }
     }
 
-    /// Guarda nome e foto de um membro, pra mostrar mesmo offline.
+    /// Junta um pedaço de algo que falta aqui e, com ele inteiro, guarda e mostra.
+    fn hear_part(&self, part: Part, now: u64) {
+        let key = part.key;
+        let wanted = self.book.lock().unwrap().wants(key) || self.sounds.lock().unwrap().wants(key);
+        if !wanted {
+            return;
+        }
+        let Some(data) = self.inbox.lock().unwrap().hear(part, now) else {
+            return;
+        };
+        let served = match key.kind {
+            Kind::Banner | Kind::Motion => {
+                let whose = self.book.lock().unwrap().keep(key, data);
+                for id in &whose {
+                    self.remember(id);
+                }
+                if !whose.is_empty() {
+                    self.emit_presence();
+                }
+                !whose.is_empty()
+            }
+            Kind::Enter | Kind::Leave => {
+                let kept = self.sounds.lock().unwrap().keep(key, data);
+                if kept {
+                    self.sounds_changed();
+                }
+                kept
+            }
+        };
+        if !served {
+            tracing::warn!(tipo = ?key.kind, "chegou inteiro, mas não dá pra usar");
+            self.inbox.lock().unwrap().refuse(key);
+        }
+    }
+
+    /// Um conteúdo que este PC pode mandar.
+    fn content(&self, key: Key) -> Option<Vec<u8>> {
+        let mine = |bytes: &[u8]| (parts::mark(bytes) == key.mark).then(|| bytes.to_vec());
+        match key.kind {
+            Kind::Banner => {
+                let local = self.local.lock().unwrap();
+                local
+                    .profile
+                    .banner
+                    .as_deref()
+                    .and_then(|b| mine(b.as_bytes()))
+            }
+            Kind::Motion => {
+                let local = self.local.lock().unwrap();
+                local.profile.motion.as_deref().and_then(mine)
+            }
+            Kind::Enter | Kind::Leave => {
+                let sounds = self.sounds.lock().unwrap();
+                sounds.data(key).map(|data| data.to_vec())
+            }
+        }
+    }
+
+    /// O que mandar agora: no máximo um pedaço e um pedido. Chamado de tempos em tempos.
+    pub(super) fn next_parts(&self) -> Vec<Message> {
+        if self.neighbors.load(Ordering::Relaxed) == 0 {
+            // Quem pediu saiu, e pede de novo quando voltar.
+            self.outbox.lock().unwrap().clear();
+            return Vec::new();
+        }
+        let part = self.outbox.lock().unwrap().next(|key| self.content(key));
+        let piece = part.map(|part| {
+            Message::Piece(Piece {
+                seq: self.next_seq(),
+                kind: part.key.kind as u8,
+                mark: part.key.mark,
+                index: part.index,
+                total: part.total,
+                bytes: part.bytes,
+            })
+        });
+        let now = self.steady_ms();
+        let free = self.inbox.lock().unwrap().is_free(now);
+        let ask = free.then(|| {
+            let mut needs = self.book.lock().unwrap().needs();
+            needs.extend(self.sounds.lock().unwrap().needs());
+            self.inbox.lock().unwrap().next(&needs, now)
+        });
+        let want = ask.flatten().map(|ask| {
+            Message::Want(Want {
+                seq: self.next_seq(),
+                to: ask.to,
+                kind: ask.key.kind as u8,
+                mark: ask.key.mark,
+                first: ask.first,
+                end: ask.end,
+            })
+        });
+        piece.into_iter().chain(want).collect()
+    }
+
+    /// Guarda o perfil de um membro, pra mostrar mesmo offline.
     fn remember(&self, id: &str) {
         {
             let mut known = self.known.lock().unwrap();
             let book = self.book.lock().unwrap();
-            let Some((name, avatar)) = book.profile_of(id) else {
+            let Some(member) = book.profile_of(id, now_ms()) else {
                 return;
             };
             // Quem a lista esqueceu por falta de vaga também sai do disco.
             known.retain(|id, _| book.contains(id));
-            let member = KnownMember {
-                name,
-                avatar,
-                last_seen_ms: now_ms(),
-            };
             known.insert(id.to_owned(), member);
         }
         let saved = on_disk(|| {
@@ -362,25 +655,40 @@ impl Inner {
         });
         if let Err(err) = saved {
             tracing::warn!("não consegui salvar os membros: {err}");
+            self.tell_not_saving();
         }
     }
 
     /// Guarda o código do grupo. Trocando de grupo, esquece o antigo: ou tudo
     /// muda, ou nada muda. Devolve se trocou.
     ///
-    /// O código vai por último pro disco. Se o app morrer no meio, ele abre no
-    /// grupo antigo sem a lista de canais, que os amigos devolvem; nunca com os
-    /// canais de um grupo no outro.
+    /// O antigo fica guardado no `groups.json` com os canais e os membros, e um
+    /// que já estava lá volta como era. O código vai por último pro disco, com os
+    /// canais ainda vazios: se o app morrer no meio, ele abre num dos dois e busca
+    /// os canais no `groups.json`; nunca com os canais de um grupo no outro.
     pub(super) fn set_group_code(&self, code: String) -> Result<bool> {
         let turn = self.store.turn();
         let mut profile = self.local.lock().unwrap().profile.clone();
-        let switched = profile.group_code.replace(code.clone()).is_some();
-        if switched {
+        let old = profile.group_code.replace(code.clone());
+        let switched = old.is_some();
+        let mut back = None;
+        if let Some(old) = old {
             self.read_group_again()?;
             let group = self.group.lock().unwrap().clone();
             let known = self.known.lock().unwrap().clone();
+            let mut groups = self.store.load_groups()?;
+            groups.retain(|g| g.code != old);
+            let old = SavedGroup {
+                code: old,
+                group: group.clone(),
+                members: known.clone(),
+            };
+            groups.insert(0, old);
+            back = groups.iter().find(|g| g.code == code).cloned();
+            let others = others(&groups, Some(&code));
             let saved = turn
-                .save_group(&GroupState::default())
+                .save_groups(&groups)
+                .and_then(|()| turn.save_group(&GroupState::default()))
                 .and_then(|()| turn.save_members(&KnownMembers::new()))
                 .and_then(|()| turn.save_profile(&profile));
             if let Err(err) = saved {
@@ -390,13 +698,29 @@ impl Inner {
                 }
                 return Err(err);
             }
+            *self.others.lock().unwrap() = others;
         } else {
             turn.save_profile(&profile)?;
+        }
+        let (group, mut known) = back.map(|b| (b.group, b.members)).unwrap_or_default();
+        if switched && group != GroupState::default() {
+            // Se falhar, o que vale continua no `groups.json`, e o laço tenta de novo.
+            let saved = turn
+                .save_group(&group)
+                .and_then(|()| turn.save_members(&known));
+            if let Err(err) = saved {
+                tracing::warn!("ainda não gravei os canais do grupo de volta: {err}");
+                self.group_unsaved.store(true, Ordering::Relaxed);
+            }
         }
 
         // O código muda antes: daí em diante o que ainda chega do grupo antigo
         // é ignorado.
+        let sounds = Self::saved_sounds(&self.store, Some(&code));
         *self.group_code.lock().unwrap() = Some(code);
+        *self.sounds.lock().unwrap() = sounds;
+        *self.inbox.lock().unwrap() = Inbox::default();
+        self.outbox.lock().unwrap().clear();
         let mut local = self.local.lock().unwrap();
         local.profile = profile;
         if switched {
@@ -404,11 +728,32 @@ impl Inner {
             local.cam = false;
             local.screen = false;
             drop(local);
-            *self.group.lock().unwrap() = GroupState::default();
-            *self.book.lock().unwrap() = PresenceBook::default();
-            self.known.lock().unwrap().clear();
+            let book = PresenceBook::from_known(&known);
+            known.retain(|id, _| book.contains(id));
+            *self.group.lock().unwrap() = group;
+            *self.book.lock().unwrap() = book;
+            *self.known.lock().unwrap() = known;
         }
         Ok(switched)
+    }
+
+    /// Tira um grupo guardado deste PC, com o código dele.
+    pub(super) fn forget_group(&self, code: &str) -> Result<()> {
+        let turn = self.store.turn();
+        let mut groups = self.store.load_groups()?;
+        groups.retain(|g| g.code != code);
+        turn.save_groups(&groups)?;
+        // Falhando, sobra só um som que ninguém mais usa.
+        let forgotten = self.store.load_sounds().and_then(|mut sounds| {
+            let had = sounds.remove(code).is_some();
+            had.then(|| turn.save_sounds(&sounds)).transpose()
+        });
+        if let Err(err) = forgotten {
+            tracing::warn!("não consegui apagar os sons do grupo tirado: {err}");
+        }
+        let current = self.local.lock().unwrap().profile.group_code.clone();
+        *self.others.lock().unwrap() = others(&groups, current.as_deref());
+        Ok(())
     }
 
     /// Recomeça a busca do grupo do zero, se ninguém estiver conectado. Com
@@ -443,6 +788,8 @@ impl Inner {
             id: self.id.clone(),
             name: local.profile.name.clone().unwrap_or_else(|| "Você".into()),
             avatar: local.profile.avatar.clone(),
+            banner: local.profile.banner.clone(),
+            motion: local.profile.motion.clone(),
             online: true,
             is_me: true,
             channel: local.channel.clone(),
@@ -465,8 +812,19 @@ impl Inner {
         }
     }
 
+    /// Conta pra mídia quem está no canal: ela liga pra quem entrou e corta quem saiu.
+    pub(super) fn follow_presence(&self) {
+        self.media.follow(|| self.snapshot());
+    }
+
     pub(super) fn emit_presence(&self) {
+        self.follow_presence();
         let _ = self.events.send(CoreEvent::Presence(self.snapshot()));
+    }
+
+    pub(super) fn emit_sounds(&self) {
+        let view = self.sounds.lock().unwrap().view();
+        let _ = self.events.send(CoreEvent::Sounds(view));
     }
 
     pub(super) fn emit_group(&self) {
@@ -520,6 +878,7 @@ impl Inner {
     pub(super) async fn greet(&self) {
         self.announce(true).await;
         self.announce_group().await;
+        self.announce_sounds().await;
     }
 
     pub(super) fn is_closed(&self) -> bool {
@@ -529,6 +888,17 @@ impl Inner {
 
 /// Faz um trabalho de disco, que pode demorar com um antivírus no caminho, sem
 /// parar o resto do app.
+/// Os grupos guardados, menos o de agora.
+pub(super) fn others(groups: &[SavedGroup], current: Option<&str>) -> Vec<OtherGroup> {
+    let others = groups.iter().filter(|g| Some(g.code.as_str()) != current);
+    let view = |g: &SavedGroup| OtherGroup {
+        code: g.code.clone(),
+        name: g.group.name.value.clone(),
+        channels: g.group.views().into_iter().map(|c| c.name).collect(),
+    };
+    others.map(view).collect()
+}
+
 pub(super) fn on_disk<T>(work: impl FnOnce() -> T) -> T {
     tokio::task::block_in_place(work)
 }
@@ -538,4 +908,29 @@ pub(super) fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn so_outro_pc_aberto_conta_como_a_mesma_identidade() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut twin = Twin::default();
+        // Sobras de antes de reabrir: chegam juntas, e repetidas mais tarde.
+        for (secs, seq) in [(0, 5), (0, 6), (2, 7), (12, 7), (20, 6)] {
+            twin.hear(at(secs), seq);
+            assert!(!twin.is_here(at(secs)));
+        }
+        // Outro PC segue anunciando.
+        for n in 0..4 {
+            twin.hear(at(40 + n * 5), 100 + n);
+        }
+        assert!(twin.is_here(at(56)));
+        assert!(!twin.is_here(at(86)), "fechou");
+        twin.hear(at(90), 200);
+        assert!(!twin.is_here(at(90)), "começa a contar de novo");
+    }
 }

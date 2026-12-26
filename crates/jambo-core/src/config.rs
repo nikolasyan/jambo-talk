@@ -7,7 +7,10 @@
 //! tela de entrada o código que recebeu da galera, e ele fica salvo só no PC
 //! dela (ADR 0010). Assim o instalador pode ser público sem abrir o grupo.
 
-use crate::error::{CoreError, Result};
+use crate::{
+    error::{CoreError, Result},
+    photo,
+};
 
 /// Tamanho mínimo do código do grupo. Curto demais dá pra adivinhar.
 pub const MIN_GROUP_CODE_CHARS: usize = 12;
@@ -30,6 +33,13 @@ pub const PROFILE_EVERY_N_HEARTBEATS: u64 = 6;
 
 /// Tamanho máximo da foto de perfil, já em data URL.
 pub const MAX_AVATAR_BYTES: usize = 48 * 1024;
+
+/// Maior lado da foto de perfil, em pontos. O app manda 128.
+pub const MAX_AVATAR_SIDE: u32 = 1024;
+
+/// Tamanho máximo do banner do perfil, já em data URL. Pequeno de propósito: ele passa pela
+/// mesma internet que a voz.
+pub const MAX_BANNER_BYTES: usize = 32 * 1024;
 
 /// Depois de quantos segundos sem conexão o nó refaz a entrada no grupo.
 pub const RETRY_MIN_SECS: u64 = 5;
@@ -79,7 +89,8 @@ pub fn clean_group_code(code: &str) -> Result<String> {
 }
 
 /// Confere se a foto é mesmo uma imagem em data URL (JPEG, PNG ou WebP, em
-/// base64). Qualquer outra coisa é recusada, venha da tela ou da rede.
+/// base64) e se cabe em [`MAX_AVATAR_SIDE`]. Qualquer outra coisa é recusada, venha da tela
+/// ou da rede, sem abrir a imagem.
 pub fn is_valid_avatar(avatar: &str) -> bool {
     const PREFIXES: [&str; 3] = [
         "data:image/jpeg;base64,",
@@ -89,11 +100,16 @@ pub fn is_valid_avatar(avatar: &str) -> bool {
     let Some(data) = PREFIXES.iter().find_map(|p| avatar.strip_prefix(p)) else {
         return false;
     };
-    !data.is_empty()
-        && avatar.len() <= MAX_AVATAR_BYTES
-        && data
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    if avatar.len() > MAX_AVATAR_BYTES {
+        return false;
+    }
+    let size = photo::from_base64(data).and_then(|image| photo::size(&image));
+    size.is_some_and(|(width, height)| width.max(height) <= MAX_AVATAR_SIDE)
+}
+
+/// O mesmo do [`is_valid_avatar`], pro banner do perfil.
+pub fn is_valid_banner(banner: &str) -> bool {
+    banner.len() <= MAX_BANNER_BYTES && is_valid_avatar(banner)
 }
 
 /// Nome inicial do grupo. Depois a galera pode renomear pelo app.
@@ -125,8 +141,19 @@ mod tests {
 
     #[test]
     fn so_imagem_vale_como_foto() {
-        assert!(is_valid_avatar("data:image/jpeg;base64,/9j/4AAQSkZJRg=="));
-        assert!(is_valid_avatar("data:image/png;base64,iVBORw0KGgo="));
+        use photo::fake;
+        let url = |kind: &str, image: Vec<u8>| {
+            is_valid_avatar(&format!(
+                "data:image/{kind};base64,{}",
+                fake::base64(&image)
+            ))
+        };
+        assert!(url("jpeg", fake::jpeg(128, 128)));
+        assert!(url("png", fake::png(1024, 1024)));
+        assert!(!url("png", fake::png(1025, 8)));
+        assert!(!url("jpeg", fake::jpeg(8, 30_000)));
+        // Só o começo, sem o tamanho.
+        assert!(!is_valid_avatar("data:image/jpeg;base64,/9j/4AAQSkZJRg=="));
         assert!(!is_valid_avatar("data:text/html;base64,PHNjcmlwdD4="));
         assert!(!is_valid_avatar("javascript:alert(1)"));
         assert!(!is_valid_avatar("data:image/jpeg;base64,<script>"));

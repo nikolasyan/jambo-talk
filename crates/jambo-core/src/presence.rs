@@ -9,10 +9,14 @@
 
 use std::collections::BTreeMap;
 
+use iroh::PublicKey;
+
 use crate::{
-    config::{MAX_MEMBERS, OFFLINE_AFTER_SECS},
-    names,
-    store::KnownMembers,
+    blob::Blob,
+    config::{self, MAX_MEMBERS, OFFLINE_AFTER_SECS},
+    motion, names,
+    parts::{self, Key, Kind, Need},
+    store::{KnownMember, KnownMembers},
     views::MemberView,
     wire::{Presence, Profile},
 };
@@ -21,6 +25,10 @@ use crate::{
 struct Entry {
     name: Option<String>,
     avatar: Option<String>,
+    banner: Option<String>,
+    banner_marks: Marks,
+    motion: Option<Blob>,
+    motion_marks: Marks,
     presence: Option<Presence>,
     presence_seq: u64,
     profile_seq: u64,
@@ -28,6 +36,45 @@ struct Entry {
     /// Quando foi visto nas outras vezes que o app abriu, pelo relógio do PC.
     last_seen_ms: u64,
     online: bool,
+}
+
+/// As marcas de algo que vem em pedaços. Zero é não ter.
+#[derive(Debug, Clone, Copy, Default)]
+struct Marks {
+    /// A do que está guardado aqui.
+    held: u32,
+    /// A que a pessoa anunciou.
+    told: u32,
+}
+
+impl Marks {
+    fn of(bytes: Option<&[u8]>) -> Self {
+        let mark = bytes.map_or(0, parts::mark);
+        Self {
+            held: mark,
+            told: mark,
+        }
+    }
+
+    fn missing(self) -> bool {
+        self.told != 0 && self.told != self.held
+    }
+}
+
+impl Entry {
+    fn marks(&self, kind: Kind) -> Option<Marks> {
+        match kind {
+            Kind::Banner => Some(self.banner_marks),
+            Kind::Motion => Some(self.motion_marks),
+            Kind::Enter | Kind::Leave => None,
+        }
+    }
+
+    /// A animação guardada, se ainda é a da foto de agora.
+    fn live_motion(&self) -> Option<Blob> {
+        let Marks { held, told } = self.motion_marks;
+        self.motion.clone().filter(|_| held == told)
+    }
 }
 
 /// O que o PC sabe sobre os outros membros. Guarda no máximo [`MAX_MEMBERS`]:
@@ -44,9 +91,16 @@ impl PresenceBook {
         let entries = known
             .iter()
             .map(|(id, m)| {
+                let banner = m.banner.clone().filter(|b| config::is_valid_banner(b));
+                let motion = m.motion.clone().filter(|m| motion::is_valid(m));
                 let entry = Entry {
+                    banner_marks: Marks::of(banner.as_deref().map(str::as_bytes)),
+                    banner,
+                    motion_marks: Marks::of(motion.as_deref()),
+                    motion,
                     name: Some(names::fit(&m.name)),
-                    avatar: m.avatar.clone(),
+                    // Pode ser de uma versão que conferia menos.
+                    avatar: m.avatar.clone().filter(|a| config::is_valid_avatar(a)),
                     last_seen_ms: m.last_seen_ms,
                     ..Entry::default()
                 };
@@ -127,6 +181,100 @@ impl PresenceBook {
         changed
     }
 
+    /// Anota a marca do banner e a da foto que se mexe. `None` é um app que não tem isso.
+    /// Devolve `true` se algo visível mudou.
+    pub fn hear_marks(&mut self, id: &str, banner: Option<u32>, motion: Option<u32>) -> bool {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(mark) = banner {
+            entry.banner_marks.told = mark;
+            if mark == 0 {
+                changed |= entry.banner.take().is_some();
+                entry.banner_marks.held = 0;
+            }
+        }
+        if let Some(mark) = motion {
+            let before = entry.live_motion().is_some();
+            entry.motion_marks.told = mark;
+            if mark == 0 {
+                entry.motion = None;
+                entry.motion_marks.held = 0;
+            }
+            changed |= before != entry.live_motion().is_some();
+        }
+        changed
+    }
+
+    /// O que falta de quem está online, e quem tem.
+    pub fn needs(&self) -> Vec<Need> {
+        let mut out: Vec<Need> = Vec::new();
+        for (id, entry) in self.entries.iter().filter(|(_, e)| e.online) {
+            for kind in [Kind::Banner, Kind::Motion] {
+                let Some(marks) = entry.marks(kind).filter(|marks| marks.missing()) else {
+                    continue;
+                };
+                let Ok(holder) = PublicKey::from_z32(id) else {
+                    continue;
+                };
+                let mark = marks.told;
+                let key = Key { kind, mark };
+                let holder = *holder.as_bytes();
+                match out.iter_mut().find(|need| need.key == key) {
+                    Some(need) => need.holders.push(holder),
+                    None => out.push(Need {
+                        key,
+                        holders: vec![holder],
+                    }),
+                }
+            }
+        }
+        out
+    }
+
+    /// Falta isto pra alguém da lista?
+    pub fn wants(&self, key: Key) -> bool {
+        self.entries.values().any(|entry| {
+            let marks = entry.marks(key.kind);
+            marks.is_some_and(|marks| marks.missing() && marks.told == key.mark)
+        })
+    }
+
+    /// Guarda o que chegou inteiro, em todos que anunciaram a mesma marca. Devolve de quem é:
+    /// ninguém, se não prestou.
+    pub fn keep(&mut self, key: Key, data: Vec<u8>) -> Vec<String> {
+        let (mut image, mut frames) = (None, None);
+        match key.kind {
+            Kind::Banner => {
+                let text = String::from_utf8(data).ok();
+                image = text.filter(|text| config::is_valid_banner(text));
+            }
+            Kind::Motion if motion::is_valid(&data) => frames = Some(Blob::from(data)),
+            _ => {}
+        }
+        if image.is_none() && frames.is_none() {
+            return Vec::new();
+        }
+        let mut whose = Vec::new();
+        for (id, entry) in &mut self.entries {
+            let marks = match key.kind {
+                Kind::Banner => &mut entry.banner_marks,
+                _ => &mut entry.motion_marks,
+            };
+            if marks.told != key.mark || !marks.missing() {
+                continue;
+            }
+            marks.held = key.mark;
+            match key.kind {
+                Kind::Banner => entry.banner.clone_from(&image),
+                _ => entry.motion.clone_from(&frames),
+            }
+            whose.push(id.clone());
+        }
+        whose
+    }
+
     /// Marca como offline quem sumiu. Devolve `true` se alguém saiu.
     ///
     /// A contagem de sequência de quem saiu recomeça. Ela nasce da hora do PC
@@ -148,10 +296,16 @@ impl PresenceBook {
         changed
     }
 
-    /// Nome e foto conhecidos de um membro, pra guardar no disco.
-    pub fn profile_of(&self, id: &str) -> Option<(String, Option<String>)> {
+    /// O perfil conhecido de um membro, pra guardar no disco.
+    pub fn profile_of(&self, id: &str, last_seen_ms: u64) -> Option<KnownMember> {
         let entry = self.entries.get(id)?;
-        Some((entry.name.clone()?, entry.avatar.clone()))
+        Some(KnownMember {
+            name: entry.name.clone()?,
+            avatar: entry.avatar.clone(),
+            banner: entry.banner.clone(),
+            motion: entry.live_motion(),
+            last_seen_ms,
+        })
     }
 
     /// A lista pro front: eu primeiro, depois quem está online e por fim quem
@@ -173,6 +327,8 @@ impl PresenceBook {
                     id: id.clone(),
                     name: e.name.clone().unwrap_or_else(|| short_id(id)),
                     avatar: e.avatar.clone(),
+                    banner: e.banner.clone(),
+                    motion: e.live_motion(),
                     online: e.online,
                     is_me: false,
                     channel: if e.online { p.channel } else { None },
@@ -202,8 +358,8 @@ fn presence_state(p: &Presence) -> Presence {
     }
 }
 
-/// Mostra o fim do id enquanto o nome não chegou.
-fn short_id(id: &str) -> String {
+/// Só o fim do id: na tela enquanto o nome não chegou, e no registro, que não guarda o inteiro.
+pub(crate) fn short_id(id: &str) -> String {
     let tail: String = id
         .chars()
         .rev()
@@ -224,6 +380,8 @@ mod tests {
             id: "eu".into(),
             name: "Você".into(),
             avatar: None,
+            banner: None,
+            motion: None,
             online: true,
             is_me: true,
             channel: None,
@@ -347,9 +505,11 @@ mod tests {
         let mut known = KnownMembers::new();
         known.insert(
             "mari".into(),
-            crate::store::KnownMember {
+            KnownMember {
                 name: "Mari".into(),
                 avatar: None,
+                banner: None,
+                motion: None,
                 last_seen_ms: 1,
             },
         );
@@ -357,6 +517,65 @@ mod tests {
         let mari = &book.snapshot(me())[1];
         assert_eq!(mari.name, "Mari");
         assert!(!mari.online);
+    }
+
+    #[test]
+    fn banner_e_animacao_faltam_ate_chegar_e_somem_quando_tirados() {
+        use crate::photo::fake;
+        let id = |seed| iroh::SecretKey::from_bytes(&[seed; 32]).public().to_z32();
+        let (bia, leo) = (id(1), id(2));
+        let mut book = PresenceBook::default();
+        for who in [&bia, &leo] {
+            book.apply_presence(who, presence(1, None), 0);
+            book.apply_profile(who, profile(1, "x"), 0);
+        }
+        let banner = format!("data:image/jpeg;base64,{}", fake::base64(&fake::jpeg(9, 9)));
+        let frames = [(50, fake::jpeg(9, 9)), (50, fake::jpeg(9, 9))];
+        let moving = motion::pack(&frames).unwrap();
+        let marks = (parts::mark(banner.as_bytes()), parts::mark(&moving));
+
+        assert!(!book.hear_marks(&bia, None, None), "um app antigo");
+        assert!(!book.hear_marks(&bia, Some(0), Some(0)), "nunca teve");
+        assert!(book.needs().is_empty());
+        // O mesmo banner nos dois é uma falta só, com dois que têm.
+        assert!(!book.hear_marks(&bia, Some(marks.0), Some(marks.1)));
+        assert!(!book.hear_marks(&leo, Some(marks.0), Some(0)));
+        let needs = book.needs();
+        assert_eq!(needs.len(), 2);
+        let [image, frames] = [Kind::Banner, Kind::Motion].map(|kind| {
+            let need = needs.iter().find(|need| need.key.kind == kind);
+            need.unwrap().clone()
+        });
+        assert_eq!((image.holders.len(), frames.holders.len()), (2, 1));
+
+        assert!(book.keep(image.key, b"javascript:1".to_vec()).is_empty());
+        assert_eq!(book.keep(image.key, banner.clone().into()).len(), 2);
+        assert_eq!(
+            book.keep(frames.key, moving.to_vec()),
+            std::slice::from_ref(&bia)
+        );
+        assert!(book.needs().is_empty() && !book.wants(image.key));
+        assert!(book.keep(image.key, banner.clone().into()).is_empty());
+        let saved = book.profile_of(&bia, 1).unwrap();
+        assert_eq!((saved.banner, saved.motion), (Some(banner), Some(moving)));
+
+        // Trocou a foto: a animação antiga não pode tocar por cima da nova.
+        assert!(book.hear_marks(&bia, Some(marks.0), Some(7)));
+        let saved = book.profile_of(&bia, 1).unwrap();
+        assert!(saved.motion.is_none() && saved.banner.is_some());
+        assert!(book.wants(Key {
+            mark: 7,
+            ..frames.key
+        }));
+        assert!(!book.hear_marks(&bia, Some(marks.0), Some(0)));
+        assert!(book.hear_marks(&bia, Some(0), Some(0)));
+        assert!(book.profile_of(&bia, 1).unwrap().banner.is_none());
+
+        // De quem saiu não se pede nada.
+        book.hear_marks(&leo, Some(8), Some(9));
+        assert_eq!(book.needs().len(), 2);
+        book.expire(1_000_000);
+        assert!(book.needs().is_empty());
     }
 
     #[test]
@@ -376,9 +595,11 @@ mod tests {
     fn lista_cheia_esquece_quem_sumiu_ha_mais_tempo_e_nunca_quem_esta_online() {
         let known: KnownMembers = (0..MAX_MEMBERS as u64 + 10)
             .map(|n| {
-                let member = crate::store::KnownMember {
+                let member = KnownMember {
                     name: format!("Antigo {n}"),
                     avatar: None,
+                    banner: None,
+                    motion: None,
                     last_seen_ms: n,
                 };
                 // Os ids vão ao contrário, pra ordem deles não ajudar.

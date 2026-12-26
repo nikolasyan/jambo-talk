@@ -1,4 +1,4 @@
-# Os tipos que o front usa são gerados a partir do Rust pelo ts-rs.
-# `cargo test -p jambo-core` grava os arquivos .ts nesta pasta.
-[env]
-TS_RS_EXPORT_DIR = { value = "src/lib/api/types", relative = true }
+# A biblioteca do C vai dentro do programa. Sem isto, ele não abre num PC sem o pacote da Microsoft
+# (VCRUNTIME140.dll), e não diz por quê. O `instalador/montar.ps1` confere.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

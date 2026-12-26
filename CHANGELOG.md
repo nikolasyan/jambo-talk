@@ -3,6 +3,39 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.2.0] — 2026-12-25
+
+O app foi refeito por dentro, inteiro em Rust: não usa mais um navegador pra funcionar (ADR 0018). **Não faz
+chamada com a 0.1.3: todo mundo precisa trocar junto.**
+
+Novidades:
+
+- Perfil: clicar em alguém abre a foto, o nome e um banner. Cada um edita o seu.
+- Foto de perfil em GIF: ela se mexe só enquanto a pessoa fala.
+- Sons de entrada e saída do grupo, iguais pra todos: em Ajustes › Grupo, qualquer um troca, ouve ou volta ao
+  som do app. Em Ajustes › Áudio, cada um pode desligar e ouvir os do app.
+- Cesta de jambos também com a tela de alguém expandida: o botão da fruta, nos controles, abre a cesta no canto
+  de baixo.
+- Lista de grupos: dá pra voltar pra um grupo sem digitar o código de novo.
+- "Parar de ver" vale pra qualquer tela ou câmera, e um som avisa quando acaba a tela que você estava vendo.
+
+Mudou:
+
+- Se a ligação direta não fecha, a chamada passa por um servidor de reserva, em vez de não conectar.
+- O som da tela é capturado pelo próprio app. Deve funcionar também no Windows 10.
+- O volume da tela fica no botão direito, e não mais no quadro.
+- Tirar o eco tem três opções: Automático, Sempre e Nunca.
+- Nenhum erro sem aviso: o que falha aparece na tela com o que houve, por quê e o que fazer (ADR 0016).
+- Num PC sem placa de vídeo, o app percebe e usa o processador direto.
+- Ao mudar o tamanho da janela compartilhada, os amigos não ficam mais vendo um pedaço preto se o PC estiver
+  ocupado.
+- Se o app cair, ele tenta abrir de novo sozinho, e o motivo vai no "Exportar diagnóstico".
+- Banner, GIF e sons vão pros amigos em pedaços, devagar, pra não atrapalhar a voz (ADR 0017).
+
+Sai:
+
+- Leitores de tela ainda não funcionam nesta versão.
+
 ## [0.1.3] — 2026-12-22
 
 Os ajustes depois do primeiro teste com os amigos.

@@ -1,5 +1,7 @@
 # ADR 0001 — Tauri, Rust e Svelte
 
+> Substituída pela ADR 0018: desde a v0.2.0 não há mais Tauri nem navegador.
+
 **Estado:** aceita · Sprint 1
 
 ## Contexto

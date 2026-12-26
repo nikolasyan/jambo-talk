@@ -5,6 +5,8 @@
 //! - `profile.json`: o próprio nome e foto.
 //! - `members.json`: membros já vistos, pra mostrar quem está offline.
 //! - `group.json`: nome do grupo e canais, como a galera deixou.
+//! - `groups.json`: os grupos em que a pessoa já esteve, pra voltar sem digitar o código.
+//! - `sounds.json`: os sons de entrada e saída de cada grupo.
 //!
 //! Arquivo ilegível não é jogado fora: fica guardado com outro nome ao lado e
 //! o app segue com o padrão. Os cuidados de leitura e gravação estão em
@@ -22,13 +24,21 @@ use std::{
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::{channels::GroupState, error::Result, files};
+use crate::{
+    blob::Blob, channels::GroupState, error::Result, files, sounds::GroupSounds, views::Problem,
+};
 
 /// O próprio perfil salvo.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedProfile {
     pub name: Option<String>,
     pub avatar: Option<String>,
+    /// A imagem larga atrás da foto. Não existe até a v0.1.3.
+    #[serde(default)]
+    pub banner: Option<String>,
+    /// Os quadros da foto que se mexe ([`crate::motion`]). A foto parada continua em `avatar`.
+    #[serde(default)]
+    pub motion: Option<Blob>,
     /// Código do grupo que a pessoa digitou. Fica só neste PC.
     #[serde(default)]
     pub group_code: Option<String>,
@@ -39,16 +49,36 @@ pub struct SavedProfile {
 pub struct KnownMember {
     pub name: String,
     pub avatar: Option<String>,
+    #[serde(default)]
+    pub banner: Option<String>,
+    #[serde(default)]
+    pub motion: Option<Blob>,
     pub last_seen_ms: u64,
 }
 
+/// Os sons de cada grupo, pelo código. Um arquivo à parte: são pesados, e o resto dos grupos
+/// é gravado a toda hora.
+pub type SavedSounds = BTreeMap<String, GroupSounds>;
+
 /// Membros conhecidos, pelo id.
 pub type KnownMembers = BTreeMap<String, KnownMember>;
+
+/// Um grupo em que a pessoa já esteve, como estava quando ela saiu.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedGroup {
+    /// Fica só neste PC.
+    pub code: String,
+    pub group: GroupState,
+    #[serde(default)]
+    pub members: KnownMembers,
+}
 
 #[derive(Debug)]
 pub struct Store {
     dir: PathBuf,
     writing: Mutex<()>,
+    /// O que estava estragado e ainda não foi contado.
+    problems: Mutex<Vec<Problem>>,
 }
 
 /// A vez de gravar. Só uma pessoa por vez.
@@ -62,7 +92,13 @@ impl Store {
         Self {
             dir: dir.into(),
             writing: Mutex::default(),
+            problems: Mutex::default(),
         }
+    }
+
+    /// O que estava estragado nos arquivos lidos até aqui. Cada um sai uma vez só.
+    pub fn take_problems(&self) -> Vec<Problem> {
+        std::mem::take(&mut self.problems.lock().unwrap())
     }
 
     /// Espera a vez de gravar. Nunca chame com o estado do app travado: quem
@@ -92,6 +128,21 @@ impl Store {
         Ok(self.read::<GroupState>("group.json")?.clean())
     }
 
+    /// Os grupos guardados, do mais recente pro mais antigo.
+    pub fn load_groups(&self) -> Result<Vec<SavedGroup>> {
+        let mut groups: Vec<SavedGroup> = self.read("groups.json")?;
+        for saved in &mut groups {
+            saved.group = std::mem::take(&mut saved.group).clean();
+        }
+        Ok(groups)
+    }
+
+    pub fn load_sounds(&self) -> Result<SavedSounds> {
+        let saved: SavedSounds = self.read("sounds.json")?;
+        let clean = |(code, sounds): (String, GroupSounds)| (code, sounds.clean());
+        Ok(saved.into_iter().map(clean).collect())
+    }
+
     /// Lê um arquivo, ou o padrão se ele não existe ou está estragado.
     fn read<T: DeserializeOwned + Default>(&self, file: &str) -> Result<T> {
         let path = self.dir.join(file);
@@ -106,6 +157,13 @@ impl Store {
                     guardado = %backup.display(),
                     "{file} ilegível, seguindo com o padrão: {err}"
                 );
+                // Os membros conhecidos e os sons voltam dos amigos: não há o que avisar.
+                match file {
+                    "profile.json" => self.problems.lock().unwrap().push(Problem::ProfileReset),
+                    "group.json" => self.problems.lock().unwrap().push(Problem::GroupReset),
+                    "groups.json" => self.problems.lock().unwrap().push(Problem::GroupsUnread),
+                    _ => {}
+                }
                 Ok(T::default())
             }
         }
@@ -123,6 +181,14 @@ impl Turn<'_> {
 
     pub fn save_group(&self, group: &GroupState) -> Result<()> {
         self.write("group.json", group)
+    }
+
+    pub fn save_groups(&self, groups: &[SavedGroup]) -> Result<()> {
+        self.write("groups.json", &groups)
+    }
+
+    pub fn save_sounds(&self, sounds: &SavedSounds) -> Result<()> {
+        self.write("sounds.json", sounds)
     }
 
     fn write<T: Serialize>(&self, file: &str, value: &T) -> Result<()> {
@@ -144,6 +210,8 @@ mod tests {
         let profile = SavedProfile {
             name: Some("Níkolas".into()),
             avatar: None,
+            banner: Some("data:image/jpeg;base64,YQ==".into()),
+            motion: None,
             group_code: Some("codigo-de-teste-123".into()),
         };
         store.turn().save_profile(&profile).unwrap();
@@ -154,6 +222,8 @@ mod tests {
             KnownMember {
                 name: "Bia".into(),
                 avatar: None,
+                banner: None,
+                motion: None,
                 last_seen_ms: 1,
             },
         );
