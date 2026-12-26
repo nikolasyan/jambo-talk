@@ -27,6 +27,8 @@ Mudou:
 - Tirar o eco tem três opções: Automático, Sempre e Nunca.
 - Nenhum erro sem aviso: o que falha aparece na tela com o que houve, por quê e o que fazer (ADR 0016).
 - Num PC sem placa de vídeo, o app percebe e usa o processador direto.
+- Ao mudar o tamanho da janela compartilhada, os amigos não ficam mais vendo um pedaço preto se o PC estiver
+  ocupado.
 - Se o app cair, ele tenta abrir de novo sozinho, e o motivo vai no "Exportar diagnóstico".
 - Banner, GIF e sons vão pros amigos em pedaços, devagar, pra não atrapalhar a voz (ADR 0017).
 

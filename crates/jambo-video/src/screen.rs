@@ -58,6 +58,10 @@ const SUSPICIOUS: Duration = Duration::from_secs(2);
 /// Depois de mudar de tamanho, quanto esperar pela imagem inteira antes de abrir de novo.
 const SETTLE: Duration = Duration::from_millis(150);
 
+/// E, depois disso, quando conferir uma vez a imagem. Num PC ocupado, a primeira inteira pode vir
+/// antes de a janela pintar a parte nova, e o Windows nem sempre avisa da pintura.
+const RECHECK: Duration = Duration::from_secs(1);
+
 /// O maior lado de textura que toda placa com D3D11 aceita.
 const MAX_SIDE: i32 = 16_384;
 
@@ -68,6 +72,8 @@ pub struct ScreenSource {
     fps: u32,
     pace: Pace,
     live: Option<Live>,
+    /// Quando conferir a imagem de uma janela que mudou de tamanho ([`RECHECK`]).
+    recheck: Option<Instant>,
 }
 
 struct Live {
@@ -133,6 +139,7 @@ impl ScreenSource {
             fps: 30,
             pace: Pace::new(30),
             live: None,
+            recheck: None,
         }
     }
 
@@ -276,21 +283,32 @@ impl Source for ScreenSource {
                 }
                 continue;
             }
-            if let Some(frame) = live.newest().map_err(|e| live.gpu.explain(e))? {
+            let newest = live.newest().map_err(|e| live.gpu.explain(e))?;
+            if live.resized.is_some_and(|at| at.elapsed() < SETTLE) {
+                self.recheck = Some(Instant::now() + RECHECK);
+            }
+            if let Some(frame) = newest {
                 self.pace.sent(now_us());
                 return Ok(Next::Frame(frame));
             }
             // Numa janela que mudou de tamanho e parou, o Windows só mandaria a imagem inteira
             // na próxima mudança. Uma captura nova sempre começa mandando uma.
             let settle = live.resized.map(|at| SETTLE.saturating_sub(at.elapsed()));
-            if settle.is_some_and(|left| left.is_zero()) && !self.target.is_minimized() {
+            let recheck = (self.recheck).map(|at| at.saturating_duration_since(Instant::now()));
+            let now = |left: Option<Duration>| left.is_some_and(|left| left.is_zero());
+            if (now(settle) || now(recheck)) && !self.target.is_minimized() {
+                if now(recheck) {
+                    self.recheck = None;
+                }
                 let gpu = live.gpu.clone();
                 self.open(&gpu)?;
                 continue;
             }
-            let nap = settle
+            let nap = [settle, recheck]
+                .into_iter()
+                .flatten()
                 .filter(|s| !s.is_zero())
-                .map_or(left, |s| s.min(left));
+                .fold(left, Duration::min);
             let (arrived, closed) = live.signal.wait(nap);
             if closed {
                 return Err(self.gone());

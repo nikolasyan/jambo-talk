@@ -236,8 +236,12 @@ fn captura_a_janela_deste_teste_do_comeco_ao_fim() {
 
     // Mudou de tamanho: a imagem inteira nova chega, mesmo com a janela parada depois.
     window.tell(RESIZE);
-    let big = wait_frame(&mut source, |f| f.size() == Size::new(320, 200));
-    assert_eq!(colour(&big, 310, 190), [255, 0, 0]);
+    // O primeiro quadro pode vir antes de a janela pintar a parte nova, ainda preta.
+    let resized = Instant::now();
+    let big = wait_frame(&mut source, |f| {
+        f.size() == Size::new(320, 200) && colour(f, 310, 190) == [255, 0, 0]
+    });
+    println!("inteira {:?} depois de mudar", resized.elapsed());
     drop(big);
 
     let small = thumbnail(&gpu, window.target(), Size::new(160, 100)).unwrap();
