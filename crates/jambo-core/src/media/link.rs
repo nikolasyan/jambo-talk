@@ -31,7 +31,8 @@ use super::{
     control::{self, Broken, Control, Hello, Receiving, Sending, ABILITY_RUN},
     hub::{code, Shared},
     meter::{
-        Bandwidth, Flight, Heard, JitterMeter, LossMeter, Pacer, QueueMeter, RateLimit, WEAK_BPS,
+        Bandwidth, Flight, Heard, JitterMeter, LossMeter, Pacer, QueueMeter, RateLimit, ReachMeter,
+        WEAK_BPS,
     },
     packet::{self, newer, Datagram, Echo, FrameHead, FRAME_HEADER},
     queue::SoundOut,
@@ -163,7 +164,7 @@ pub(super) struct Numbers {
     pub(super) queue_out: Option<Duration>,
     pub(super) loss_in: Option<f64>,
     pub(super) loss_out: Option<f64>,
-    /// Perda no caminho, contada pelo iroh.
+    /// Perda no caminho, contada pelo iroh. Inclui o que só chegou fora de ordem.
     path_loss: f64,
 }
 
@@ -190,6 +191,7 @@ pub(super) struct Link {
     theirs: Mutex<Sending>,
     queue: Mutex<QueueMeter>,
     flight: Mutex<Flight>,
+    reach: Mutex<ReachMeter>,
     measured: Mutex<Option<Instant>>,
     /// Sondas de antes disso podem ter ido pelo caminho antigo.
     path_since: AtomicU64,
@@ -235,6 +237,7 @@ impl Link {
             theirs: Mutex::default(),
             queue: Mutex::default(),
             flight: Mutex::default(),
+            reach: Mutex::default(),
             measured: Mutex::default(),
             path_since: AtomicU64::new(0),
             pace: Mutex::new(Pacer::new(now)),
@@ -462,10 +465,16 @@ impl Link {
             }
             Duration::from_micros(meter.queue_us().into())
         };
+        let reached = {
+            let mut reach = self.reach.lock().unwrap();
+            reach.echo(echo.sent_us, echo.bytes);
+            reach.loss()
+        };
         let loss = {
             let mut numbers = self.numbers.lock().unwrap();
             numbers.queue_out = Some(queue);
-            numbers.path_loss
+            // Só é perda o que o iroh deu por perdido e também não chegou lá.
+            numbers.path_loss.min(reached)
         };
         self.echoed.notify_waiters();
         if !self.sent_video(now) {
@@ -500,6 +509,7 @@ impl Link {
         self.path_since.store(now_us, Ordering::Relaxed);
         *self.queue.lock().unwrap() = QueueMeter::default();
         self.flight.lock().unwrap().new_path();
+        *self.reach.lock().unwrap() = ReachMeter::default();
         {
             let mut band = self.band.lock().unwrap();
             if keeps_band {
@@ -709,6 +719,8 @@ async fn send_sound(shared: Arc<Shared>, link: Arc<Link>) {
         } else if link.probe_due.swap(false, Ordering::Relaxed) {
             let now_us = shared.now_us();
             link.flight.lock().unwrap().probe(now_us);
+            let out = link.conn.stats().udp_tx.bytes;
+            link.reach.lock().unwrap().probe(now_us, out);
             Some(packet::probe(now_us))
         } else {
             link.sound.lock().unwrap().out.pop(Instant::now())

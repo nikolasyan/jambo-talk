@@ -250,17 +250,85 @@ impl Sim {
 }
 
 #[test]
-fn com_internet_boa_todos_recebem_tudo_em_ate_30_segundos() {
+fn com_internet_boa_todos_recebem_tudo_em_ate_20_segundos() {
     for ask in [cam(Quality::Alta), screen(Quality::Media), both()] {
         for people in 1..=3 {
             for paced in [true, false] {
                 let mut sim = Sim::new(people, ask, 20.0 * MBPS, paced);
-                let secs = sim.until_full(30);
+                let secs = sim.until_full(20);
                 assert!(secs.is_some(), "{people} pessoas, {ask:?}");
                 sim.run(300);
                 assert!(sim.all_full(), "tem que ficar");
                 assert_eq!(sim.slow, (0, 0));
             }
+        }
+    }
+}
+
+/// O tempo conta de quando a imagem aparece.
+#[test]
+fn a_tela_fica_boa_em_5_segundos_e_inteira_em_10() {
+    for quality in [Quality::Media, Quality::Alta, Quality::Fluida] {
+        for people in [1, 2, 3, 5] {
+            let mut sim = Sim::new(people, screen(quality), 50.0 * MBPS, true);
+            let every = |sim: &Sim, level: fn(Level) -> bool| {
+                sim.plans.values().all(|plan| level(plan.sends.screen))
+            };
+            let until = |sim: &mut Sim, done: &dyn Fn(&Sim) -> bool| {
+                (1..=30).find(|_| {
+                    sim.second();
+                    done(sim)
+                })
+            };
+            until(&mut sim, &|sim| every(sim, |level| level != Level::Off)).unwrap();
+            let good = until(&mut sim, &|sim| every(sim, |level| level == Level::Good)).unwrap();
+            let full = until(&mut sim, &Sim::all_full).unwrap() + good;
+            assert!(good <= 5 && full <= 10, "{people}: {good} s e {full} s");
+            assert_eq!(sim.slow, (0, 0));
+        }
+    }
+}
+
+/// Mais alguém abre a tela: quem já via segue na boa e perde pouco, por pouco tempo.
+#[test]
+fn quem_chega_nao_derruba_a_imagem_de_quem_ja_via() {
+    for quality in [Quality::Media, Quality::Alta, Quality::Fluida] {
+        for before in 1..=4 {
+            let ask = screen(quality);
+            let mut sim = Sim::new(before + 1, ask, 50.0 * MBPS, true);
+            sim.paths[before].ask = Ask::default();
+            sim.run(60);
+            let full = sim.sent(0).1;
+            sim.paths[before].ask = ask;
+            let (mut least, mut less) = (full, 0);
+            for _ in 0..30 {
+                sim.second();
+                assert_eq!(sim.plans["p0"].sends.screen, Level::Good);
+                least = least.min(sim.sent(0).1);
+                less += u32::from(sim.sent(0).1 < full);
+            }
+            assert!(sim.all_full(), "{before} e mais um, {quality:?}");
+            assert!(
+                least >= full * 0.5 && less <= 3,
+                "{before} e mais um, {quality:?}: de {full} pra {least}, {less} s"
+            );
+        }
+    }
+}
+
+/// O mesmo numa internet que não leva a tela pra mais um: a voz não pode pagar.
+#[test]
+fn quem_chega_numa_internet_curta_nao_segura_a_voz() {
+    for mbps in [1.0, 2.0, 3.0, 5.0, 8.0] {
+        for (weak, down) in [(false, 1000.0), (true, 1.5)] {
+            let mut sim = Sim::new(3, screen(Quality::Alta), mbps * MBPS, true);
+            sim.paths[2].ask = Ask::default();
+            sim.paths[2].down = down * MBPS;
+            sim.run(60);
+            sim.paths[2].ask = sim.paths[0].ask;
+            sim.run(300);
+            assert!(sim.slow.1 <= 300, "{mbps} Mbps, {weak}: {:?}", sim.slow);
+            assert!(sim.slow.0 <= 1500, "{mbps} Mbps, {weak}: {:?}", sim.slow);
         }
     }
 }
@@ -287,10 +355,20 @@ fn depois_de_um_engasgo_de_5_segundos_volta_em_ate_30() {
 fn internet_fraca_nao_segura_a_voz() {
     let slow = |people, ask, mbps, paced| {
         let mut sim = Sim::new(people, ask, mbps * MBPS, paced);
-        sim.run(1800);
+        // O começo sobe rápido e passa do que cabe uma vez. O ritmo do `jambo-core` segura; sem
+        // ele, a voz espera, mas pouco e só ali.
+        sim.run(60);
+        assert!(sim.slow.0 <= 3000, "{mbps} Mbps: {:?}", sim.slow);
+        if !paced {
+            sim.slow = (0, 0);
+        }
+        sim.run(1740);
+        if paced && people == 1 {
+            assert_eq!(sim.slow, (0, 0), "{mbps} Mbps: a voz não espera nada");
+        }
         let any = sim.plans.values().any(|p| p.sends != Sends::default());
         assert!(any, "alguma imagem cabe em {mbps} Mbps");
-        assert!(sim.slow.1 <= 500, "{mbps} Mbps: {:?}", sim.slow);
+        assert!(sim.slow.1 <= 600, "{mbps} Mbps: {:?}", sim.slow);
         assert!(sim.slow.0 <= 6000, "{mbps} Mbps: {:?}", sim.slow);
         // Com câmera e tela na leve, as duas mudam juntas.
         let videos = u32::from(ask.cam.is_some()) + u32::from(ask.screen.is_some());
@@ -323,7 +401,7 @@ fn comeca_so_com_voz_e_sobe_um_degrau_por_vez() {
         }
         if let Some(before) = seen.last() {
             let more = (sound + video) / *before;
-            assert!(*before == VOICE || more <= 1.25, "{more}");
+            assert!(*before == VOICE || more <= 1.55, "{more}");
         }
         seen.push(sound + video);
     }

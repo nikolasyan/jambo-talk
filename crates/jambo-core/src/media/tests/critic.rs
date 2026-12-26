@@ -68,6 +68,28 @@ async fn a_internet_piora_muito_e_a_voz_continua() {
     }
 }
 
+/// Um roteador que quase não guarda fila: a internet cheia só aparece como perda.
+#[tokio::test(flavor = "multi_thread")]
+async fn roteador_de_fila_curta_tambem_segura_a_tela() {
+    let _alone = MEASURING.lock().await;
+    let road = Road {
+        queue: 6_000,
+        ..home(2, 0.0)
+    };
+    let (ana, beto, _net) = far_pair(Timing::default(), road, road).await;
+    let m = measure_pair(ana, beto, Some(20_000_000), true, 15).await;
+    println!(
+        "fila curta: voz p95 {:.0}, máx {:.0} ms, {:.1}% perdida; tela {:.2} Mbps, trava {:.1} s",
+        m.at(0.95),
+        m.at(1.0),
+        m.lost(),
+        m.video_bps / 1e6,
+        m.freeze,
+    );
+    assert!(m.at(0.95) < 150.0 && m.lost() < 5.0);
+    assert!(m.video_bps > 700_000.0 && m.freeze < 1.5);
+}
+
 /// Três pessoas vendo a tela pela mesma subida, que cai de 10 pra 0,5 Mbps por 5 s. Devolve,
 /// de cada uma, o p95 na queda, o pior e em quantos segundos a voz voltou.
 async fn three_share_the_upload(screen_sound: bool) -> Vec<(f64, f64, f64)> {
@@ -1335,9 +1357,19 @@ struct Woke {
 
 const TOP: u64 = 4_500_000;
 
-/// Meio minuto de tela quase parada, e de repente ela se mexe toda por `secs`. O app é imitado: sobe
-/// 13% por segundo e respeita a banda medida, como em `budget.rs`.
+/// Quanto o app sobe por segundo: depois de um engasgo, e enquanto nada reclamou.
+const GROW: f64 = 1.13;
+const FAST: f64 = 1.5;
+
+/// Meio minuto de tela quase parada, e de repente ela se mexe toda por `secs`.
 async fn wake_the_screen(road: Road, secs: u64) -> Woke {
+    show_the_screen(road, 30, 500_000, GROW, secs).await
+}
+
+/// A tela fica parada por `still` segundos e se mexe toda por `secs`, a partir da taxa `first`. O app
+/// é imitado: sobe `grow` por segundo até a primeira fila e respeita a banda medida, como em
+/// `budget.rs`.
+async fn show_the_screen(road: Road, still: u64, first: u64, grow: f64, secs: u64) -> Woke {
     let _alone = MEASURING.lock().await;
     let back = Road {
         bps: 50_000_000,
@@ -1349,7 +1381,6 @@ async fn wake_the_screen(road: Road, secs: u64) -> Woke {
     beto.media
         .watch(&ana.id(), VideoTrack::Screen, true)
         .unwrap();
-    const STILL: u64 = 30;
     let clock = Instant::now();
     let since = move || clock.elapsed().as_micros() as u64;
     let speak = {
@@ -1364,11 +1395,12 @@ async fn wake_the_screen(road: Road, secs: u64) -> Woke {
             }
         })
     };
-    let rate = Arc::new(Mutex::new(500_000));
+    let rate = Arc::new(Mutex::new(first));
     let app = {
         let (ana, beto, rate) = (ana.clone(), beto.clone(), rate.clone());
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            let mut grow = grow;
             loop {
                 ticker.tick().await;
                 let Some(link) = ana.link(&beto) else {
@@ -1378,12 +1410,15 @@ async fn wake_the_screen(road: Road, secs: u64) -> Woke {
                 let queue = link.queue_ms.unwrap_or(0);
                 let limit = link.bandwidth_bps.filter(|_| !link.bandwidth_is_floor);
                 let now = *rate as f64;
+                if queue >= 40 || limit.is_some_and(|bps| (bps as f64) < now * 0.8) {
+                    grow = GROW;
+                }
                 *rate = match limit.map(|bps| bps as f64) {
                     _ if queue >= 100 => now * 0.5,
                     _ if queue >= 40 => now * 0.8,
                     Some(band) if band < now * 0.8 => band * 0.8,
                     _ if link.bandwidth_bps.is_none() || queue > 15 => now,
-                    limit => (now * 1.13).min(limit.unwrap_or(f64::INFINITY) * 1.1),
+                    limit => (now * grow).min(limit.unwrap_or(f64::INFINITY) * 1.1),
                 }
                 .clamp(150_000.0, TOP as f64) as u64;
             }
@@ -1398,7 +1433,7 @@ async fn wake_the_screen(road: Road, secs: u64) -> Woke {
             };
             let mut seen = 0;
             loop {
-                let moving = clock.elapsed() >= Duration::from_secs(STILL);
+                let moving = clock.elapsed() >= Duration::from_secs(still);
                 let fps = if moving { 30 } else { 5 };
                 tokio::time::sleep(Duration::from_millis(1_000 / fps)).await;
                 let asks = ana.count(|e| *e == need);
@@ -1425,21 +1460,21 @@ async fn wake_the_screen(road: Road, secs: u64) -> Woke {
     };
     let (mut late, mut last) = (Vec::new(), None);
     let sound = beto.media.sound();
-    while clock.elapsed() < Duration::from_secs(STILL + secs) {
+    while clock.elapsed() < Duration::from_secs(still + secs) {
         tokio::time::sleep(Duration::from_millis(2)).await;
         let now = since();
         let mut frames = Vec::new();
         drain_video(&beto, &mut frames);
         let packets = std::iter::from_fn(|| sound.try_next().ok().flatten());
         let packets = packets.map(|p| (now.saturating_sub(p.time_us)) as f64 / 1e3);
-        if now < STILL * 1_000_000 {
+        if now < still * 1_000_000 {
             packets.for_each(drop);
             woke.rate = *rate.lock().unwrap();
             continue;
         }
         late.extend(packets);
         let bytes: usize = frames.iter().map(|f| f.data.len()).sum();
-        let at = (now / 1_000_000 - STILL) as usize;
+        let at = (now / 1_000_000 - still) as usize;
         if let Some(video) = woke.video.get_mut(at) {
             *video += bytes as f64 * 8.0 / 1e6;
         }
@@ -1469,6 +1504,28 @@ async fn bancada_da_tela_que_acorda() {
     for mbps in [1, 2, 5, 100] {
         let woke = wake_the_screen(home(mbps, 0.0), 20).await;
         println!("| {mbps} Mbps | {woke:?} |");
+    }
+}
+
+/// Abrir a tela sobe rápido até achar o limite. Quem segura a voz nessa hora é o ritmo do vídeo.
+/// `cargo test -p jambo-core -- --ignored bancada_da_tela_que_comeca --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_da_tela_que_comeca() {
+    for mbps in [1, 2, 3, 5, 100] {
+        for grow in [GROW, FAST] {
+            let woke = show_the_screen(home(mbps, 0.0), 0, 150_000, grow, 12).await;
+            println!("| {mbps} Mbps | {grow} | {woke:?} |");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tela_que_comeca_subindo_rapido_nao_atrasa_a_voz() {
+    for mbps in [1, 3] {
+        let woke = show_the_screen(home(mbps, 0.0), 0, 150_000, FAST, 12).await;
+        println!("| {mbps} Mbps | {woke:?} |");
+        assert!(woke.p95 < 100.0 && woke.slow_ms <= 400, "{mbps}: {woke:?}");
     }
 }
 

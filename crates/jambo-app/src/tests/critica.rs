@@ -304,7 +304,8 @@ fn a_ligacao_que_volta_recebe_o_estado_de_novo() {
     assert_eq!(w.effects.iter().filter(again).count(), 0);
     w.internet("ana", 0.1, false);
     w.tells("ana", false, &[]);
-    w.run(6000);
+    // Cai pela metade a cada segundo, e já tinha voltado pra uma imagem boa.
+    w.run(8000);
     assert_eq!(sends(&w).last().unwrap().screen, Level::Off);
 }
 
