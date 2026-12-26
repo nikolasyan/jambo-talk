@@ -517,7 +517,10 @@ impl Inner {
         };
         let sounding = match sound {
             true => Sounding::Opening,
-            false => Sounding::Off(Silence::NotAsked),
+            false => {
+                tracing::info!("a tela vai sem som: a opção não foi marcada, pedido {ticket}");
+                Sounding::Off(Silence::NotAsked)
+            }
         };
         let source = self.eyes.screen(target);
         let started = self.start(ticket, Video::Screen, None, sounding, source, slot);
@@ -540,6 +543,13 @@ impl Inner {
             Target::Monitor(_) => Shared::Screen,
             Target::Window(window) => Shared::Window(window.number()),
         };
+        tracing::info!(
+            "som da tela, pedido {ticket}: {}",
+            match what {
+                Shared::Screen => "do PC todo, menos o app",
+                Shared::Window(_) => "só do programa da janela",
+            }
+        );
         let (inner, theirs) = (Arc::downgrade(self), Arc::downgrade(live));
         let opened = self.sound.share(ticket as u32, what, move |packet| {
             let (Some(inner), Some(live)) = (inner.upgrade(), theirs.upgrade()) else {

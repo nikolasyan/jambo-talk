@@ -6,6 +6,7 @@ use std::sync::{
 };
 
 use crate::{
+    boost::Boost,
     call::{Event, Events},
     codec::{Air, CodecError, Packer, Packet},
     device::{Devices, Stream},
@@ -91,10 +92,11 @@ impl Voices {
     }
 }
 
-/// O caminho de cada pedaço: vigia, compressão e rede.
+/// O caminho de cada pedaço: vigia, volume, compressão e rede.
 pub(crate) struct ScreenPipe {
     packer: Packer,
     watch: Watch,
+    boost: Boost,
     voices: Voices,
     /// O número que quem chamou deu, pros avisos.
     share: u32,
@@ -124,6 +126,7 @@ impl ScreenPipe {
             started: false,
             packer,
             watch: Watch::new(),
+            boost: Boost::new(),
             voices,
             send,
             events,
@@ -135,7 +138,7 @@ impl ScreenPipe {
     }
 
     /// Recebe 20 ms da captura. Devolve `false` quando ela não serve mais.
-    fn push(&mut self, chunk: &[i16], at: u64) -> bool {
+    fn push(&mut self, chunk: &[f32], at: u64) -> bool {
         if self.ended {
             return false;
         }
@@ -153,8 +156,7 @@ impl ScreenPipe {
             return self.end(at, None);
         }
         self.samples.clear();
-        self.samples
-            .extend(chunk.iter().map(|s| f32::from(*s) / 32_768.0));
+        self.samples.extend_from_slice(chunk);
         self.mono.clear();
         let frames = self.samples.as_chunks::<CHANNELS>().0.iter();
         self.mono.extend(frames.map(|f| (f[0] + f[1]) / 2.0));
@@ -168,6 +170,11 @@ impl ScreenPipe {
                     leak,
                 }),
             );
+        }
+        // Depois do vigia: ele compara com o que o Windows deu.
+        if let Some(faint) = self.boost.process(&mut self.samples) {
+            let share = self.share;
+            (self.events)(Event::ScreenFaint { share, faint });
         }
         self.pack(at, Air::ON);
         true

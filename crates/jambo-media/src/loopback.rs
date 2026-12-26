@@ -54,7 +54,7 @@ impl Capture {
     /// Como [`Capture::start_timed`], sem a hora.
     pub fn start(
         source: Source,
-        mut on_chunk: impl FnMut(&[i16]) -> bool + Send + 'static,
+        mut on_chunk: impl FnMut(&[f32]) -> bool + Send + 'static,
     ) -> Result<Self, String> {
         Self::start_timed(source, move |chunk, _| on_chunk(chunk))
     }
@@ -65,7 +65,7 @@ impl Capture {
     /// último: a captura caiu e não deu pra reabrir.
     pub fn start_timed(
         source: Source,
-        mut on_chunk: impl FnMut(&[i16], u64) -> bool + Send + 'static,
+        mut on_chunk: impl FnMut(&[f32], u64) -> bool + Send + 'static,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
@@ -207,7 +207,7 @@ mod imp {
         stop: &AtomicBool,
         chunker: &mut Chunker,
         opened: &mut dyn FnMut(),
-        on_chunk: &mut dyn FnMut(&[i16], u64) -> bool,
+        on_chunk: &mut dyn FnMut(&[f32], u64) -> bool,
     ) -> std::result::Result<(), String> {
         let _com = Com::start().map_err(|e| e.to_string())?;
         capture(source, stop, chunker, opened, on_chunk).map_err(|e| e.to_string())
@@ -218,7 +218,7 @@ mod imp {
         stop: &AtomicBool,
         chunker: &mut Chunker,
         opened: &mut dyn FnMut(),
-        on_chunk: &mut dyn FnMut(&[i16], u64) -> bool,
+        on_chunk: &mut dyn FnMut(&[f32], u64) -> bool,
     ) -> Result<()> {
         let format = format(CHANNELS);
         // Antes do `client`: o que é criado primeiro é solto por último.
@@ -248,7 +248,7 @@ mod imp {
                     let mut qpc = 0;
                     packets.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
                     let at = captured_at(qpc, flags, frames as usize);
-                    let emit = |chunk: &[i16], at| heard = heard && on_chunk(chunk, at);
+                    let emit = |chunk: &[f32], at| heard = heard && on_chunk(chunk, at);
                     if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                         chunker.push_silence(frames as usize, at, emit);
                     } else {
@@ -357,7 +357,7 @@ mod imp {
         _: &AtomicBool,
         _: &mut Chunker,
         _: &mut dyn FnMut(),
-        _: &mut dyn FnMut(&[i16], u64) -> bool,
+        _: &mut dyn FnMut(&[f32], u64) -> bool,
     ) -> Result<(), String> {
         Err("só funciona no Windows".into())
     }
@@ -392,7 +392,7 @@ mod tests {
             let peaks = Arc::new(Mutex::new(Vec::new()));
             let seen = peaks.clone();
             let capture = Capture::start(source, move |chunk| {
-                let peak = chunk.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+                let peak = chunk.iter().fold(0f32, |peak, s| peak.max(s.abs()));
                 seen.lock().unwrap().push(peak);
                 true
             })
@@ -406,7 +406,7 @@ mod tests {
             assert!(took < Duration::from_millis(400));
             // Este teste está calado: do som dele, não pode vir nada, nem com o PC tocando.
             if source == Source::Only(me) {
-                assert!(!peaks.is_empty() && peaks.iter().all(|peak| *peak == 0));
+                assert!(!peaks.is_empty() && peaks.iter().all(|peak| *peak == 0.0));
             }
         }
     }

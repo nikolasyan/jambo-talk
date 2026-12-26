@@ -679,10 +679,7 @@ fn a_tela_vai_com_som_e_e_cortada_se_levar_a_voz() {
         }
         // Nos primeiros 8 s a tela só tem o jogo. Depois, um mixer devolve a voz junto.
         let leak = if packet < 400 { 0.0 } else { 0.5 };
-        let chunk: Vec<i16> = played
-            .iter()
-            .map(|s| ((next() * 0.3 + s * leak) * 32_767.0) as i16)
-            .collect();
+        let chunk: Vec<f32> = played.iter().map(|s| next() * 0.3 + s * leak).collect();
         if !pc.devices.screen(&chunk, pc.clock.now()) {
             cut_at = Some(packet);
             break;
@@ -695,7 +692,30 @@ fn a_tela_vai_com_som_e_e_cortada_se_levar_a_voz() {
     assert!(sent.recv_timeout(PATIENCE).unwrap().last);
     assert!(sent.try_recv().is_err());
     // Nem que a captura insista.
-    assert!(!pc.devices.screen(&[1; CHUNK_FRAMES * 2], pc.clock.now()));
+    assert!(!pc.devices.screen(&[0.1; CHUNK_FRAMES * 2], pc.clock.now()));
+}
+
+/// Programas baixos e fone alto: quem compartilha ouve bem, e a galera quase nada.
+#[test]
+fn a_tela_baixa_demais_sobe_antes_de_sair() {
+    let pc = Pc::usual();
+    let (wire, sent) = channel();
+    let _sharing = pc.sound.share(7, Shared::Screen, onto(wire)).unwrap();
+    let mut heights = Vec::new();
+    for chunk in 0..500_u64 {
+        // -60 dB, com o lado trocando pra não ser um som parado.
+        let quiet: Vec<f32> = (0..CHUNK_FRAMES * 2)
+            .map(|i| if i / 200 % 2 == 0 { 0.001 } else { -0.001 })
+            .collect();
+        pc.devices.screen(&quiet, chunk * 20_000);
+        let packet = sent.recv_timeout(PATIENCE).unwrap();
+        let mut heard = vec![0.0; CHUNK_FRAMES * 2];
+        let mut decoder = FakeCodec.decoder(Kind::Screen).unwrap();
+        decoder.decode(&packet.data, &mut heard).unwrap();
+        heights.push(heard.iter().fold(0f32, |max, s| max.max(s.abs())));
+    }
+    assert!(heights[0] < 0.002, "{}", heights[0]);
+    assert!((0.025..0.04).contains(&heights[499]), "{}", heights[499]);
 }
 
 /// Trocar de janela abre a captura nova antes de soltar a antiga: só a nova tem vigia.
@@ -704,7 +724,7 @@ fn a_captura_nova_para_a_de_antes() {
     let pc = Pc::usual();
     let (first, old) = channel();
     let (second, new) = channel();
-    let chunk = [900; CHUNK_FRAMES * 2];
+    let chunk = [0.03; CHUNK_FRAMES * 2];
     let _old = pc.sound.share(7, Shared::Screen, onto(first)).unwrap();
     pc.devices.screen(&chunk, 0);
     assert!(!old.recv_timeout(PATIENCE).unwrap().last);

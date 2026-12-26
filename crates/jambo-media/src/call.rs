@@ -92,6 +92,8 @@ pub enum Event {
     ScreenEncodeFailed { share: u32, error: CodecError },
     /// O som da tela voltou a sair.
     ScreenEncodeBack { share: u32 },
+    /// O som da tela sai tão baixo que quase não se ouve, mesmo subindo; ou deixou de sair assim.
+    ScreenFaint { share: u32, faint: bool },
 }
 
 /// Por que esse aparelho abriu.

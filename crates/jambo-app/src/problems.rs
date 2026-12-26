@@ -300,6 +300,11 @@ problems! {
         "O som dela não abriu neste PC. A imagem continua indo.",
         export!("Pare de compartilhar e comece de novo. Se não voltar, escolha outra janela ou a tela inteira. Se continuar, ")
     }
+    ScreenSoundFaint {
+        "O som da sua tela está quase mudo pra galera",
+        "Os programas estão com o volume baixo, no Windows ou neles mesmos. Você pode ouvir bem, porque o volume geral e o do fone não vão junto.",
+        "Abra o Mixer de Volume do Windows e suba o programa até o máximo. Se ficar alto pra você, baixe no volume geral ou no fone."
+    }
     NoTray + report {
         "O ícone perto do relógio não apareceu",
         "O Windows não deixou o app colocar ele lá. Sem o ícone, fechar a janela fecha o Jambo Talk e te tira da chamada.",

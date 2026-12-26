@@ -54,11 +54,11 @@ fn main() {
 }
 
 /// A altura do tom no lado esquerdo.
-fn level_of(hz: f64, samples: impl Iterator<Item = i16>) -> f64 {
+fn level_of(hz: f64, samples: impl Iterator<Item = f32>) -> f64 {
     let (mut re, mut im, mut count) = (0.0, 0.0, 0.0);
     for sample in samples.step_by(CHANNELS) {
         let angle = TAU * hz * count / f64::from(RATE);
-        let value = f64::from(sample) / 32_768.0;
+        let value = f64::from(sample);
         re += value * angle.cos();
         im += value * angle.sin();
         count += 1.0;

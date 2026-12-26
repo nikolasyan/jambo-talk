@@ -594,6 +594,15 @@ impl Desk {
                 tracing::error!("o som da tela não está saindo: {error}");
                 self.silenced(share, Silence::Stopped);
             }
+            Heard::ScreenFaint { share, faint } => {
+                tracing::warn!("o som da tela {share} está quase mudo: {faint}");
+                let id = ProblemId::ScreenSoundFaint;
+                self.mail.event(if faint {
+                    Event::Problem(id)
+                } else {
+                    Event::Solved(id)
+                });
+            }
             // Já foi dado como parado.
             Heard::ScreenEncodeBack { .. } => {}
         }

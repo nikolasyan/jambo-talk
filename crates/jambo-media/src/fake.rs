@@ -320,7 +320,7 @@ impl FakeDevices {
     }
 
     /// O PC tocou isto, e a captura da tela pegou. Devolve `false` se ninguém captura.
-    pub fn screen(&self, chunk: &[i16], at: u64) -> bool {
+    pub fn screen(&self, chunk: &[f32], at: u64) -> bool {
         let mut going = false;
         for open in &mut self.world().open {
             if let Job::Screen(_, feed) = &mut open.job {

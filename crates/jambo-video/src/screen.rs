@@ -3,8 +3,9 @@
 //! O que muda com a versão do Windows:
 //! - Windows 10 1903 (18362): a menor em que dá pra capturar por aqui.
 //! - Windows 10 2004 (19041): dá pra tirar o cursor. Antes dela, ele vai sempre.
-//! - Windows 11 (22000): dá pra tirar a borda amarela. No Windows 10 ela fica em volta do
-//!   que é capturado, só na tela de quem compartilha.
+//! - Windows 11 (22000): dá pra tirar a borda amarela. No Windows 10 ela fica em volta da
+//!   janela capturada, só na tela de quem compartilha. A tela inteira, lá, vem por outro
+//!   caminho, sem borda ([`crate::desktop`]).
 //! - Windows 11 24H2 (26100): o próprio Windows segura os quadros por segundo. Antes, ele
 //!   captura todos, e o que sobra é jogado fora aqui.
 
@@ -38,6 +39,7 @@ use windows::{
 use crate::{
     clock::now_us,
     convert::Converter,
+    desktop::{Desktop, Trouble},
     error::{Doing, Result, VideoError},
     frame::{Frame, Image, Texture},
     gpu::{start_windows_media, Gpu},
@@ -62,6 +64,12 @@ const SETTLE: Duration = Duration::from_millis(150);
 /// antes de a janela pintar a parte nova, e o Windows nem sempre avisa da pintura.
 const RECHECK: Duration = Duration::from_secs(1);
 
+/// De quanto em quanto tempo olhar se a área de trabalho mudou.
+const GLANCE: Duration = Duration::from_millis(3);
+
+/// De quanto em quanto tempo tentar de novo, quando a cópia da área de trabalho cai.
+const RETRY: Duration = Duration::from_millis(200);
+
 /// O maior lado de textura que toda placa com D3D11 aceita.
 const MAX_SIDE: i32 = 16_384;
 
@@ -72,8 +80,18 @@ pub struct ScreenSource {
     fps: u32,
     pace: Pace,
     live: Option<Live>,
+    /// Copia a área de trabalho direto, sem borda, enquanto der.
+    direct: bool,
+    desktop: Option<Copying>,
     /// Quando conferir a imagem de uma janela que mudou de tamanho ([`RECHECK`]).
     recheck: Option<Instant>,
+}
+
+/// A cópia da área de trabalho.
+enum Copying {
+    On(Box<Desktop>, Instant),
+    /// Caiu, e volta sozinha: tenta de novo nesta hora.
+    Off(Gpu, Instant),
 }
 
 struct Live {
@@ -139,8 +157,23 @@ impl ScreenSource {
             fps: 30,
             pace: Pace::new(30),
             live: None,
+            direct: matches!(target, Target::Monitor(_)) && !can_hide_border(),
+            desktop: None,
             recheck: None,
         }
+    }
+
+    /// Copia a área de trabalho mesmo num Windows que não precisa, pra testar.
+    #[doc(hidden)]
+    pub fn copying_the_desktop(mut self) -> Self {
+        self.direct = matches!(self.target, Target::Monitor(_));
+        self
+    }
+
+    /// Está copiando a área de trabalho agora?
+    #[doc(hidden)]
+    pub fn is_copying(&self) -> bool {
+        matches!(self.desktop, Some(Copying::On(..)))
     }
 
     /// O motivo certo de a captura ter acabado.
@@ -225,6 +258,84 @@ impl ScreenSource {
         Ok(live)
     }
 
+    /// Tenta copiar a área de trabalho. Se este PC não deixa, passa pro caminho com borda.
+    fn copy_desktop(&mut self, gpu: &Gpu) -> Result<()> {
+        let Target::Monitor(number) = self.target else {
+            self.direct = false;
+            return Ok(());
+        };
+        self.desktop = match Desktop::open(gpu, number, self.cursor) {
+            Ok(desktop) => Some(Copying::On(Box::new(desktop), Instant::now())),
+            Err(Trouble::Lost | Trouble::Hidden) => {
+                Some(Copying::Off(gpu.clone(), Instant::now() + RETRY))
+            }
+            Err(Trouble::Other(e)) => {
+                gpu.check()?;
+                tracing::warn!("a tela inteira vai com a borda amarela: {e}");
+                self.direct = false;
+                None
+            }
+        };
+        Ok(())
+    }
+
+    /// O próximo quadro da cópia da área de trabalho. `None`: este PC não deixa mais, e o
+    /// caminho com borda já está aberto.
+    fn next_copied(&mut self, until: Instant) -> Result<Option<Next>> {
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let early = Duration::from_micros(self.pace.wait(now_us()));
+            let nap = match &mut self.desktop {
+                None => return Ok(None),
+                Some(Copying::Off(gpu, at)) => {
+                    gpu.check()?;
+                    let wait = at.saturating_duration_since(Instant::now());
+                    if wait.is_zero() {
+                        let gpu = gpu.clone();
+                        if !self.target.exists() {
+                            return Err(self.gone());
+                        }
+                        self.open(&gpu)?;
+                        continue;
+                    }
+                    wait
+                }
+                Some(Copying::On(desktop, last)) => {
+                    desktop.gpu().check()?;
+                    if early.is_zero() {
+                        match desktop.newest() {
+                            Ok(Some(frame)) => {
+                                *last = Instant::now();
+                                self.pace.sent(now_us());
+                                return Ok(Some(Next::Frame(frame)));
+                            }
+                            Ok(None) => GLANCE,
+                            Err(Trouble::Lost | Trouble::Hidden) => {
+                                let gpu = desktop.gpu().clone();
+                                self.desktop = Some(Copying::Off(gpu, Instant::now()));
+                                continue;
+                            }
+                            Err(Trouble::Other(e)) => {
+                                let gpu = desktop.gpu().clone();
+                                gpu.check()?;
+                                tracing::warn!("a tela inteira vai com a borda amarela: {e}");
+                                self.direct = false;
+                                self.open(&gpu)?;
+                                continue;
+                            }
+                        }
+                    } else {
+                        early
+                    }
+                }
+            };
+            if left.is_zero() {
+                return self.idle().map(Some);
+            }
+            std::thread::sleep(nap.min(left));
+        }
+    }
+
     /// Nada novo. Está parada, acabou, ou só não mudou?
     fn idle(&self) -> Result<Next> {
         if !self.target.exists() {
@@ -233,10 +344,12 @@ impl ScreenSource {
         if self.target.is_minimized() {
             return Ok(Next::Paused(Pause::Minimized));
         }
-        let quiet = self
-            .live
-            .as_ref()
-            .is_some_and(|live| live.last.elapsed() > SUSPICIOUS);
+        let last = match (&self.live, &self.desktop) {
+            (Some(live), _) => Some(live.last),
+            (_, Some(Copying::On(_, last))) => Some(*last),
+            _ => None,
+        };
+        let quiet = last.is_some_and(|last| last.elapsed() > SUSPICIOUS);
         // SAFETY: só pergunta o estado. Ele vale pro PC todo: o jogo pode estar em outro
         // monitor, e aí esta tela só está parada.
         if quiet
@@ -253,6 +366,13 @@ impl Source for ScreenSource {
     fn open(&mut self, gpu: &Gpu) -> Result<()> {
         // Fecha a anterior antes: duas da mesma janela brigariam.
         self.live = None;
+        self.desktop = None;
+        if self.direct && self.target.exists() {
+            self.copy_desktop(gpu)?;
+            if self.desktop.is_some() {
+                return Ok(());
+            }
+        }
         let live = self.start(gpu).map_err(|e| gpu.explain(e))?;
         self.live = Some(live);
         Ok(())
@@ -268,6 +388,9 @@ impl Source for ScreenSource {
 
     fn next(&mut self, patience: Duration) -> Result<Next> {
         let until = Instant::now() + patience;
+        if let Some(next) = self.next_copied(until)? {
+            return Ok(next);
+        }
         loop {
             let Some(live) = &mut self.live else {
                 return Err(VideoError::Stuck("capturar a tela"));

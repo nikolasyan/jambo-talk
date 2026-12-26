@@ -1097,6 +1097,7 @@ impl App {
             ProblemId::NoSoundSplit,
             ProblemId::ScreenSoundBroke,
             ProblemId::ScreenSoundLeak,
+            ProblemId::ScreenSoundFaint,
         ] {
             if problem == Some(id) {
                 self.cx.show(id);
