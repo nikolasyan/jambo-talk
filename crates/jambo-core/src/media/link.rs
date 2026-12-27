@@ -5,7 +5,7 @@
 //! ritmo da banda estimada e tem limite do que pode estar em trânsito.
 
 use std::{
-    net::{IpAddr, Ipv6Addr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -19,7 +19,7 @@ use iroh::{
         Connection, ConnectionError, ReadError, ReadExactError, RecvStream, SendDatagramError,
         SendStream, VarInt,
     },
-    Endpoint, TransportAddr,
+    Endpoint, EndpointAddr, SecretKey, TransportAddr,
 };
 use tokio::{
     sync::{watch, Notify},
@@ -28,7 +28,7 @@ use tokio::{
 };
 
 use super::{
-    control::{self, Broken, Control, Hello, Receiving, Sending, ABILITY_RUN},
+    control::{self, Broken, Control, Hello, Receiving, Sending, ABILITY_RUN, MAX_DOORS},
     hub::{code, Shared},
     meter::{
         Bandwidth, Flight, Heard, JitterMeter, LossMeter, Pacer, QueueMeter, RateLimit, ReachMeter,
@@ -37,7 +37,7 @@ use super::{
     packet::{self, newer, Datagram, Echo, FrameHead, FRAME_HEADER},
     queue::SoundOut,
     video::{Verdict, VideoIn, VideoOut},
-    Down, LinkFailure, OutSound, SoundPacket, SoundTrack, VideoFrame, VideoTrack,
+    Down, LinkFailure, OutSound, SoundPacket, SoundTrack, VideoFrame, VideoTrack, ALPN,
     MAX_CONTROL_PER_SEC, MAX_STREAMS,
 };
 use crate::presence::short_id;
@@ -67,6 +67,9 @@ const FRAME_STALL: Duration = Duration::from_secs(10);
 const SPEAK_PER_SEC: u32 = 40;
 /// Jambos esperando pra sair.
 const MAX_JAMBOS: usize = 16;
+/// Por quanto tempo bater a pedido, e o mínimo entre uma vez e outra.
+const KNOCK_FOR: Duration = Duration::from_secs(3);
+const KNOCK_EVERY: Duration = Duration::from_secs(10);
 
 pub(super) const VIDEO: [VideoTrack; 2] = [VideoTrack::Camera, VideoTrack::Screen];
 
@@ -92,6 +95,7 @@ struct Speech {
     need_key: [bool; 2],
     receiving: Option<Receiving>,
     jambos: std::collections::VecDeque<Control>,
+    knock: Option<Vec<SocketAddr>>,
 }
 
 impl Speech {
@@ -112,6 +116,9 @@ impl Speech {
         }
         if let Some(jambo) = self.jambos.pop_front() {
             return Some(jambo);
+        }
+        if let Some(at) = self.knock.take() {
+            return Some(Control::Knock(at));
         }
         self.receiving.take().map(Control::Receiving)
     }
@@ -208,6 +215,8 @@ pub(super) struct Link {
     over: AtomicBool,
     /// Quadros que o app não conseguiu abrir.
     spoiled: Mutex<RateLimit>,
+    /// A última vez que bati nos endereços que ela pediu.
+    knocked: Mutex<Option<Instant>>,
 }
 
 impl Link {
@@ -251,6 +260,7 @@ impl Link {
             ending: Mutex::new(None),
             over: AtomicBool::new(false),
             spoiled: Mutex::new(RateLimit::new(2, 30, now)),
+            knocked: Mutex::default(),
         }
     }
 
@@ -432,6 +442,34 @@ impl Link {
             if speech.jambos.len() < MAX_JAMBOS {
                 speech.jambos.push_back(jambo);
             }
+        });
+    }
+
+    /// Pede pra ela bater primeiro no roteador deste PC.
+    pub(super) fn ask_knock(&self, at: Vec<SocketAddr>) {
+        self.say(|speech| speech.knock = Some(at));
+    }
+
+    /// Bate no roteador dela, pra o daqui deixar entrar o que ela mandar logo depois. O iroh só bate
+    /// na vez dele, e alguns roteadores estranham quem chega antes de eles terem chamado (ADR 0027).
+    fn knock_first(&self, endpoint: &Endpoint, at: Vec<SocketAddr>) {
+        let at: Vec<_> = at.into_iter().filter(|at| is_outside(at.ip())).collect();
+        let mut last = self.knocked.lock().unwrap();
+        let soon = last.is_some_and(|last| last.elapsed() < KNOCK_EVERY);
+        if soon || at.is_empty() || !self.numbers().relayed {
+            return;
+        }
+        *last = Some(Instant::now());
+        tracing::info!(com = %short_id(&self.who), enderecos = at.len(), "bati primeiro, a pedido");
+        let endpoint = endpoint.clone();
+        tokio::spawn(async move {
+            // Pra essa pessoa, o iroh só manda pelo caminho em uso, que é o intermediário. Ligar pra
+            // alguém que não existe, no endereço dela, sai direto e pela mesma porta. Ninguém atende.
+            let nobody = SecretKey::generate().public();
+            let door = at
+                .into_iter()
+                .fold(EndpointAddr::new(nobody), EndpointAddr::with_ip_addr);
+            let _ = tokio::time::timeout(KNOCK_FOR, endpoint.connect(door, ALPN)).await;
         });
     }
 
@@ -704,6 +742,7 @@ fn obey(shared: &Shared, link: &Arc<Link>, message: Control) {
         }
         Control::Activity { talking, viewing } => shared.activity(link, talking, &viewing),
         Control::Jambo { at, on, x, y } => shared.jambo(link, at, on, x, y),
+        Control::Knock(at) => link.knock_first(&shared.endpoint, at),
         Control::Sending(sending) => {
             *link.theirs.lock().unwrap() = sending;
             shared.sending(link, sending);
@@ -1216,6 +1255,18 @@ pub(super) fn public_addresses(endpoint: &Endpoint) -> Vec<IpAddr> {
     let addr = endpoint.addr();
     let public = addr.ip_addrs().map(|at| at.ip().to_canonical());
     public.filter(|ip| !is_private(*ip)).collect()
+}
+
+/// Por onde os outros podem achar este PC pela internet, com a porta.
+pub(super) fn doors(endpoint: &Endpoint) -> Vec<SocketAddr> {
+    let addr = endpoint.addr();
+    let doors = addr.ip_addrs().filter(|at| is_outside(at.ip()));
+    doors.copied().take(MAX_DOORS).collect()
+}
+
+/// Nos testes, a internet é este PC.
+fn is_outside(ip: IpAddr) -> bool {
+    cfg!(test) || !is_private(ip.to_canonical())
 }
 
 fn is_private(ip: IpAddr) -> bool {

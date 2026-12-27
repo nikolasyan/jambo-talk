@@ -42,6 +42,22 @@ fn quick() -> Timing {
     }
 }
 
+/// Faz as vezes da conversa do grupo: só fica de pé.
+const GROUP: &[u8] = b"grupo-de-mentira";
+
+#[derive(Debug, Clone)]
+struct Hold;
+
+impl iroh::protocol::ProtocolHandler for Hold {
+    async fn accept(
+        &self,
+        conn: iroh::endpoint::Connection,
+    ) -> Result<(), iroh::protocol::AcceptError> {
+        conn.closed().await;
+        Ok(())
+    }
+}
+
 struct Pc {
     endpoint: Endpoint,
     lookup: MemoryLookup,
@@ -113,6 +129,7 @@ impl Pc {
         let router = Router::builder(endpoint.clone())
             .incoming_filter(leftovers.filter())
             .accept(ALPN, media.protocol())
+            .accept(GROUP, Hold)
             .spawn();
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut rx = media.enable();

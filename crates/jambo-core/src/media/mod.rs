@@ -529,6 +529,25 @@ const MAX_TALKS: u32 = 2;
 const PATH_IDLE: Duration = Duration::from_millis(1_500);
 const PATH_ALIVE: Duration = Duration::from_millis(400);
 
+/// Espera este PC saber o próprio endereço público, até `limit`. Quem liga pra alguém antes disso não
+/// diz por onde ser achado, e acaba batendo primeiro no roteador do outro (ADR 0027).
+pub(crate) async fn know_my_address(endpoint: &iroh::Endpoint, limit: Duration) {
+    let start = std::time::Instant::now();
+    let known = || {
+        link::public_addresses(endpoint)
+            .iter()
+            .any(|ip| ip.is_ipv4())
+    };
+    while !known() && start.elapsed() < limit {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tracing::info!(
+        sei = known(),
+        ms = start.elapsed().as_millis() as u64,
+        "o endereço público deste PC"
+    );
+}
+
 /// O que muda no transporte. Vale pro endpoint inteiro, porque quem aceita uma conexão não
 /// escolhe por protocolo. O gossip não usa datagramas.
 pub(crate) fn transport_config() -> QuicTransportConfig {

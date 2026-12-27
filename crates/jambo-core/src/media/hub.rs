@@ -82,6 +82,10 @@ pub(crate) struct Timing {
     pub(super) between: Duration,
     /// Quanto dura cada procura: o iroh insiste por uns 6 s.
     pub(super) seeking: Duration,
+    /// Quanto ficar sem bater no roteador da outra pessoa antes de combinar quem bate primeiro. Os
+    /// que estranham quem chega sem ser chamado esquecem em até 35 s, e o iroh insiste por uns 4,5 s
+    /// cada vez que bate.
+    pub(super) calm: Duration,
 }
 
 impl Default for Timing {
@@ -101,6 +105,7 @@ impl Default for Timing {
             detour: Duration::from_secs(5),
             between: Duration::from_secs(8),
             seeking: Duration::from_secs(7),
+            calm: Duration::from_secs(42),
         }
     }
 }
@@ -127,10 +132,14 @@ const REDIAL_EVERY: Duration = Duration::from_secs(3);
 const REFRESH: Duration = Duration::from_secs(3);
 const MAX_REFRESH: u32 = 2;
 
-/// Conversa no intermediário procura o caminho direto: a primeira vez depois disto, e cada nova
-/// espera dobra. O iroh procura quando nasce uma conexão ou muda um endereço; fora isso, só uma vez
-/// por minuto.
-const MAX_DETOURS: u32 = 6;
+/// Conversa no intermediário procura o caminho direto: quem liga tenta logo estas vezes, e depois os
+/// dois lados se revezam, combinando quem bate primeiro. O iroh procura sozinho quando nasce uma
+/// conexão ou muda um endereço; fora isso, só uma vez por minuto.
+const QUICK_DETOURS: u32 = 2;
+/// A espera entre as procuras combinadas dobra até isto.
+const MAX_REST: Duration = Duration::from_secs(600);
+/// Do pedido pra outra pessoa bater até a procura: o pedido vai pelo intermediário.
+const KNOCK_AHEAD: Duration = Duration::from_millis(1_500);
 /// De quanto em quanto tempo olhar se a rede deste PC mudou.
 const LOOK: Duration = Duration::from_secs(2);
 
@@ -1489,9 +1498,29 @@ impl Detours {
         }
     }
 
-    /// Já dá pra procurar, há tanto tempo no intermediário sem procurar?
-    fn is_due(&self, waited: Duration, first: Duration) -> bool {
-        self.tried < MAX_DETOURS && waited >= first * 2u32.pow(self.tried)
+    /// A próxima procura é combinada com a outra pessoa?
+    fn is_agreed(&self, decides: bool) -> bool {
+        !decides || self.tried >= QUICK_DETOURS
+    }
+
+    /// Já dá pra procurar, há tanto tempo no intermediário sem procurar? `calm`: há quanto o iroh
+    /// deste PC não bate no roteador de ninguém.
+    fn is_due(&self, waited: Duration, calm: Duration, decides: bool, timing: &Timing) -> bool {
+        if !self.is_agreed(decides) {
+            return waited >= timing.detour * 2u32.pow(self.tried);
+        }
+        // Com muita gente nunca fica calmo. A folga também tira a procura do compasso de um minuto
+        // do iroh.
+        let slack = timing.calm * 5 / 2;
+        // Quem não decide espera um pouco mais: a vez passa de um lado pro outro, e os dois não batem
+        // juntos.
+        let (first, done) = if decides {
+            (timing.calm, self.tried - QUICK_DETOURS)
+        } else {
+            (timing.calm * 5 / 4, self.tried)
+        };
+        let rest = (first * 2u32.pow(done.min(8))).min(MAX_REST);
+        waited >= rest && (calm >= timing.calm || waited >= rest + slack)
     }
 }
 
@@ -1502,16 +1531,22 @@ async fn seek_direct(
     decides: bool,
     detours: &mut Detours,
 ) {
-    let Some(link) = live.filter(|_| decides) else {
+    let Some(link) = live else {
         return std::future::pending().await;
     };
     let detour = shared.timing.detour;
+    let knocks = || shared.endpoint.metrics().socket.holepunch_attempts.get();
+    let (mut known, mut calm) = (knocks(), Instant::now());
     let silent = || link.silent(shared.now_us()) >= shared.timing.quiet;
     // Desde quando está direto, desde quando está no intermediário sem procurar, e a última vez
     // que olhou a rede deste PC.
     let (mut direct, mut waited, mut looked) = (Instant::now(), Instant::now(), None);
     loop {
         tokio::time::sleep(TICK).await;
+        let now = knocks();
+        if now != known {
+            (known, calm) = (now, Instant::now());
+        }
         if silent() {
             (direct, waited) = (Instant::now(), Instant::now());
             continue;
@@ -1536,7 +1571,8 @@ async fn seek_direct(
         } else {
             Duration::ZERO
         };
-        if !detours.is_due(waited.elapsed().saturating_sub(apart), detour) {
+        let rested = waited.elapsed().saturating_sub(apart);
+        if !detours.is_due(rested, calm.elapsed(), decides, &shared.timing) {
             continue;
         }
         // Quem sai do canal no meio larga a vez.
@@ -1547,10 +1583,11 @@ async fn seek_direct(
         // Enquanto esperava a vez, pode ter ido pro direto.
         if link.numbers().relayed && !silent() {
             *turn = Some(Instant::now());
+            let agreed = detours.is_agreed(decides);
             detours.tried += 1;
             #[cfg(test)]
             let _noted = Search::begin(shared, &link);
-            knock(shared, &link, detours.tried).await;
+            knock(shared, &link, detours.tried, agreed).await;
             waited = Instant::now();
         }
     }
@@ -1582,13 +1619,17 @@ impl Drop for Search<'_> {
 
 /// Abre uma conexão à toa e fecha: é o que faz o iroh procurar o caminho direto na hora, pra todas
 /// as que já existem com essa pessoa. Do outro lado ninguém se apresenta nela, e a conversa segue
-/// na de sempre.
-async fn knock(shared: &Shared, link: &Link, time: u32) {
+/// na de sempre. `agreed`: antes, pede pra outra pessoa bater primeiro.
+async fn knock(shared: &Shared, link: &Link, time: u32, agreed: bool) {
     let Ok(key) = PublicKey::from_bytes(&link.key()) else {
         return;
     };
     if shared.is_cut(key.as_bytes()) {
         return;
+    }
+    if agreed {
+        link.ask_knock(link::doors(&shared.endpoint));
+        tokio::time::sleep(KNOCK_AHEAD).await;
     }
     let start = Instant::now();
     let call = shared.endpoint.connect(key, ALPN);
@@ -1613,6 +1654,7 @@ async fn knock(shared: &Shared, link: &Link, time: u32) {
     tracing::info!(
         com = %short_id(&link.who),
         vez = time,
+        combinada = agreed,
         achou = !link.numbers().relayed,
         ms = start.elapsed().as_millis() as u64,
         // O que este PC tem pra oferecer, sem dizer qual é.
@@ -1700,20 +1742,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn as_procuras_se_espacam_e_acabam() {
-        let first = Duration::from_secs(5);
-        let mut detours = Detours::default();
-        let mut waits = Vec::new();
-        let mut waited = 0;
-        for _ in 0..10_000 {
-            waited += 1;
-            if detours.is_due(Duration::from_secs(waited), first) {
-                detours.tried += 1;
-                waits.push(waited);
-                waited = 0;
+    fn as_procuras_se_espacam_e_nunca_param() {
+        let waits = |decides, calm| {
+            let mut detours = Detours::default();
+            let mut waits = Vec::new();
+            let mut waited = 0;
+            for _ in 0..3_000 {
+                waited += 1;
+                let rested = Duration::from_secs(waited);
+                if detours.is_due(rested, calm, decides, &Timing::default()) {
+                    detours.tried += 1;
+                    waits.push(waited);
+                    waited = 0;
+                }
             }
-        }
-        assert_eq!(waits, [5, 10, 20, 40, 80, 160]);
+            waits
+        };
+        let (calm, busy) = (Duration::from_secs(42), Duration::from_secs(41));
+        assert_eq!(waits(true, calm)[..8], [5, 10, 42, 84, 168, 336, 600, 600]);
+        assert_eq!(waits(false, calm)[..6], [53, 105, 210, 420, 600, 600]);
+        // Com o iroh batendo o tempo todo, demora mais, mas vai.
+        assert_eq!(waits(true, busy)[..5], [5, 10, 147, 189, 273]);
+        assert_eq!(waits(false, busy)[..3], [158, 210, 315]);
     }
 
     #[test]

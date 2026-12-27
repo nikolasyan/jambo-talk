@@ -1,6 +1,6 @@
 # ADR 0026 — Assinar longe de quem compila
 
-**Estado:** aceita · depois da v0.2.5 · completa o ADR 0018.
+**Estado:** aceita · v0.2.6 · completa o ADR 0018.
 
 ## Contexto
 

@@ -58,6 +58,11 @@ jobs:
             exit 1
           fi
 
+      # É o que vai na descrição da release.
+      - name: Conferir se o CHANGELOG.md fala da versão
+        shell: pwsh
+        run: instalador/notas.ps1 -Versao $env:GITHUB_REF_NAME.TrimStart('v') -Saida notas.md
+
   checagens:
     name: Checagens
     needs: versao
@@ -166,5 +171,6 @@ jobs:
           $notas = "Baixe o instalador (.exe) aqui embaixo e rode no Windows. Quem já tem o app recebe esta versão sozinho."
           instalador/aviso.ps1 -Instalador "saida/Jambo.Talk_${versao}_x64-setup.exe" -Versao $versao -Repositorio $env:GITHUB_REPOSITORY -Notas $notas
           $arquivos = Get-ChildItem saida | ForEach-Object { $_.FullName }
-          gh release create $env:GITHUB_REF_NAME $arquivos --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "Jambo Talk $env:GITHUB_REF_NAME" --notes $notas
+          instalador/notas.ps1 -Versao $versao -Saida notas.md
+          gh release create $env:GITHUB_REF_NAME $arquivos --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "Jambo Talk $env:GITHUB_REF_NAME" --notes-file notas.md
           if ($LASTEXITCODE -ne 0) { throw "Não deu pra criar o rascunho." }

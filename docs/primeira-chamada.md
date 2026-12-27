@@ -107,7 +107,7 @@ O item 7 já foi conferido na chamada; os outros esperam a próxima.
 
 ### 15. O começo da chamada podia ficar preso no servidor de reserva
 - **Causa:** se o caminho direto falha, o iroh só tenta de novo de minuto em minuto. Agora o app procura
-  sozinho depois de 5, 10, 20, 40, 80 e 160 s. Uma pessoa por vez: todas juntas atrasavam a voz em meio
+  sozinho, sem parar, e cada vez espera mais (ADR 0027). Uma pessoa por vez: todas juntas atrasavam a voz em meio
   segundo com 8 PCs na reserva; assim fica em cerca de 0,1 s.
 - **Não sabemos:** por que as primeiras tentativas falham no 4G. Na próxima chamada, olhar "por onde passa
   a conversa" e "procurei o caminho direto" no registro **dos dois PCs**.
