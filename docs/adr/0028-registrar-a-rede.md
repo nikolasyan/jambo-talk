@@ -1,6 +1,6 @@
 # ADR 0028 — O registro diz que rede cada PC tem
 
-**Estado:** aceita · ainda não lançada.
+**Estado:** aceita · v0.2.7.
 
 ## Contexto
 
