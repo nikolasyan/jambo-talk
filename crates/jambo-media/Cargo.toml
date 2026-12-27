@@ -11,6 +11,13 @@ repository.workspace = true
 # O DeepFilterNet, com o modelo junto (ADR 0025). O do crates.io parou em 2022: este é o
 # repositório do autor, num commit fixo.
 deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "d375b2d8309e0935d165700c91da9de862a99c31", default-features = false, features = ["default-model", "tract"] }
+# As contas dele. O app não chama estas direto: estão aqui só pra ficar presas. Com uma `tract` mais
+# nova ele não compila (ADR 0025), e um `cargo update` subiria elas. As outras `tract-*` vêm presas
+# por estas.
+tract-core = "=0.21.4"
+tract-hir = "=0.21.4"
+tract-onnx = "=0.21.4"
+tract-pulse = "=0.21.4"
 # A versão que ele usa nas contas.
 ndarray = "0.15"
 nnnoiseless = { version = "=0.5.2", default-features = false }

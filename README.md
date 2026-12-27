@@ -95,8 +95,8 @@ direto e guarda os dados ao lado dela.
 3. Crie e envie uma tag com essa mesma versão, com `v` na frente:
    `git tag v0.1.0 && git push origin v0.1.0`.
 4. O GitHub Actions confere se a tag bate com o `Cargo.toml` e roda as mesmas
-   checagens do CI. Só se tudo passar ele compila, assina e deixa o instalador e
-   o `latest.json` num **rascunho** em **Releases**.
+   checagens do CI. Só se tudo passar ele compila, testa o instalador e, noutra
+   máquina, assina e deixa ele e o `latest.json` num **rascunho** em **Releases**.
 5. Baixe o instalador do rascunho, teste e clique em **Publish release**. Até
    aí ninguém recebe nada.
 
@@ -108,6 +108,12 @@ app aberto, depois de publicar abra Ajustes › Sobre › Procurar atualizaçõe
 O instalador ainda não é assinado com certificado da Microsoft, então o
 Windows mostra um aviso do SmartScreen na primeira instalação: é só clicar em
 **Mais informações › Executar assim mesmo**.
+
+## Alertas de segurança das bibliotecas
+
+Toda segunda-feira o GitHub confere se alguma biblioteca do app ganhou um alerta público, e a checagem
+**Alertas** falha se houver um novo. Pra conferir na hora: **Actions › Alertas › Run workflow**. Os que já foram
+vistos e não atingem o app estão em `.cargo/audit.toml`, cada um com o motivo.
 
 ## Pastas
 

@@ -170,6 +170,8 @@ pub struct Noise {
     light: AudioProcessing,
     standard: RnNoise,
     strong: deep::Strong,
+    /// O normal está no lugar do forte.
+    helping: bool,
     /// O de agora, pra cada um começar do zero quando chega a vez dele.
     mode: NoiseMode,
 }
@@ -180,6 +182,7 @@ impl Noise {
             light: light(),
             standard: RnNoise::new(),
             strong: deep::Strong::default(),
+            helping: false,
             mode: NoiseMode::Off,
         }
     }
@@ -201,11 +204,17 @@ impl Denoiser for Noise {
             NoiseMode::Off => {}
             NoiseMode::Light => capture(&mut self.light, block),
             NoiseMode::Standard => self.standard.process(block),
-            // Enquanto ele abre, ou se este PC não der conta, vai o normal.
+            // Enquanto ele abre ou descansa, ou se este PC não der conta, vai o normal.
             NoiseMode::Strong => {
-                if !self.strong.process(block) {
+                let help = !self.strong.process(block);
+                if help {
+                    // Ele ainda guarda o fim do que ouviu na última vez.
+                    if !self.helping {
+                        self.standard = RnNoise::new();
+                    }
                     self.standard.process(block);
                 }
+                self.helping = help;
             }
         }
     }

@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -29,6 +29,13 @@ const STALL: Duration = Duration::from_secs(60);
 /// O aviso tem uns 2 KB, e o instalador, uns megas. Mais que isto não é nosso.
 const MAX_NOTICE: usize = 256 * 1024;
 const MAX_INSTALLER: usize = 300 * 1024 * 1024;
+
+/// O começo do nome da pasta de cada instalador baixado, dentro da temporária do Windows. As
+/// versões desde a 0.2.0 usam o mesmo: é por ele que o [`sweep`] acha as sobras.
+const FOLDER: &str = "jambo-talk-";
+
+/// Um instalador mais novo que isto ainda pode estar em uso.
+const STILL_FRESH: Duration = Duration::from_secs(60 * 60);
 
 /// Passar por cima sem perguntas, avisar que é atualização e abrir o app de novo no fim.
 const ARGS: &str = "/P /UPDATE /R /ARGS";
@@ -262,9 +269,8 @@ impl Installer {
 
     /// Numa pasta nova, que ninguém preparou antes.
     fn save(&self) -> std::io::Result<PathBuf> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("jambo-talk-{}-{now}", std::process::id()));
+        let now = nanos(SystemTime::now());
+        let dir = std::env::temp_dir().join(format!("{FOLDER}{}-{now}", std::process::id()));
         fs::create_dir(&dir)?;
         let path = dir.join(format!("Jambo Talk {}.exe", self.version));
         let mut file = fs::File::create_new(&path)?;
@@ -272,6 +278,68 @@ impl Installer {
         file.sync_all()?;
         Ok(path)
     }
+}
+
+fn nanos(at: SystemTime) -> u128 {
+    at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+/// Apaga os instaladores que as atualizações passadas deixaram na pasta temporária: uns 17 MB cada.
+/// Quem instala não consegue apagar o próprio arquivo, então quem limpa é o app, ao abrir.
+pub fn sweep() {
+    let swept = sweep_in(&std::env::temp_dir(), SystemTime::now());
+    if swept > 0 {
+        tracing::info!(
+            quantos = swept,
+            "apaguei instaladores de atualizações passadas"
+        );
+    }
+}
+
+/// Só mexe em pasta com o nome que o [`Installer::save`] dá, e nela só no instalador: se houver
+/// outra coisa junto, a pasta e o resto ficam. Devolve quantos instaladores saíram.
+fn sweep_in(temp: &Path, now: SystemTime) -> usize {
+    let folders = fs::read_dir(temp).into_iter().flatten().flatten();
+    let mut swept = 0;
+    for folder in folders {
+        let is_old = folder
+            .file_name()
+            .to_str()
+            .and_then(saved_at)
+            .is_some_and(|at| {
+                nanos(now)
+                    .checked_sub(at)
+                    .is_some_and(|age| age > STILL_FRESH.as_nanos())
+            });
+        // Um atalho pra outra pasta não conta como pasta aqui.
+        if !is_old || !folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        for file in fs::read_dir(folder.path()).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            let ours = name
+                .to_str()
+                .is_some_and(|name| name.starts_with("Jambo Talk ") && name.ends_with(".exe"));
+            if !ours {
+                continue;
+            }
+            match fs::remove_file(file.path()) {
+                Ok(()) => swept += 1,
+                // Fica pra próxima vez que o app abrir.
+                Err(err) => tracing::debug!("um instalador antigo não saiu: {err}"),
+            }
+        }
+        // Só sai se ficou vazia.
+        let _ = fs::remove_dir(folder.path());
+    }
+    swept
+}
+
+/// Quando a pasta `jambo-talk-<processo>-<hora>` foi criada. `None` se o nome não é desses.
+fn saved_at(folder: &str) -> Option<u128> {
+    let (process, at) = folder.strip_prefix(FOLDER)?.split_once('-')?;
+    process.parse::<u32>().ok()?;
+    at.parse().ok()
 }
 
 fn text_of(base64: &str) -> Option<String> {
@@ -491,6 +559,50 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
     }
 
     #[test]
+    fn os_instaladores_antigos_saem_e_so_eles() {
+        let temp = std::env::temp_dir().join(format!("jambo-limpeza-{}", std::process::id()));
+        let now = SystemTime::now();
+        let put = |folder: &str, file: &str| {
+            let path = temp.join(folder).join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"nada").unwrap();
+            path
+        };
+        let ago = |secs| nanos(now - Duration::from_secs(secs));
+        let hour = STILL_FRESH.as_secs();
+        let old = put(
+            &format!("{FOLDER}77-{}", ago(hour + 60)),
+            "Jambo Talk 0.2.4.exe",
+        );
+        let with_more = format!("{FOLDER}78-{}", ago(hour * 48));
+        let beside = put(&with_more, "foto.png");
+        let old_too = put(&with_more, "Jambo Talk 0.2.0.exe");
+        let kept = [
+            // Pode estar instalando agora.
+            put(
+                &format!("{FOLDER}79-{}", ago(hour - 60)),
+                "Jambo Talk 0.2.5.exe",
+            ),
+            // Com a hora do PC errada, não dá pra saber.
+            put(
+                &format!("{FOLDER}80-{}", nanos(now) * 2),
+                "Jambo Talk 0.2.5.exe",
+            ),
+            // Não são nossas.
+            put("jambo-talk-notas", "Jambo Talk 0.2.0.exe"),
+            put(&format!("{FOLDER}x-1"), "Jambo Talk 0.2.0.exe"),
+            put("outro-programa-1-1", "Jambo Talk 0.2.0.exe"),
+            beside,
+        ];
+        assert_eq!(sweep_in(&temp, now), 2);
+        assert!(!old.parent().unwrap().exists() && !old_too.exists());
+        assert!(kept.iter().all(|path| path.exists()));
+        assert_eq!(sweep_in(&temp, now), 0);
+        assert_eq!(sweep_in(&temp.join("não existe"), now), 0);
+        fs::remove_dir_all(&temp).unwrap();
+    }
+
+    #[test]
     fn o_instalador_vai_pra_uma_pasta_so_dele() {
         let installer = Installer {
             version: Version::new(0, 2, 0),
@@ -498,6 +610,9 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
         };
         let (one, two) = (installer.save().unwrap(), installer.save().unwrap());
         assert_ne!(one.parent(), two.parent());
+        // A limpeza reconhece a pasta.
+        let folder = one.parent().unwrap().file_name().unwrap();
+        assert!(saved_at(folder.to_str().unwrap()).is_some());
         assert_eq!(fs::read(&one).unwrap(), b"nada");
         for path in [one, two] {
             fs::remove_dir_all(path.parent().unwrap()).unwrap();

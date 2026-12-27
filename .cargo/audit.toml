@@ -1,0 +1,30 @@
+# O que a checagem semanal (.github/workflows/alertas.yml) faz com cada alerta.
+# Pra tirar um daqui: atualize a biblioteca e apague a linha. Pra pôr: só com o motivo escrito.
+
+[advisories]
+ignore = [
+  # tract-nnef: ler um modelo adulterado. O nosso vem dentro do app, e ninguém escolhe outro. A versão
+  # consertada não serve pro supressor Forte (ADR 0025).
+  "RUSTSEC-2026-0217",
+  # lru: só dá problema se o app continuar depois de um erro interno, e ele fecha na hora
+  # (`panic = "abort"`). Vem com o desenho de texto do iced.
+  "RUSTSEC-2026-0253",
+  # zbus: só entra no app em Linux, pelo iced, e o Jambo Talk é só pra Windows.
+  "RUSTSEC-2026-0724",
+  # heapless: listas de tamanho fixo. Vem junto com a postcard, mas nem o app nem a rede chamam as
+  # funções dela que usam essas listas.
+  "RUSTSEC-2026-0574",
+  "RUSTSEC-2026-0575",
+  "RUSTSEC-2026-0576",
+  "RUSTSEC-2026-0577",
+  "RUSTSEC-2026-0578",
+  "RUSTSEC-2026-0579",
+  "RUSTSEC-2026-0580",
+  "RUSTSEC-2026-0581",
+  "RUSTSEC-2026-0582",
+]
+
+[output]
+# Vulnerabilidade sempre falha. Estes também: defeito de memória e versão retirada pelo autor.
+# Biblioteca abandonada só aparece na lista.
+deny = ["unsound", "yanked"]

@@ -3,6 +3,14 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [Não lançado]
+
+- O supressor Forte volta sozinho, uns 10 s depois de uma travada. Antes, uma só já trocava pelo Padrão até você
+  sair do canal. O app só desiste dele e avisa se ele travar três vezes em pouco tempo ou ficar lento demais.
+- O app apaga os instaladores que as atualizações passadas deixaram na pasta temporária do PC, uns 17 MB cada.
+- Por dentro: a chave que assina as versões fica numa máquina separada da que compila (ADR 0026), uma checagem
+  semanal procura alertas de segurança novos nas bibliotecas, e as do Forte ficaram presas na versão que funciona.
+
 ## [0.2.5] — 2026-12-26
 
 Conversa com as 0.2 anteriores normalmente. Traz também tudo da 0.2.4.
