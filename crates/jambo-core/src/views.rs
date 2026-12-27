@@ -183,4 +183,50 @@ pub struct NetReport {
     pub retry_in_secs: Option<u32>,
     /// Último erro de rede, já em texto.
     pub last_error: Option<String>,
+    /// `None` enquanto a rede não foi medida.
+    pub surroundings: Option<Surroundings>,
+}
+
+/// Que tipo de rede este PC tem. Sem endereços: vai no diagnóstico que a pessoa manda.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Surroundings {
+    pub nat: Nat,
+    /// O roteador manteve a mesma porta que o app usa neste PC.
+    pub same_port: Option<bool>,
+    /// O endereço por onde este PC sai pra internet.
+    pub own_v4: Option<OwnAddress>,
+    /// Um servidor de fora respondeu direto, sem intermediário.
+    pub udp_v4: bool,
+    pub udp_v6: bool,
+    /// Quantos endereços de internet este PC oferece aos outros.
+    pub public_v4: u32,
+    pub public_v6: u32,
+    /// Quantos endereços das faixas do Hamachi e do Radmin.
+    pub vpn: u32,
+    /// O roteador já abriu uma porta a pedido do app (UPnP e parecidos).
+    pub router_opened: bool,
+}
+
+/// O que o roteador faz com a porta de quem sai pra internet.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Nat {
+    Unknown,
+    /// O PC está direto na internet.
+    None,
+    /// A mesma porta pra todo mundo: dá pra ser achado.
+    KeepsPort,
+    /// Uma porta pra cada destino: é o mais difícil de ligar direto.
+    ChangesPort,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum OwnAddress {
+    Home,
+    /// Da faixa em que o provedor divide um endereço entre clientes. O Tailscale usa a mesma.
+    Shared,
+    Vpn,
+    Public,
 }

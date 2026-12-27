@@ -34,7 +34,7 @@ use super::{
     OutSound, Sending, SoundPacket, SoundTrack, Track, VideoFrame, VideoTrack, ALPN,
     MAX_FRAME_BYTES, MAX_SOUND_BYTES, MAX_VIEWING, MAX_WAITING, VERSION,
 };
-use crate::{presence::short_id, views::MemberView};
+use crate::{door::Leftovers, presence::short_id, views::MemberView};
 
 /// Os motivos de fechar uma conexão ou um stream, como vão pela rede.
 pub(super) mod code {
@@ -284,6 +284,8 @@ impl State {
 #[derive(Debug)]
 pub(crate) struct Shared {
     pub(super) endpoint: Endpoint,
+    /// Quem bate direto neste PC passa por aqui.
+    pub(super) door: Leftovers,
     me: String,
     /// Diferente a cada vez que o app abre.
     run: u32,
@@ -318,6 +320,7 @@ impl Media {
         let shared = Arc::new(Shared {
             me: endpoint.id().to_z32(),
             endpoint,
+            door: Leftovers::default(),
             run: start as u32,
             clock: Instant::now(),
             timing,
@@ -340,6 +343,11 @@ impl Media {
         });
         tokio::spawn(housekeeping(Arc::downgrade(&shared)));
         Self { shared }
+    }
+
+    /// A porta de entrada, pro roteador do iroh consultar.
+    pub(crate) fn door(&self) -> Leftovers {
+        self.shared.door.clone()
     }
 
     pub(crate) fn protocol(&self) -> Protocol {
@@ -1630,6 +1638,7 @@ async fn knock(shared: &Shared, link: &Link, time: u32, agreed: bool) {
     if agreed {
         link.ask_knock(link::doors(&shared.endpoint));
         tokio::time::sleep(KNOCK_AHEAD).await;
+        link.try_doors(shared, None);
     }
     let start = Instant::now();
     let call = shared.endpoint.connect(key, ALPN);

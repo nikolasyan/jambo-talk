@@ -16,7 +16,8 @@ bytes = "1"
 # conversar com quem ainda não atualizou. Pra subir, testar contra a versão publicada do app.
 distributed-topic-tracker = "=0.3.8"
 ed25519-dalek = "3"
-iroh = "1.7"
+# A medição da rede (`net_report`) pode mudar até numa versão pequena: por isso o `~`.
+iroh = { version = "~1.7.0", features = ["unstable-net-report"] }
 iroh-gossip = "=0.103.0"
 mainline = "8"
 postcard = { version = "1", features = ["use-std"] }

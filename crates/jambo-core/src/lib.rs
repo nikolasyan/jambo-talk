@@ -51,6 +51,6 @@ pub use blob::Blob;
 pub use error::CoreError;
 pub use node::{CoreEvent, Node, NodeConfig};
 pub use views::{
-    ChannelView, CheckState, GroupInfo, GroupView, MemberView, NetReport, NetStatus, OtherGroup,
-    Problem, ProfileView, SignalFrom,
+    ChannelView, CheckState, GroupInfo, GroupView, MemberView, Nat, NetReport, NetStatus,
+    OtherGroup, OwnAddress, Problem, ProfileView, SignalFrom, Surroundings,
 };

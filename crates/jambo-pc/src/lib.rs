@@ -3,6 +3,7 @@
 
 #![cfg(windows)]
 
+pub mod adapters;
 pub mod crash;
 pub mod diagnostics;
 pub mod keys;

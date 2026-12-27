@@ -3,6 +3,17 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.2.7] — 2026-12-27
+
+Conversa com as 0.2 anteriores normalmente.
+
+- Esta versão ainda não conserta a imagem ruim de quem fica preso no servidor de reserva: a 0.2.6 não resolveu o caso
+  de dois amigos, e esta serve pra achar por quê. Quem estiver assim deve atualizar os dois lados, ficar uns 5
+  minutos na chamada e cada um mandar o "Exportar diagnóstico".
+- O "Exportar diagnóstico" conta que tipo de rede o PC tem: se o roteador troca de porta, se há IPv6, se há VPN e quais
+  placas de rede estão ligadas. Também diz se a tentativa de ligação direta de um chegou no outro. Não vai endereço
+  de internet nenhum (ADR 0028).
+
 ## [0.2.6] — 2026-12-27
 
 Conversa com as 0.2 anteriores normalmente.

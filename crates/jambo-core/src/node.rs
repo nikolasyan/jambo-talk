@@ -18,7 +18,7 @@
 //!   [`config::RETRY_MAX_SECS`]);
 //! - enquanto ninguém responde pela DHT, tenta também falar direto com quem
 //!   já apareceu antes, pelo id guardado no disco;
-//! - testa o servidor de reserva e a DHT, pra tela de diagnóstico;
+//! - testa o servidor de reserva e a DHT, e registra que tipo de rede é esta, pro diagnóstico;
 //! - confere a hora do PC, e recomeça a busca se ela for acertada.
 //!
 //! Tudo o que muda sai como um [`CoreEvent`] no canal devolvido por
@@ -31,6 +31,7 @@
 mod checks;
 mod inner;
 mod loops;
+mod surroundings;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +52,7 @@ use self::{
     checks::{check_dht, check_relay, clock_loop},
     inner::{on_disk, others, Inner, Local},
     loops::{connect_loop, heartbeat_loop, parts_loop},
+    surroundings::watch_surroundings,
 };
 use crate::{
     blob::Blob,
@@ -59,7 +61,6 @@ use crate::{
         self, CLOSE_MS, MAX_AVATAR_BYTES, MAX_BANNER_BYTES, MAX_GOSSIP_MESSAGE_BYTES,
         MAX_SIGNAL_BYTES,
     },
-    door::Leftovers,
     error::{CoreError, Result},
     identity,
     media::{self, Media, Timing},
@@ -159,6 +160,7 @@ impl Node {
         tokio::spawn(check_relay(inner.clone()));
         tokio::spawn(check_dht(inner.clone()));
         tokio::spawn(clock_loop(inner.clone()));
+        tokio::spawn(watch_surroundings(inner.clone()));
 
         tracing::info!(id = %short_id(&inner.id), "nó iniciado");
         Ok((node, rx))
@@ -247,7 +249,7 @@ impl Node {
             .spawn(endpoint.clone());
         let media = Media::new(endpoint.clone(), timing);
         let router = Router::builder(endpoint.clone())
-            .incoming_filter(Leftovers::default().filter())
+            .incoming_filter(media.door().filter())
             .accept(iroh_gossip::ALPN, gossip.clone())
             .accept(media::ALPN, media.protocol())
             .spawn();
@@ -288,6 +290,7 @@ impl Node {
                 reconnects: 0,
                 retry_in_secs: None,
                 last_error: None,
+                surroundings: None,
             }),
             wake: Notify::new(),
             check_clock: Notify::new(),
