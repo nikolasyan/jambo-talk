@@ -106,6 +106,13 @@ fn main() {
             .map(Arc::new)
             .map_err(|e| e.to_string()),
     };
+    if updater.is_ok() {
+        // Fora do caminho: a pasta temporária pode ter milhares de arquivos.
+        let sweeper = std::thread::Builder::new().name("limpeza".into());
+        if let Err(err) = sweeper.spawn(jambo_pc::update::sweep) {
+            tracing::warn!("sem limpar os instaladores antigos: {err}");
+        }
+    }
     let windows = Arc::new(outside::Windows::default());
     let hidden = tray.is_some() && back.as_ref().is_some_and(|back| back.place.hidden);
     let setup = Setup {

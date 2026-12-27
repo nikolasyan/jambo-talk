@@ -1,0 +1,32 @@
+# Toda segunda-feira, confere se alguma biblioteca do app ganhou um alerta público de segurança.
+# Achando um novo, a checagem falha, e o GitHub manda um e-mail pra quem mexeu por último no horário
+# aqui embaixo. Não barra push nem release: um alerta novo não pode segurar um conserto urgente.
+#
+# O que já foi visto e não atinge o app está em .cargo/audit.toml, com o motivo de cada um.
+# Só vale na main. Num repositório público parado há 60 dias, o GitHub desliga o horário e avisa.
+name: Alertas
+
+on:
+  schedule:
+    - cron: "17 12 * * 1" # 9h17 em Brasília
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bibliotecas:
+    name: Bibliotecas
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.100.1"
+      - name: Instalar o cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
+      - name: Conferir
+        run: cargo audit

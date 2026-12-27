@@ -1,7 +1,7 @@
 //! O DeepFilterNet: limpa mais que o RNNoise e mexe menos na voz, mas pesa mais no PC.
 //!
 //! Abrir leva uns 0,3 s, então é numa thread à parte. Se o PC não der conta dele, ele sai de
-//! cena, porque a voz picotar é pior que o ruído.
+//! cena, porque a voz picotar é pior que o ruído. Uma travada solta não conta: ele descansa e volta.
 
 use std::{
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
@@ -25,15 +25,32 @@ const LOUDEST: f32 = 0.999;
 
 /// Mais que isto num bloco só, ele travou.
 const STUCK: Duration = Duration::from_millis(150);
+/// Depois de travar, quantos blocos esperar pra abrir de novo: 10 s.
+const REST: u32 = 1_000;
+/// Travando esta quantidade de vezes, é este PC que não dá conta...
+const FALLS: u32 = 3;
+/// ...a não ser que ele tenha trabalhado bem por tantos blocos seguidos: 5 min.
+const FORGIVEN: u32 = 30_000;
+
+#[derive(Default)]
+pub(super) struct Strong {
+    pub state: State,
+    /// Quantas vezes travou há pouco.
+    falls: u32,
+    /// Blocos limpos desde a última travada.
+    good: u32,
+}
 
 /// O modelo mora numa thread só dele, e nunca sai de lá: por dentro ele não é `Send`. Soltar
 /// isto acaba com ela.
 #[derive(Default)]
-pub(super) enum Strong {
+pub(super) enum State {
     #[default]
     Closed,
     Opening(Line),
     Open(Line, Pace),
+    /// Travou, e abre de novo depois de tantos blocos.
+    Resting(u32),
     GaveUp,
 }
 
@@ -44,23 +61,27 @@ pub(super) struct Line {
 }
 
 impl Strong {
-    /// Limpa o bloco, ou deixa como está e devolve `false` se ainda não abriu ou se desistiu.
+    /// Limpa o bloco, ou deixa como está e devolve `false` se não está aberto agora.
     pub fn process(&mut self, block: &mut Block) -> bool {
-        let (line, mut pace) = match std::mem::replace(self, Self::GaveUp) {
-            Self::Open(line, pace) => (line, pace),
-            Self::Closed => {
-                *self = open().map_or(Self::GaveUp, Self::Opening);
+        let (line, mut pace) = match std::mem::replace(&mut self.state, State::GaveUp) {
+            State::Open(line, pace) => (line, pace),
+            State::Closed | State::Resting(0) => {
+                self.state = open().map_or(State::GaveUp, State::Opening);
                 return false;
             }
-            Self::Opening(line) => {
+            State::Resting(left) => {
+                self.state = State::Resting(left - 1);
+                return false;
+            }
+            State::Opening(line) => {
                 match line.clean.try_recv() {
-                    Ok(_) => *self = Self::Open(line, Pace::default()),
-                    Err(TryRecvError::Empty) => *self = Self::Opening(line),
+                    Ok(_) => self.state = State::Open(line, Pace::default()),
+                    Err(TryRecvError::Empty) => self.state = State::Opening(line),
                     Err(TryRecvError::Disconnected) => {}
                 }
                 return false;
             }
-            Self::GaveUp => return false,
+            State::GaveUp => return false,
         };
         let started = Instant::now();
         let sent = line.dirty.try_send(*block).is_ok();
@@ -68,18 +89,41 @@ impl Strong {
             .then(|| line.clean.recv_timeout(pace.stuck).ok())
             .flatten()
         else {
-            tracing::error!("o supressor forte parou de responder");
+            self.state = self.fall();
             return false;
         };
         *block = clean;
+        self.good = self.good.saturating_add(1);
         if !pace.too_slow(started.elapsed()) {
-            *self = Self::Open(line, pace);
+            self.state = State::Open(line, pace);
         }
         true
     }
 
+    /// Travou: descansa ou, se isso se repete, desiste.
+    fn fall(&mut self) -> State {
+        if std::mem::take(&mut self.good) >= FORGIVEN {
+            self.falls = 0;
+        }
+        self.falls += 1;
+        if self.falls >= FALLS {
+            tracing::error!("o supressor forte travou {FALLS} vezes: é demais pra este PC");
+            return State::GaveUp;
+        }
+        tracing::warn!("o supressor forte parou de responder, e volta daqui a pouco");
+        State::Resting(REST)
+    }
+
     pub fn gave_up(&self) -> bool {
-        matches!(self, Self::GaveUp)
+        matches!(self.state, State::GaveUp)
+    }
+
+    /// Pros testes do som, que não podem depender da folga do PC.
+    #[cfg(test)]
+    pub fn be_patient(&mut self) {
+        if let State::Open(_, pace) = &mut self.state {
+            *pace = Pace::patient();
+        }
     }
 }
 
@@ -206,17 +250,71 @@ mod tests {
         let mut block = [0.1; BLOCK];
         assert!(!strong.process(&mut block));
         assert_eq!(block, [0.1; BLOCK], "sem ele, o som passa como estava");
-        let until = Instant::now() + Duration::from_secs(60);
-        while matches!(strong, Strong::Opening(_)) {
-            assert!(Instant::now() < until);
-            assert!(!strong.process(&mut block));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let Strong::Open(_, pace) = &mut strong else {
-            panic!("não abriu");
-        };
-        *pace = Pace::patient();
+        wait_open(&mut strong);
         assert!(strong.process(&mut block) && !strong.gave_up());
         assert_ne!(block, [0.1; BLOCK]);
+    }
+
+    fn wait_open(strong: &mut Strong) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while matches!(strong.state, State::Opening(_)) {
+            assert!(Instant::now() < until);
+            assert!(!strong.process(&mut [0.1; BLOCK]));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(strong.state, State::Open(..)), "não abriu");
+        strong.be_patient();
+    }
+
+    /// Um que aceita o bloco e nunca devolve. As pontas soltas aqui precisam ficar vivas.
+    fn stuck() -> (State, (Receiver<Block>, SyncSender<Block>)) {
+        let (dirty, asked) = sync_channel(1);
+        let (done, clean) = sync_channel(1);
+        let pace = Pace {
+            stuck: Duration::from_millis(1),
+            ..Pace::default()
+        };
+        (State::Open(Line { dirty, clean }, pace), (asked, done))
+    }
+
+    fn get_stuck(strong: &mut Strong) {
+        let (state, _ends) = stuck();
+        strong.state = state;
+        let mut block = [0.1; BLOCK];
+        assert!(!strong.process(&mut block));
+        assert_eq!(block, [0.1; BLOCK], "a voz segue, pro supressor normal");
+    }
+
+    #[test]
+    fn uma_travada_solta_nao_tira_ele_de_cena() {
+        let mut strong = Strong::default();
+        get_stuck(&mut strong);
+        for _ in 0..REST {
+            assert!(!strong.process(&mut [0.1; BLOCK]));
+            assert!(!strong.gave_up());
+        }
+        assert!(matches!(strong.state, State::Resting(0)));
+        assert!(!strong.process(&mut [0.1; BLOCK]));
+        wait_open(&mut strong);
+        let mut block = [0.1; BLOCK];
+        assert!(strong.process(&mut block), "voltou sozinho");
+        assert_ne!(block, [0.1; BLOCK]);
+    }
+
+    #[test]
+    fn travando_sempre_ele_desiste_mas_travadas_de_longe_em_longe_nao_somam() {
+        let mut strong = Strong::default();
+        for n in 1..=FALLS {
+            get_stuck(&mut strong);
+            assert_eq!(strong.gave_up(), n == FALLS, "travada {n}");
+        }
+        assert!(!strong.process(&mut [0.1; BLOCK]) && strong.gave_up());
+
+        let mut strong = Strong::default();
+        for _ in 0..FALLS * 3 {
+            strong.good = FORGIVEN;
+            get_stuck(&mut strong);
+            assert!(!strong.gave_up());
+        }
     }
 }

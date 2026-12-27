@@ -21,7 +21,10 @@ alguns barulhos.
 - O Forte roda com a conta sempre inteira (`with_thresholds`). De fábrica ele pula partes quando há pouco
   ruído, perde o passo e come a fala.
 - O modelo do Forte mora numa thread só dele, porque não pode trocar de thread. Enquanto abre, vai o Padrão. Se
-  a média passar de 6 ms a cada 10 ms de som, ou se ele falhar, volta o Padrão e a pessoa é avisada.
+  a média passar de 6 ms a cada 10 ms de som, volta o Padrão e a pessoa é avisada.
+- Se ele travar (150 ms sem responder), vai o Padrão e ele abre de novo 10 s depois, sem aviso. Na terceira
+  travada, desiste e avisa; 5 min de trabalho sem travar zeram a conta. *(Depois da 0.2.5; antes, uma travada só
+  já fazia desistir.)*
 - No menu de volume de cada pessoa há "Tirar o ruído desta pessoa": o RNNoise na voz que chega, só neste PC.
   Fica o RNNoise porque roda na thread do som, que não pode esperar nem mexer na memória.
 - O do WebRTC não traz navegador nenhum (ADR 0018): é só a conta do som, refeita em Rust, da mesma `sonora` que
@@ -47,6 +50,6 @@ gravados, o Forte tirou menos que o Padrão.
 
 - O programa vai de 12,7 para 36 MB, pelo modelo (8 MB) e pela biblioteca que faz as contas. Comprimido, que é
   mais ou menos o que cada um baixa, fica em uns 17 MB.
-- Compilar do zero baixa o repositório do DeepFilterNet e leva mais tempo. As `tract-*` ficam na 0.21.4 pelo
-  `Cargo.lock`: com uma mais nova, ele não compila.
+- Compilar do zero baixa o repositório do DeepFilterNet e leva mais tempo. As `tract-*` ficam presas na 0.21.4,
+  no `Cargo.toml` da `jambo-media`: com uma mais nova, ele não compila.
 - Nada muda nas mensagens entre os PCs.

@@ -315,9 +315,8 @@ fn o_ruido_sai() {
 fn wait_for_strong(noise: &mut Noise) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
-        if let deep::Strong::Open(_, pace) = &mut noise.strong {
-            *pace = deep::Pace::patient();
-            return;
+        if matches!(noise.strong.state, deep::State::Open(..)) {
+            return noise.strong.be_patient();
         }
         assert!(!noise.gave_up() && std::time::Instant::now() < until);
         noise.process(&mut [0.0; BLOCK], NoiseMode::Strong);
@@ -358,7 +357,29 @@ fn trocar_de_supressor_nunca_deixa_o_ruido_passar() {
     println!("do normal pro forte: tira {removed:.1} dB");
     assert!(removed > 15.0);
     step.process(&mut [0.0; BLOCK], NoiseMode::Standard);
-    assert!(matches!(step.strong, deep::Strong::Closed) && !step.gave_up());
+    assert!(matches!(step.strong.state, deep::State::Closed) && !step.gave_up());
+}
+
+/// Quando o Forte trava, o normal volta a trabalhar, e não pode soltar o fim do que ouviu antes.
+#[test]
+fn quem_assume_no_lugar_do_forte_comeca_limpo() {
+    let mut step = Noise::new();
+    wait_for_strong(&mut step);
+    let resting = || deep::State::Resting(1_000);
+    let open = std::mem::replace(&mut step.strong.state, resting());
+    for block in noise(-10.0).as_chunks_mut::<BLOCK>().0.iter_mut().take(50) {
+        step.process(block, NoiseMode::Strong);
+    }
+    step.strong.state = open;
+    for _ in 0..20 {
+        step.process(&mut [0.0; BLOCK], NoiseMode::Strong);
+    }
+    assert!(!step.helping);
+    step.strong.state = resting();
+    let mut block = [0.0; BLOCK];
+    step.process(&mut block, NoiseMode::Strong);
+    assert!(step.helping);
+    assert_eq!(block, [0.0; BLOCK], "sobrou som velho");
 }
 
 /// Um microfone ou uma caixa com defeito não pode derrubar o app: a cadeia conserta os
