@@ -34,6 +34,41 @@ pub trait Step: Send {
     fn reset(&mut self);
 }
 
+/// Quanto tirar do ruído.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum NoiseMode {
+    Off,
+    /// Tira um pouco e quase não mexe na voz.
+    Light,
+    #[default]
+    Standard,
+    /// Limpa melhor e pesa mais no PC.
+    Strong,
+}
+
+impl NoiseMode {
+    const ALL: [Self; 4] = [Self::Off, Self::Light, Self::Standard, Self::Strong];
+
+    /// Até quantos blocos do som passado ela segura antes de soltar.
+    const fn holds(self) -> usize {
+        match self {
+            Self::Off | Self::Light | Self::Standard => 1,
+            Self::Strong => 3,
+        }
+    }
+}
+
+/// A redução de ruído. Nunca é chamada com [`NoiseMode::Off`].
+pub trait Denoiser: Send {
+    fn process(&mut self, block: &mut Block, mode: NoiseMode);
+    fn reset(&mut self);
+    /// Este PC não dá conta do modo forte, e outro está no lugar dele.
+    fn gave_up(&self) -> bool {
+        false
+    }
+}
+
 /// Não faz nada, no lugar do que ainda não existe.
 pub struct Nothing;
 
@@ -48,11 +83,16 @@ impl Step for Nothing {
     fn reset(&mut self) {}
 }
 
+impl Denoiser for Nothing {
+    fn process(&mut self, _: &mut Block, _: NoiseMode) {}
+    fn reset(&mut self) {}
+}
+
 /// Os passos que podem ser trocados. Rodam fora da thread do aparelho.
 pub struct Steps {
     pub echo: Box<dyn EchoCanceller>,
     pub auto_gain: Box<dyn Step>,
-    pub noise: Box<dyn Step>,
+    pub noise: Box<dyn Denoiser>,
 }
 
 impl Default for Steps {
@@ -86,7 +126,7 @@ pub struct MicControl {
     volume: AtomicF32,
     /// O nível do corte, em dB. Desligado é um número que não existe (`NaN`).
     gate: AtomicF32,
-    suppress: AtomicBool,
+    noise: AtomicU8,
     echo: AtomicU8,
     muted: AtomicBool,
     stopped: AtomicBool,
@@ -102,7 +142,7 @@ impl Default for MicControl {
         Self {
             volume: AtomicF32::new(1.0),
             gate: AtomicF32::new(f32::NAN),
-            suppress: AtomicBool::new(true),
+            noise: AtomicU8::new(NoiseMode::default() as u8),
             echo: AtomicU8::new(EchoMode::Auto as u8),
             muted: AtomicBool::new(true),
             stopped: AtomicBool::new(false),
@@ -125,9 +165,15 @@ impl MicControl {
         self.gate.set(threshold.unwrap_or(f32::NAN));
     }
 
-    /// Liga ou desliga a redução de ruído. Vem ligada.
-    pub fn set_noise_suppression(&self, on: bool) {
-        self.suppress.store(on, Ordering::Relaxed);
+    /// A redução de ruído. Vem no modo normal.
+    pub fn set_noise(&self, mode: NoiseMode) {
+        self.noise.store(mode as u8, Ordering::Relaxed);
+    }
+
+    fn noise(&self) -> NoiseMode {
+        let now = self.noise.load(Ordering::Relaxed);
+        let mode = NoiseMode::ALL.into_iter().find(|mode| *mode as u8 == now);
+        mode.unwrap_or_default()
     }
 
     /// Quando tirar o eco. Tirar sem precisar come pedaços da fala.
@@ -296,8 +342,8 @@ impl Chain {
     pub fn look(&mut self, control: &MicControl, now: u64) {
         let on_air = control.on_air();
         if on_air && !self.on_air {
-            // Os passos de antes seguram até um bloco do som passado.
-            self.since = now + micros(BLOCK);
+            // Os passos de antes ainda seguram um pouco do som passado.
+            self.since = now + micros(BLOCK * control.noise().holds());
         }
         self.on_air = on_air;
     }
@@ -316,6 +362,11 @@ impl Chain {
         self.steps.echo.reset();
     }
 
+    /// A redução de ruído forte foi pedida, e este PC não dá conta dela.
+    pub fn noise_gave_up(&self) -> bool {
+        self.suppressing && self.steps.noise.gave_up()
+    }
+
     pub fn process(&mut self, block: &mut Block, at: u64, control: &MicControl) -> Air {
         repair(block);
         let cancel = self.cancels_echo(control);
@@ -328,12 +379,13 @@ impl Chain {
         }
         self.cancelling = cancel;
         self.steps.auto_gain.process(block);
-        let suppress = control.suppress.load(Ordering::Relaxed);
+        let noise = control.noise();
+        let suppress = noise != NoiseMode::Off;
         if suppress {
             if !self.suppressing {
                 self.steps.noise.reset();
             }
-            self.steps.noise.process(block);
+            self.steps.noise.process(block, noise);
         }
         self.suppressing = suppress;
         // Um passo de fora com defeito não pode estragar o resto.
@@ -467,11 +519,26 @@ mod tests {
         assert!((peak(&run(&mut chain, &control, 0.3, 100).0) - 0.3).abs() < 0.01);
     }
 
+    /// O supressor segura um pouco do som: o que foi dito no mudo não pode sair com o começo da
+    /// fala.
+    #[test]
+    fn o_que_o_supressor_segurou_no_mudo_nao_sai() {
+        for (mode, waits) in [(NoiseMode::Standard, 10_000), (NoiseMode::Strong, 30_000)] {
+            let (mut chain, control) = (Chain::new(Steps::default()), speaking());
+            control.set_noise(mode);
+            let now = 500_000;
+            chain.look(&control, now);
+            let mut heard = |at| chain.process(&mut block(0.3), at, &control).heard;
+            assert!(!heard(now + waits - 10_000), "{mode:?}");
+            assert!(heard(now + waits), "{mode:?}");
+        }
+    }
+
     #[test]
     fn um_passo_com_defeito_nao_estraga_o_som_de_depois() {
         struct Broken(bool);
-        impl Step for Broken {
-            fn process(&mut self, block: &mut Block) {
+        impl Denoiser for Broken {
+            fn process(&mut self, block: &mut Block, _: NoiseMode) {
                 if std::mem::take(&mut self.0) {
                     block.fill(f32::NAN);
                 }

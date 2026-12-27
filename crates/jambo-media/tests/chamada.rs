@@ -17,7 +17,7 @@ use jambo_media::{
     device::{Choice, DeviceError, DeviceId, Direction},
     fake::{FakeClock, FakeCodec, FakeDevices},
     loopback::Source as Capture,
-    mic::{EchoCanceller, EchoMode, Steps},
+    mic::{Denoiser, EchoCanceller, EchoMode, NoiseMode, Steps},
     mixer::Source,
     pcm::{Block, BLOCK, CHUNK_FRAMES},
     screen::{ScreenError, Shared},
@@ -638,6 +638,42 @@ fn de_fone_o_eco_nao_entra_em_acao_a_nao_ser_que_a_pessoa_peca() {
     pc.sound.mic().set_echo(EchoMode::Always);
     talk(&mut pc);
     assert!(seen.recv_timeout(PATIENCE).is_ok());
+}
+
+/// O supressor forte num PC que não dá conta dele: a voz segue, e a pessoa fica sabendo.
+#[test]
+fn quando_o_supressor_forte_desiste_vem_um_aviso_so() {
+    struct Tired(u32);
+    impl Denoiser for Tired {
+        fn process(&mut self, _: &mut Block, mode: NoiseMode) {
+            let strong = mode == NoiseMode::Strong;
+            self.0 = if strong { self.0 + 1 } else { 0 };
+        }
+        fn reset(&mut self) {}
+        fn gave_up(&self) -> bool {
+            self.0 > 3
+        }
+    }
+    let steps = Steps {
+        noise: Box::new(Tired(0)),
+        ..Steps::default()
+    };
+    let mut pc = Pc::new(Arc::new(FakeClock::default()), Arc::new(FakeCodec), steps);
+    pc.sound.mic().set_noise(NoiseMode::Strong);
+    pc.sound.set_input(Some(Choice::Default), 1);
+    pc.event();
+    let talk = |pc: &mut Pc| {
+        for _ in 0..10 {
+            pc.clock.advance(10_000);
+            pc.speak(0.1);
+        }
+    };
+    talk(&mut pc);
+    assert_eq!(pc.event(), Event::NoiseGaveUp);
+    talk(&mut pc);
+    pc.sound.mic().set_noise(NoiseMode::Standard);
+    talk(&mut pc);
+    assert_eq!(pc.event(), Event::NoiseBack, "sem repetir o primeiro");
 }
 
 #[test]

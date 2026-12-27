@@ -299,6 +299,8 @@ Cada pedido de abrir ou fechar leva um número (`ask`), e só o aviso com o núm
 | Microfone | padrão do Windows | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Volume do seu microfone, 0 a 200% | 100% | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Supressor de ruído | ligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
+| Qual supressor: Suave, Padrão ou Forte, cada um com pra que serve (`Denoise::hint`) | Padrão | novo (ADR 0025) | `o_teste_aberto_acompanha_a_copia` |
+| No volume de cada pessoa: tirar o ruído dela, só aqui | desligado | novo (ADR 0025) | `da_pra_tirar_o_ruido_de_alguem_pelo_menu_do_volume` |
 | Tirar o eco: Automático, Sempre ou Nunca, cada um com pra que serve (`Echo::hint`) | Automático | novo (no navegador era sempre) | `tirar_o_eco_vale_na_chamada_na_hora_e_cada_chamada_diz_tudo_de_novo` |
 | Cortar sons baixos | desligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Cortar o que ficar abaixo de, −60 a −20 dB | −40 dB | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
@@ -306,6 +308,7 @@ Cada pedido de abrir ou fechar leva um número (`ask`), e só o aviso com o núm
 | Som de entrada e saída | ligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Usar os sons do grupo (desligado, os do app) | ligado | novo (ADR 0017) | `o_som_do_grupo_toca_nos_avisos_so_com_eles_ligados` |
 | Na aba Grupo: trocar, ouvir ou voltar ao do app os sons de entrada e saída, pra todos | os do app | novo (ADR 0017) | `os_sons_do_grupo_se_trocam_e_voltam_em_ajustes` |
+| Na aba Grupo: escolher, ouvir ou tirar um som de entrada e saída só seu, no lugar do do grupo | nenhum | novo (ADR 0024) | `o_som_so_seu_se_escolhe_e_se_tira_sem_mexer_no_do_grupo` |
 | Sons de interação | ligado | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Modo de voz | microfone aberto | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |
 | Tecla de falar (teclado ou Mouse 4 e 5) | F8 | `comp/AjustesAudio.svelte` | `aplicar_grava_todos_os_campos` |

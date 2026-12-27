@@ -504,6 +504,7 @@ struct Sent {
     told: BTreeMap<PeerId, PeerState>,
     sends: BTreeMap<PeerId, Sends>,
     gains: BTreeMap<(PeerId, SoundOf), f32>,
+    cleaned: BTreeMap<PeerId, bool>,
     encode: BTreeMap<Video, (Ticket, Option<Encoding>, Option<Encoding>)>,
     /// Microfone, câmera e tela, como o canal vê.
     media: Media,
@@ -607,6 +608,7 @@ impl Call {
         self.sent.told.remove(id);
         self.sent.sends.remove(id);
         self.sent.gains.retain(|(of, _), _| of != id);
+        self.sent.cleaned.remove(id);
         self.arriving.retain(|(of, _)| of != id);
         self.unreadable.retain(|(of, _)| of != id);
         self.twice.remove(id);
@@ -738,7 +740,8 @@ impl App {
     pub(crate) fn joined(&mut self, channel: String) {
         self.call.joining = None;
         self.call.channel = Some(channel);
-        let own = self.prefs().group_sounds && self.has_sound(Which::Enter);
+        let group = self.prefs().group_sounds;
+        let own = self.sound_from(Which::Enter, group).is_some();
         let mut chime = self.chime(Sound::Entered);
         if own {
             chime = chime.map(|wait| self.cx.no_longer(wait));
@@ -796,6 +799,7 @@ impl App {
         call.sent.told.clear();
         call.sent.sends.clear();
         call.sent.gains.clear();
+        call.sent.cleaned.clear();
         call.watched.clear();
         call.stopped.clear();
         call.my_viewing.clear();
@@ -1724,6 +1728,19 @@ impl App {
 
         // Aqui entra também quem ainda não está na lista: a voz dele já pode estar chegando.
         for id in self.call.links.keys().cloned().collect::<Vec<_>>() {
+            let on = self.cx.saved.cleaned.contains(&id);
+            // Vem desligado: só conta se for pra mudar.
+            if self
+                .call
+                .sent
+                .cleaned
+                .insert(id.clone(), on)
+                .unwrap_or(false)
+                != on
+            {
+                let id = id.clone();
+                self.cx.send(Effect::Clean { id, on });
+            }
             let voice = self.cx.saved.volume_of(&id);
             // "Parar de ver" cala já, sem esperar o outro lado parar de mandar.
             let screen = if self.watching(&id, Video::Screen) {

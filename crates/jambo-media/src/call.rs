@@ -81,6 +81,10 @@ pub enum Event {
     EncodeFailed(CodecError),
     /// A voz voltou a sair.
     EncodeBack,
+    /// O PC não deu conta da redução de ruído forte, e a voz vai com a normal.
+    NoiseGaveUp,
+    /// A forte voltou, ou não é mais a pedida.
+    NoiseBack,
     /// Um som de [`Sound::play`] acabou. Com `whole` em `false`, foi cortado: não há saída.
     Played { number: u32, whole: bool },
     // Nos da tela, `share` é o número dado em [`Sound::share`].
@@ -205,6 +209,7 @@ impl Sound {
             control: mic.clone(),
             packer,
             failing: false,
+            noisy: false,
             idle: 0,
             heard_to: 0,
             clock: clock.clone(),
@@ -529,6 +534,8 @@ struct VoiceSide {
     packer: Packer,
     /// A última compressão falhou, e a pessoa já sabe.
     failing: bool,
+    /// O mesmo, com a redução de ruído forte.
+    noisy: bool,
     /// Voltas seguidas sem som do microfone.
     idle: u32,
     /// Até que hora já se sabe o que saiu na caixa.
@@ -596,6 +603,14 @@ impl VoiceSide {
             let at = at.min(self.clock.now());
             self.idle = 0;
             let air = self.chain.process(&mut block, at, &self.control);
+            let noisy = self.chain.noise_gave_up();
+            if std::mem::replace(&mut self.noisy, noisy) != noisy {
+                (self.events)(if noisy {
+                    Event::NoiseGaveUp
+                } else {
+                    Event::NoiseBack
+                });
+            }
             let failing = &mut self.failing;
             let mut back = false;
             let result = self.packer.push(&block, at, air, |packet| {

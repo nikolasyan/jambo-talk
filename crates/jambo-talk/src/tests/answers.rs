@@ -2,7 +2,7 @@
 
 use jambo_app::{
     problems::ProblemId, settings::VideoPreset, CallState, CaptureError, DeviceError, DeviceEvent,
-    Effect, Event, LogMoment, MicTune, NodeCmd, NodeReply, Silence, Sound, SoundOf, Ticket,
+    Effect, Event, LogMoment, MicTune, NodeCmd, NodeReply, Silence, Sound, SoundOf, Ticket, Whose,
 };
 use jambo_core::sounds::Which;
 use jambo_ui::{Answer, Ask};
@@ -65,7 +65,7 @@ impl Bench {
 
 const TUNE: MicTune = MicTune {
     volume: 1.0,
-    noise: false,
+    noise: None,
     gate: None,
     echo: jambo_app::settings::Echo::Nunca,
 };
@@ -225,6 +225,10 @@ fn som_e_rede_respondem_com_o_mesmo_numero() {
             of: SoundOf::Voice,
             gain: 0.5,
         },
+        Effect::Clean {
+            id: "ninguem".into(),
+            on: true,
+        },
         Effect::Send {
             to: "ninguem".into(),
             sends: jambo_app::Sends::default(),
@@ -354,12 +358,16 @@ fn o_resto_do_programa_responde_dando_certo_e_dando_errado() {
         matches!(a, Answer::PhotoFailed(PhotoTrouble::TooBig))
     });
 
-    bench.answer("escolher som", Ask::PickSound(Which::Enter), |a| {
-        matches!(
-            a,
-            Answer::PickedSound(Which::Enter, Err(SoundTrouble::Silent))
-        )
-    });
+    bench.answer(
+        "escolher som",
+        Ask::PickSound(Whose::Group, Which::Enter),
+        |a| {
+            matches!(
+                a,
+                Answer::PickedSound(Whose::Group, Which::Enter, Err(SoundTrouble::Silent))
+            )
+        },
+    );
 
     bench.desk.pc.broken.store(false, SeqCst);
     bench.ask(Effect::HoldKey {
@@ -398,9 +406,11 @@ fn o_resto_do_programa_responde_dando_certo_e_dando_errado() {
     bench.answer("desistir do banner", Ask::PickBanner, |a| {
         matches!(a, Answer::PickedBanner(Ok(None)))
     });
-    bench.answer("desistir do som", Ask::PickSound(Which::Leave), |a| {
-        matches!(a, Answer::PickedSound(Which::Leave, Ok(None)))
-    });
+    bench.answer(
+        "desistir do som",
+        Ask::PickSound(Whose::Mine, Which::Leave),
+        |a| matches!(a, Answer::PickedSound(Whose::Mine, Which::Leave, Ok(None))),
+    );
     bench.answer(
         "foto que se mexe estragada",
         Ask::OpenMotion(Blob::from(vec![1])),

@@ -9,7 +9,7 @@ use jambo_core::{
 use super::world::*;
 use crate::{
     problems::ProblemId,
-    settings::{Devices, Echo, Prefs, Quality, VoiceMode},
+    settings::{Denoise, Devices, Echo, MySounds, Prefs, Quality, VoiceMode},
     storage::Loaded,
     texts::people,
     tiles::TileKey,
@@ -310,8 +310,13 @@ fn o_programa_sabe_dos_sons_do_grupo_uma_vez_a_cada_mudanca() {
     let mut app = World::new();
     let told = |effects: Vec<Effect>| -> Vec<(bool, bool)> {
         let sounds = effects.into_iter().filter_map(|effect| match effect {
-            Effect::GroupSounds { enter, leave, on } => {
-                assert!(leave.is_none());
+            Effect::ChosenSounds {
+                mine,
+                enter,
+                leave,
+                on,
+            } => {
+                assert!(leave.is_none() && mine == MySounds::default());
                 Some((enter.is_some(), on))
             }
             _ => None,
@@ -337,6 +342,41 @@ fn o_programa_sabe_dos_sons_do_grupo_uma_vez_a_cada_mudanca() {
         told(app.act(Action::Apply(Box::new(off)), now)),
         [(true, false)]
     );
+}
+
+#[test]
+fn o_som_so_seu_vale_mais_que_o_do_grupo_e_ninguem_fica_sabendo() {
+    let mut w = World::new();
+    let pick = SoundPick {
+        by: "ana".into(),
+        data: Some(vec![1].into()),
+    };
+    w.on(Event::Core(CoreEvent::Sounds(SoundsView {
+        enter: Some(pick),
+        leave: None,
+    })));
+    let from = |w: &World, group| Which::ALL.map(|which| w.app.sound_from(which, group));
+    assert_eq!(from(&w, true), [Some(Whose::Group), None]);
+    w.forget();
+    let now = w.app.cx.now;
+    let set = |data: Option<Blob>| Action::SetMySound {
+        which: Which::Enter,
+        data,
+    };
+    let effects = w.app.act(set(Some(vec![2].into())), now);
+    let told = effects.iter().find_map(|effect| match effect {
+        Effect::ChosenSounds { mine, enter, .. } => Some((mine.enter.clone(), enter.clone())),
+        _ => None,
+    });
+    assert_eq!(told, Some((Some(vec![2].into()), Some(vec![1].into()))));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Node { .. })));
+    w.run(1000);
+    let saved = w.saved.as_ref().map(|saved| saved.my_sounds.clone());
+    assert_eq!(saved.unwrap().enter, Some(vec![2].into()), "fica no disco");
+    // Desligar os do grupo não desliga o seu, e o seu some sem mexer no do grupo.
+    assert_eq!(from(&w, false), [Some(Whose::Mine), None]);
+    w.app.act(set(None), now);
+    assert_eq!(from(&w, true), [Some(Whose::Group), None]);
 }
 
 #[test]
@@ -369,6 +409,7 @@ fn aplicar_grava_todos_os_campos() {
         cam_id: Some("webcam".into()),
         speaker_id: Some("caixa".into()),
         noise_suppression: false,
+        denoise: Denoise::Forte,
         echo: Echo::Nunca,
         cut_quiet: true,
         gate_threshold: -30.0,

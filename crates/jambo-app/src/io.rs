@@ -8,7 +8,7 @@ use crate::{
     links::LinkNumbers,
     net::{NoticeAction, WindowsPage},
     problems::ProblemId,
-    settings::{Echo, Listed, Prefs, Quality, Saved, VideoPreset, VoiceMode},
+    settings::{Denoise, Echo, Listed, MySounds, Prefs, Quality, Saved, VideoPreset, VoiceMode},
 };
 
 pub type PeerId = String;
@@ -104,12 +104,16 @@ pub enum Action {
         which: Which,
         data: Option<Blob>,
     },
-    /// Toca um som do grupo, mesmo com eles desligados.
-    /// Ouvir o aviso de entrada ou saída: o do grupo ou o do app, nesse volume, antes mesmo de
-    /// aplicar.
+    /// Troca um som só neste PC. `None` volta a ouvir o do grupo.
+    SetMySound {
+        which: Which,
+        data: Option<Blob>,
+    },
+    /// Ouvir o aviso de entrada ou saída: o de quem, ou o do app, nesse volume, antes mesmo de
+    /// aplicar. O do grupo toca mesmo com eles desligados.
     HearSound {
         which: Which,
-        group: bool,
+        from: Option<Whose>,
         volume: f32,
     },
     /// Abriu ou fechou uma janelinha: o resultado da anterior some.
@@ -152,6 +156,8 @@ pub enum Action {
     /// Pegou no controle de volume da tela: guarda como estava, pra religar igual.
     GrabVolume(PeerId),
     ToggleScreenMute(PeerId),
+    /// "Tirar o ruído desta pessoa".
+    ToggleClean(PeerId),
 
     // Telas.
     /// Clicou no nome do canal.
@@ -638,17 +644,25 @@ pub enum Sound {
     ScreenEnded,
     /// O botão "Testar som".
     Test,
-    /// O botão "Ouvir" dos sons do grupo.
-    Hear(Which),
-    /// O mesmo, com o som do app.
-    HearApp(Which),
+    /// O botão "Ouvir" dos sons de entrada e saída. `None` é o do app.
+    Hear(Option<Whose>, Which),
+}
+
+/// De quem é um som escolhido.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// Do grupo todo.
+    Group,
+    /// Só deste PC.
+    Mine,
 }
 
 /// Como tratar a voz que sai.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MicTune {
     pub volume: f32,
-    pub noise: bool,
+    /// `None` deixa o ruído passar.
+    pub noise: Option<Denoise>,
     /// Corta o que ficar abaixo disto, em dB.
     pub gate: Option<f32>,
     pub echo: Echo,
@@ -658,7 +672,7 @@ impl MicTune {
     /// O som como vem do aparelho, só pra saber se ele abre.
     pub(crate) const RAW: Self = Self {
         volume: 1.0,
-        noise: false,
+        noise: None,
         gate: None,
         echo: Echo::Nunca,
     };
@@ -803,9 +817,16 @@ pub enum Effect {
         of: SoundOf,
         gain: f32,
     },
-    /// Os sons que o grupo escolheu. Sem um deles, ou se ele não abrir, toca o do app. Com
-    /// `on` desligado, valem só pro `Sound::Hear`.
-    GroupSounds {
+    /// Tira ou não, aqui, o ruído de fundo da voz de alguém.
+    Clean {
+        id: PeerId,
+        on: bool,
+    },
+    /// Os sons de entrada e saída escolhidos. Vale o só deste PC, depois o do grupo, depois o do
+    /// app: um que não abre é como se não existisse. Com `on` desligado, os do grupo valem só
+    /// pro `Sound::Hear`.
+    ChosenSounds {
+        mine: MySounds,
         enter: Option<Blob>,
         leave: Option<Blob>,
         on: bool,

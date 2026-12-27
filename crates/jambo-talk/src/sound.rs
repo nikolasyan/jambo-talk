@@ -13,8 +13,9 @@ use std::{
 
 use jambo_app::{
     problems::ProblemId,
-    settings::{Device, Echo},
+    settings::{Denoise, Device, Echo, MySounds},
     DeviceError, DeviceEvent, Event, MicTune, OpenedBy, Silence, Sound as Tone, SoundOf, Ticket,
+    Whose,
 };
 use jambo_core::{
     sounds::{self, Which},
@@ -26,7 +27,7 @@ use jambo_media::{
     clock::Clock,
     codec::Codec,
     device::{self, Choice, DeviceId, Devices, Direction},
-    mic::{EchoMode, MicControl, Steps},
+    mic::{EchoMode, MicControl, NoiseMode, Steps},
 };
 
 use crate::{jobs::aside, mail::Mail, net::Net, tones};
@@ -90,7 +91,7 @@ impl Audio {
             speaker: Mutex::default(),
             playing: Mutex::default(),
             ready: Mutex::default(),
-            group: Mutex::default(),
+            chosen: Mutex::default(),
             on_silenced: OnceLock::new(),
         });
         let parts = Parts {
@@ -223,20 +224,28 @@ impl Audio {
         lock(&self.test).take_if(|test| test.ticket == ticket);
     }
 
-    /// Os sons do grupo. Abrir eles leva uns milissegundos: o trabalho devolvido é pra rodar
-    /// fora da thread das telas, na ordem.
-    pub fn group_sounds(
+    /// Os sons de entrada e saída escolhidos. Abrir eles leva uns milissegundos: o trabalho
+    /// devolvido é pra rodar fora da thread das telas, na ordem.
+    pub fn chosen_sounds(
         &self,
+        mine: MySounds,
         enter: Option<Blob>,
         leave: Option<Blob>,
         on: bool,
     ) -> impl FnOnce() + Send + 'static {
         let desk = self.desk.clone();
-        lock(&desk.group).on = on;
+        lock(&desk.chosen).group_on = on;
         move || {
-            let (enter, leave) = (enter.and_then(open), leave.and_then(open));
-            let mut group = lock(&desk.group);
-            (group.enter, group.leave) = (enter, leave);
+            let mine = Pair {
+                enter: mine.enter.and_then(open),
+                leave: mine.leave.and_then(open),
+            };
+            let group = Pair {
+                enter: enter.and_then(open),
+                leave: leave.and_then(open),
+            };
+            let mut chosen = lock(&desk.chosen);
+            (chosen.mine, chosen.group) = (mine, group);
         }
     }
 
@@ -277,18 +286,18 @@ fn at_volume(samples: Arc<[f32]>, volume: f32) -> Arc<[f32]> {
     samples.iter().map(|s| s * volume).collect()
 }
 
-/// Um som do grupo pronto pra tocar. Sem conseguir, fica o do app.
+/// Um som escolhido pronto pra tocar. Sem conseguir, fica o seguinte: o do grupo ou o do app.
 fn open(data: Blob) -> Option<Arc<[f32]>> {
     let packets = sounds::packets(&data);
     let samples = packets.map(jambo_media::clip::decode);
     match samples {
         Some(Ok(samples)) => Some(samples),
         Some(Err(err)) => {
-            tracing::warn!("um som do grupo não abriu, e fica o do app: {err}");
+            tracing::warn!("um som de entrada ou saída não abriu, e fica o seguinte: {err}");
             None
         }
         None => {
-            tracing::warn!("um som do grupo veio quebrado, e fica o do app");
+            tracing::warn!("um som de entrada ou saída está quebrado, e fica o seguinte");
             None
         }
     }
@@ -312,7 +321,12 @@ fn choice(id: Option<String>) -> Choice {
 
 fn apply(mic: &MicControl, tune: MicTune) {
     mic.set_volume(tune.volume);
-    mic.set_noise_suppression(tune.noise);
+    mic.set_noise(match tune.noise {
+        None => NoiseMode::Off,
+        Some(Denoise::Suave) => NoiseMode::Light,
+        Some(Denoise::Padrao) => NoiseMode::Standard,
+        Some(Denoise::Forte) => NoiseMode::Strong,
+    });
     mic.set_gate(tune.gate);
     mic.set_echo(match tune.echo {
         Echo::Automatico => EchoMode::Auto,
@@ -398,28 +412,43 @@ impl Speaker {
     }
 }
 
-/// Os sons que o grupo escolheu.
 #[derive(Default)]
-struct GroupTones {
+struct Pair {
     enter: Option<Arc<[f32]>>,
     leave: Option<Arc<[f32]>>,
-    /// A pessoa quer ouvir eles nos avisos.
-    on: bool,
 }
 
-impl GroupTones {
-    /// O do grupo pra este aviso, se for a vez dele.
-    fn of(&self, tone: Tone) -> Option<Arc<[f32]>> {
-        let which = match tone {
-            Tone::Entered if self.on => Which::Enter,
-            Tone::Left if self.on => Which::Leave,
-            Tone::Hear(which) => which,
-            _ => return None,
-        };
+impl Pair {
+    fn of(&self, which: Which) -> Option<Arc<[f32]>> {
         match which {
             Which::Enter => self.enter.clone(),
             Which::Leave => self.leave.clone(),
         }
+    }
+}
+
+/// Os sons de entrada e saída escolhidos.
+#[derive(Default)]
+struct Chosen {
+    /// Só deste PC. Valem mais que os do grupo.
+    mine: Pair,
+    group: Pair,
+    /// A pessoa quer ouvir os do grupo nos avisos.
+    group_on: bool,
+}
+
+impl Chosen {
+    /// O escolhido pra este aviso. `None` é o do app.
+    fn of(&self, tone: Tone) -> Option<Arc<[f32]>> {
+        let which = match tone {
+            Tone::Entered => Which::Enter,
+            Tone::Left => Which::Leave,
+            Tone::Hear(Some(Whose::Mine), which) => return self.mine.of(which),
+            Tone::Hear(Some(Whose::Group), which) => return self.group.of(which),
+            _ => return None,
+        };
+        let group = || self.group.of(which).filter(|_| self.group_on);
+        self.mine.of(which).or_else(group)
     }
 }
 
@@ -441,13 +470,13 @@ struct Desk {
     playing: Mutex<HashMap<u32, Playing>>,
     /// Os sons já desenhados.
     ready: Mutex<Vec<(Tone, Arc<[f32]>)>>,
-    group: Mutex<GroupTones>,
+    chosen: Mutex<Chosen>,
     on_silenced: OnceLock<Box<dyn Fn(Ticket, Silence) + Send + Sync>>,
 }
 
 impl Desk {
     fn samples(&self, tone: Tone) -> Arc<[f32]> {
-        if let Some(samples) = lock(&self.group).of(tone) {
+        if let Some(samples) = lock(&self.chosen).of(tone) {
             return samples;
         }
         let mut ready = lock(&self.ready);
@@ -584,6 +613,8 @@ impl Desk {
                 self.mail.event(Event::Problem(ProblemId::VoiceOut));
             }
             Heard::EncodeBack => self.mail.event(Event::Solved(ProblemId::VoiceOut)),
+            Heard::NoiseGaveUp => self.mail.event(Event::Problem(ProblemId::NoiseStrong)),
+            Heard::NoiseBack => self.mail.event(Event::Solved(ProblemId::NoiseStrong)),
             Heard::Played {
                 number,
                 whole: true,
@@ -628,20 +659,49 @@ mod tests {
     #[test]
     fn o_som_do_grupo_toca_nos_avisos_so_com_eles_ligados() {
         let (enter, leave): (Arc<[f32]>, Arc<[f32]>) = ([0.1; 2].into(), [0.2; 2].into());
-        let mut group = GroupTones {
-            enter: Some(enter.clone()),
-            leave: Some(leave.clone()),
-            on: true,
+        let mut group = Chosen {
+            group: Pair {
+                enter: Some(enter.clone()),
+                leave: Some(leave.clone()),
+            },
+            group_on: true,
+            ..Chosen::default()
         };
         assert_eq!(group.of(Tone::Entered), Some(enter.clone()));
         assert_eq!(group.of(Tone::Left), Some(leave));
         assert!(group.of(Tone::Test).is_none() && group.of(Tone::On).is_none());
-        group.on = false;
+        group.group_on = false;
         assert!(group.of(Tone::Entered).is_none() && group.of(Tone::Left).is_none());
         // O botão "Ouvir" mostra o do grupo mesmo assim.
-        assert_eq!(group.of(Tone::Hear(Which::Enter)), Some(enter));
-        group.enter = None;
-        assert!(group.of(Tone::Hear(Which::Enter)).is_none(), "o do app");
+        let hear = Tone::Hear(Some(Whose::Group), Which::Enter);
+        assert_eq!(group.of(hear), Some(enter));
+        assert!(group.of(Tone::Hear(None, Which::Enter)).is_none());
+        group.group.enter = None;
+        assert!(group.of(hear).is_none(), "o do app");
+    }
+
+    #[test]
+    fn o_som_so_deste_pc_toca_no_lugar_do_do_grupo() {
+        let (theirs, mine): (Arc<[f32]>, Arc<[f32]>) = ([0.1; 2].into(), [0.2; 2].into());
+        let pair = |samples: &Arc<[f32]>| Pair {
+            enter: Some(samples.clone()),
+            leave: None,
+        };
+        let mut chosen = Chosen {
+            mine: pair(&mine),
+            group: pair(&theirs),
+            group_on: true,
+        };
+        assert_eq!(chosen.of(Tone::Entered), Some(mine.clone()));
+        assert!(chosen.of(Tone::Left).is_none(), "sem nenhum, o do app");
+        let hear = |whose| Tone::Hear(Some(whose), Which::Enter);
+        assert_eq!(chosen.of(hear(Whose::Group)), Some(theirs.clone()));
+        assert_eq!(chosen.of(hear(Whose::Mine)), Some(mine.clone()));
+        // Desligar os do grupo não desliga o seu. Sem o seu, volta o do grupo.
+        chosen.group_on = false;
+        assert_eq!(chosen.of(Tone::Entered), Some(mine));
+        (chosen.mine, chosen.group_on) = (Pair::default(), true);
+        assert_eq!(chosen.of(Tone::Entered), Some(theirs));
     }
 
     #[test]

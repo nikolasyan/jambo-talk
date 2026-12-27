@@ -33,9 +33,7 @@ enum Group {
 
 fn group(sound: Sound) -> Group {
     match sound {
-        Sound::Entered | Sound::Left | Sound::Test | Sound::Hear(_) | Sound::HearApp(_) => {
-            Group::Notice
-        }
+        Sound::Entered | Sound::Left | Sound::Test | Sound::Hear(..) => Group::Notice,
         Sound::On
         | Sound::Off
         | Sound::Watch
@@ -90,8 +88,8 @@ const SCREEN_END: &[Note] = &[
 /// O som inteiro, em estéreo.
 pub fn render(sound: Sound) -> Arc<[f32]> {
     let (notes, volume) = match sound {
-        Sound::Entered | Sound::Hear(Which::Enter) | Sound::HearApp(Which::Enter) => (ENTER, 0.2),
-        Sound::Left | Sound::Hear(Which::Leave) | Sound::HearApp(Which::Leave) => (LEAVE, 0.3),
+        Sound::Entered | Sound::Hear(_, Which::Enter) => (ENTER, 0.2),
+        Sound::Left | Sound::Hear(_, Which::Leave) => (LEAVE, 0.3),
         Sound::Test => (TEST, 0.25),
         Sound::On => (ON, 0.09),
         Sound::Off => (OFF, 0.09),

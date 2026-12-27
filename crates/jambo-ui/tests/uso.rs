@@ -32,7 +32,7 @@ use jambo_app::{
     problems::ProblemId,
     settings::{Device, Listed, Prefs},
     tiles::TileKey,
-    Action, Effect, Event, SoundOf, Video,
+    Action, Effect, Event, SoundOf, Video, Whose,
 };
 use jambo_core::{sounds::Which, Blob, CoreEvent, MemberView};
 use jambo_ui::{
@@ -266,6 +266,24 @@ fn o_volume_da_tela_fica_so_no_botao_direito() {
         assert_eq!(world.app.saved().live_volume_of("bia"), volume);
         stage.frame(&mut world);
         assert_eq!(has(&mut stage, &world, "Silenciada"), volume == 0.0);
+    }
+}
+
+#[test]
+fn da_pra_tirar_o_ruido_de_alguem_pelo_menu_do_volume() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("volume");
+    for on in [true, false] {
+        stage.frame(&mut world);
+        let placed = stage.placed(&world);
+        let wanted = "Tirar o ruído desta pessoa";
+        let (at, _) = placed.iter().find(|(_, t)| t == wanted).expect(wanted);
+        stage.click(&mut world, at.center());
+        assert_eq!(world.app.saved().cleaned.contains("bia"), on);
+        assert!(
+            matches!(world.ui.menu(), Some(Menu::Volume { .. })),
+            "o menu fica"
+        );
     }
 }
 
@@ -769,7 +787,7 @@ fn os_sons_do_grupo_se_trocam_e_voltam_em_ajustes() {
         all.contains("Som do app") && !all.contains("Voltar ao do app"),
         "{all}"
     );
-    world.send(Local::PickSound(Which::Enter));
+    world.send(Local::PickSound(Whose::Group, Which::Enter));
     assert!(world.app.sounds.enter.is_some() && world.app.sounds.leave.is_none());
     let all = texts(&mut stage, &mut world);
     assert!(
@@ -777,19 +795,46 @@ fn os_sons_do_grupo_se_trocam_e_voltam_em_ajustes() {
         "{all}"
     );
     // Um arquivo ruim não mexe no que vale, e diz o que fazer.
-    let bad = Answer::PickedSound(Which::Enter, Err(SoundTrouble::NotASound));
+    let bad = Answer::PickedSound(Whose::Group, Which::Enter, Err(SoundTrouble::NotASound));
     world.send(Message::Answer(bad));
     assert!(world.app.sounds.enter.is_some());
     let all = texts(&mut stage, &mut world);
     assert!(all.contains("Escolha um em MP3, WAV ou M4A"), "{all}");
-    world.send(Local::DropSound(Which::Enter));
+    world.send(Local::DropSound(Whose::Group, Which::Enter));
     assert!(world.app.sounds.enter.is_none());
     assert!(!texts(&mut stage, &mut world).contains("Escolha um em MP3"));
     // Fechou Ajustes com a janela de escolher aberta: não troca o som de todos.
     let mut world = scene("canais");
-    let late = Answer::PickedSound(Which::Enter, Ok(Some(Blob::from(vec![1]))));
-    world.send(Message::Answer(late));
+    for whose in [Whose::Group, Whose::Mine] {
+        let late = Answer::PickedSound(whose, Which::Enter, Ok(Some(Blob::from(vec![1]))));
+        world.send(Message::Answer(late));
+    }
     assert!(world.app.sounds.enter.is_none());
+    assert!(world.app.saved().my_sounds.enter.is_none());
+}
+
+#[test]
+fn o_som_so_seu_se_escolhe_e_se_tira_sem_mexer_no_do_grupo() {
+    let mut stage = stage(theme::WINDOW);
+    let mut world = scene("ajustes-grupo");
+    let texts = |stage: &mut Stage, world: &mut World| {
+        stage.forget();
+        stage.frame(world);
+        stage.texts(world).join("\n")
+    };
+    let all = texts(&mut stage, &mut world);
+    assert!(
+        all.contains("Só pra mim") && all.contains("Pro grupo todo") && !all.contains("Tirar"),
+        "{all}"
+    );
+    world.send(Local::PickSound(Whose::Mine, Which::Enter));
+    let mine = |world: &World| world.app.saved().my_sounds.enter.is_some();
+    assert!(mine(&world) && world.app.sounds.enter.is_none());
+    let all = texts(&mut stage, &mut world);
+    assert!(all.contains("Um som seu") && all.contains("Tirar"), "{all}");
+    world.send(Local::DropSound(Whose::Mine, Which::Enter));
+    assert!(!mine(&world));
+    assert!(!texts(&mut stage, &mut world).contains("Um som seu"));
 }
 
 #[test]

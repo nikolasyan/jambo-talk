@@ -87,6 +87,7 @@ pub struct World {
     pub told: BTreeMap<PeerId, PeerState>,
     pub sends: BTreeMap<PeerId, Sends>,
     pub gains: BTreeMap<(PeerId, SoundOf), f32>,
+    pub cleaned: BTreeMap<PeerId, bool>,
     pub encode: BTreeMap<Video, (Option<Encoding>, Option<Encoding>)>,
     pub saved: Option<settings::Saved>,
     node_busy: Option<(Ticket, Duration)>,
@@ -374,6 +375,7 @@ impl World {
             told: BTreeMap::new(),
             sends: BTreeMap::new(),
             gains: BTreeMap::new(),
+            cleaned: BTreeMap::new(),
             encode: BTreeMap::new(),
             saved: None,
             node_busy: None,
@@ -728,6 +730,7 @@ impl World {
             Effect::Tell { to, state } => drop(self.told.insert(to, state)),
             Effect::Send { to, sends } => drop(self.sends.insert(to, sends)),
             Effect::Gain { id, of, gain } => drop(self.gains.insert((id, of), gain)),
+            Effect::Clean { id, on } => drop(self.cleaned.insert(id, on)),
             Effect::OpenMic { ask, device } => {
                 assert!(ask > self.mic_ask, "número repetido");
                 self.mic_ask = ask;

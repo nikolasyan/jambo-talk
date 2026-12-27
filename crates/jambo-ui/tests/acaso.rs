@@ -23,7 +23,7 @@ use jambo_app::{
     problems::ProblemId,
     settings::{Quality, VoiceMode},
     tiles::TileKey,
-    Action, Event, Hit, LinkFailure, LinkState, Screen, SoundOf, Video, View,
+    Action, Event, Hit, LinkFailure, LinkState, Screen, SoundOf, Video, View, Whose,
 };
 use jambo_core::{sounds::Which, Blob, CoreEvent};
 use jambo_ui::{
@@ -110,10 +110,10 @@ fn action(dice: &mut Dice) -> Action {
     let channel = dice.pick(&["geral", "jogos", "filmes", "sumiu"]).to_owned();
     let kind = dice.pick(&[Video::Cam, Video::Screen]);
     let of = dice.pick(&[SoundOf::Voice, SoundOf::Screen]);
-    match dice.below(23) {
+    match dice.below(24) {
         22 => Action::HearSound {
             which: dice.pick(&Which::ALL),
-            group: true,
+            from: dice.pick(&[Some(Whose::Mine), Some(Whose::Group), None]),
             volume: 1.0,
         },
         0 | 1 => Action::Join(channel),
@@ -144,6 +144,7 @@ fn action(dice: &mut Dice) -> Action {
             volume: dice.pick(&[0.0, 1.0, 4.0, 99.0, -1.0]),
         },
         20 => Action::Restart,
+        21 => Action::ToggleClean(id),
         _ => Action::ExportDiagnostics,
     }
 }
@@ -152,9 +153,10 @@ fn local(dice: &mut Dice) -> Local {
     let id = dice.pick(&IDS).to_owned();
     let name = dice.pick(&NAMES).to_owned();
     let which = dice.pick(&Which::ALL);
+    let whose = dice.pick(&[Whose::Group, Whose::Mine]);
     match dice.below(36) {
-        33 => Local::PickSound(which),
-        34 => Local::DropSound(which),
+        33 => Local::PickSound(whose, which),
+        34 => Local::DropSound(whose, which),
         35 => Local::PickPhoto,
         30 => Local::Open(Dialog::Member(id)),
         31 => Local::PickBanner,

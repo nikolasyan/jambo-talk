@@ -1,19 +1,22 @@
 //! Eco, ganho automático e ruído. O eco e o ganho são os do Chrome (WebRTC), refeitos em
-//! Rust pela `sonora`; o ruído é o RNNoise, o mesmo da v0.1.3, pela `nnnoiseless`.
+//! Rust pela `sonora`. O ruído tem três jeitos (ADR 0025): o do Chrome, o RNNoise pela
+//! `nnnoiseless`, que é o normal, e o DeepFilterNet, em [`deep`].
 
 use nnnoiseless::DenoiseState;
 use sonora::{
     config::{
-        AdaptiveDigital, EchoCanceller as Aec, GainController2, MaxProcessingRate, Pipeline,
-        TransparentModeType,
+        AdaptiveDigital, EchoCanceller as Aec, GainController2, MaxProcessingRate,
+        NoiseSuppression, NoiseSuppressionLevel, Pipeline, TransparentModeType,
     },
     AudioProcessing, Config, StreamConfig,
 };
 
 use crate::{
-    mic::{EchoCanceller, Step, Steps},
+    mic::{Denoiser, EchoCanceller, NoiseMode, Step, Steps},
     pcm::{Block, BLOCK, RATE},
 };
+
+mod deep;
 
 /// Tudo ligado, como o app usa.
 pub fn steps() -> Steps {
@@ -131,11 +134,54 @@ impl Step for AutoGain {
     }
 }
 
-pub struct Noise(Box<DenoiseState<'static>>);
+/// O RNNoise. Depois de criado, não mexe na memória: também roda na thread do som.
+pub(crate) struct RnNoise(Box<DenoiseState<'static>>);
+
+impl RnNoise {
+    pub fn new() -> Self {
+        let mut new = Self(DenoiseState::new());
+        // O primeiro bloco do programa monta umas tabelas: que seja aqui.
+        new.process(&mut [0.0; BLOCK]);
+        new
+    }
+
+    pub fn process(&mut self, block: &mut Block) {
+        /// Ele conta em números de 16 bits.
+        const SCALE: f32 = 32_768.0;
+        let input = block.map(|s| s * SCALE);
+        self.0.process_frame(&mut block[..], &input);
+        block.iter_mut().for_each(|s| *s /= SCALE);
+    }
+}
+
+/// O do Chrome, no nível mais baixo: nos outros, com barulho alto, ele come pedaços da fala.
+fn light() -> AudioProcessing {
+    processing(Config {
+        noise_suppression: Some(NoiseSuppression {
+            level: NoiseSuppressionLevel::Low,
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+/// Os três jeitos de tirar o ruído.
+pub struct Noise {
+    light: AudioProcessing,
+    standard: RnNoise,
+    strong: deep::Strong,
+    /// O de agora, pra cada um começar do zero quando chega a vez dele.
+    mode: NoiseMode,
+}
 
 impl Noise {
     pub fn new() -> Self {
-        Self(DenoiseState::new())
+        Self {
+            light: light(),
+            standard: RnNoise::new(),
+            strong: deep::Strong::default(),
+            mode: NoiseMode::Off,
+        }
     }
 }
 
@@ -145,17 +191,31 @@ impl Default for Noise {
     }
 }
 
-impl Step for Noise {
-    fn process(&mut self, block: &mut Block) {
-        /// O RNNoise conta em números de 16 bits.
-        const SCALE: f32 = 32_768.0;
-        let input = block.map(|s| s * SCALE);
-        self.0.process_frame(&mut block[..], &input);
-        block.iter_mut().for_each(|s| *s /= SCALE);
+impl Denoiser for Noise {
+    fn process(&mut self, block: &mut Block, mode: NoiseMode) {
+        if self.mode != mode {
+            self.reset();
+            self.mode = mode;
+        }
+        match mode {
+            NoiseMode::Off => {}
+            NoiseMode::Light => capture(&mut self.light, block),
+            NoiseMode::Standard => self.standard.process(block),
+            // Enquanto ele abre, ou se este PC não der conta, vai o normal.
+            NoiseMode::Strong => {
+                if !self.strong.process(block) {
+                    self.standard.process(block);
+                }
+            }
+        }
     }
 
     fn reset(&mut self) {
-        self.0 = DenoiseState::new();
+        *self = Self::new();
+    }
+
+    fn gave_up(&self) -> bool {
+        self.strong.gave_up()
     }
 }
 

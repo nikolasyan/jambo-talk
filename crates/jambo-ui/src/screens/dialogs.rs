@@ -559,13 +559,23 @@ pub fn volume<'a>(app: &App, id: &'a str, name: &str, of: SoundOf) -> El<'a> {
         button("Voltar pra 100%").on_press(back.then(|| set.into())),
     ]
     .spacing(8);
-    let all = column![
-        Line::new(title, 14.0).font(BOLD).fill(),
-        slider,
-        buttons,
-        Line::new("Só muda pra você.", 12.0).color(FAINT)
-    ]
-    .spacing(10);
+    let clean = (of == SoundOf::Voice).then(|| {
+        let on = app.saved().cleaned.contains(id);
+        let words = column![
+            Line::new("Tirar o ruído desta pessoa", 13.0).font(SEMI),
+            theme::body("Limpa a voz dela aqui, como ventilador e teclado.", 11.0).color(MUTED)
+        ]
+        .spacing(2)
+        .width(Length::Fill);
+        Press::new(row![tick(on), words].spacing(10), Face::bare(6.0))
+            .left()
+            .width(Length::Fill)
+            .on_press(Message::from(Action::ToggleClean(id.to_owned())))
+    });
+    let all = column![Line::new(title, 14.0).font(BOLD).fill(), slider, buttons]
+        .push(clean)
+        .push(Line::new("Só muda pra você.", 12.0).color(FAINT))
+        .spacing(10);
     container(all)
         .width(260)
         .padding(12)

@@ -23,7 +23,7 @@ use iced::{
 use iced_runtime::{task, window::Action as WindowAction};
 use jambo_app::{
     problems::ProblemId, texts, tiles::TileKey, Action, App, Effect, PeerId, Screen, SoundOf,
-    Video, View,
+    Video, View, Whose,
 };
 use jambo_core::{
     config::{MAX_GROUP_CODE_CHARS, MIN_GROUP_CODE_CHARS},
@@ -74,8 +74,8 @@ pub enum Ask {
     /// Abre os quadros de uma foto que se mexe (`MemberView::motion`). Responde
     /// `Answer::Moving`.
     OpenMotion(Blob),
-    /// Abre a janela de escolher um som pro grupo. Responde `Answer::PickedSound`.
-    PickSound(Which),
+    /// Abre a janela de escolher um som de entrada ou saída. Responde `Answer::PickedSound`.
+    PickSound(Whose, Which),
     /// Copia o texto. Responde `Answer::Copied`.
     Copy(String),
     /// Sorteia o código de um grupo novo. Responde `Answer::Random`.
@@ -103,7 +103,7 @@ pub enum Answer {
     /// `None` se não deu pra abrir: a foto fica parada.
     Moving(Blob, Option<Moving>),
     /// O som já cortado e compactado. `Ok(None)`: a pessoa desistiu.
-    PickedSound(Which, Result<Option<Blob>, SoundTrouble>),
+    PickedSound(Whose, Which, Result<Option<Blob>, SoundTrouble>),
     Copied(bool),
     /// Bytes sorteados pelo Windows, ou `None` se ele não conseguiu.
     Random(Option<[u8; 16]>),
@@ -134,7 +134,7 @@ impl PhotoTrouble {
     }
 }
 
-/// Por que o som escolhido pro grupo não serviu.
+/// Por que o som escolhido não serviu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoundTrouble {
     /// A janela de escolher, que é do Windows, não abriu.
@@ -145,6 +145,13 @@ pub enum SoundTrouble {
     Unreadable,
     /// O som abriu, e o app não conseguiu compactar.
     Failed,
+}
+
+fn set_sound(whose: Whose, which: Which, data: Option<Blob>) -> Action {
+    match whose {
+        Whose::Group => Action::SetGroupSound { which, data },
+        Whose::Mine => Action::SetMySound { which, data },
+    }
 }
 
 impl SoundTrouble {
@@ -226,10 +233,10 @@ pub enum Local {
     DropPhoto,
     PickBanner,
     DropBanner,
-    /// Trocar um som do grupo por um arquivo.
-    PickSound(Which),
-    /// Voltar ao som do app.
-    DropSound(Which),
+    /// Trocar um som, do grupo ou só deste PC, por um arquivo.
+    PickSound(Whose, Which),
+    /// Largar esse som: o do grupo volta ao do app, e o só deste PC, ao do grupo.
+    DropSound(Whose, Which),
     Submit,
     AskDelete,
     Delete,
@@ -604,14 +611,13 @@ impl Ui {
                     slot.1 = moving;
                 }
             }
-            Answer::PickedSound(which, result) => {
+            Answer::PickedSound(whose, which, result) => {
                 let Some(settings) = &mut self.settings else {
                     return; // Fechou Ajustes enquanto escolhia: não troca o som de todos.
                 };
                 settings.sound_error = result.as_ref().err().map(|why| why.text());
                 if let Ok(Some(data)) = result {
-                    let data = Some(data);
-                    out.actions.push(Action::SetGroupSound { which, data });
+                    out.actions.push(set_sound(whose, which, Some(data)));
                 }
             }
             Answer::Copied(ok) => {
@@ -838,14 +844,13 @@ impl Ui {
                 let prefs = Box::new(settings.prefs.clone());
                 out.actions.push(Action::Apply(prefs));
             }
-            Local::PickSound(which) => {
+            Local::PickSound(whose, which) => {
                 settings.sound_error = None;
-                out.asks.push(Ask::PickSound(which));
+                out.asks.push(Ask::PickSound(whose, which));
             }
-            Local::DropSound(which) => {
+            Local::DropSound(whose, which) => {
                 settings.sound_error = None;
-                let data = None;
-                out.actions.push(Action::SetGroupSound { which, data });
+                out.actions.push(set_sound(whose, which, None));
             }
             Local::ShowCode(show) => settings.show_code = show,
             Local::Group(step) => {

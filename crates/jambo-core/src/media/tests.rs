@@ -676,9 +676,10 @@ async fn video_so_vai_pra_quem_assiste_e_sempre_da_pra_abrir() {
     assert!(net.passed() - before < 20_000, "ainda manda pra quem parou");
 }
 
-/// A banda depois de 6 s de tela a 600 kbps por este caminho.
+/// A banda depois de 6 s de tela a 600 kbps por este caminho. Com os prazos de verdade: com os
+/// curtos dos testes, a ligação que perde tanto pode cair bem na hora de olhar.
 async fn band_after(road: Road) -> u64 {
-    let (ana, beto, _net) = far_pair(quick(), road, road).await;
+    let (ana, beto, _net) = far_pair(Timing::default(), road, road).await;
     let ana = Arc::new(ana);
     ana.media.start(Track::Video(VideoTrack::Screen));
     beto.media

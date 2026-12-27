@@ -7,12 +7,12 @@ use iced::{
 };
 use jambo_app::{
     settings::{
-        Device, Echo, Quality, VideoPreset, VoiceMode, GATE_MAX, GATE_MIN, MAX_CHANNEL_VOLUME,
-        MAX_MIC_VOLUME, VOLUME_STEP,
+        Denoise, Device, Echo, Quality, VideoPreset, VoiceMode, GATE_MAX, GATE_MIN,
+        MAX_CHANNEL_VOLUME, MAX_MIC_VOLUME, VOLUME_STEP,
     },
     texts,
     updates::CheckResult,
-    Action, App, Field, MicTest, View,
+    Action, App, Field, MicTest, View, Whose,
 };
 use jambo_core::{sounds::Which, OtherGroup};
 
@@ -362,6 +362,14 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
             Change::Echo(echo),
         )
     });
+    let denoise = Denoise::ALL.into_iter().map(|which| {
+        option(
+            p.denoise == which,
+            which.label(),
+            which.hint(),
+            Change::Denoise(which),
+        )
+    });
     let cut = p.cut_quiet.then(|| gate(p.gate_threshold));
     let mut all = page()
         .push(device(ui, app, s, Select::Mic))
@@ -370,9 +378,13 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
         .push(switch(
             p.noise_suppression,
             "Supressor de ruído",
-            "Tira ventilador, teclado e barulho de fundo da sua voz (RNNoise).",
+            "Tira ventilador, teclado e barulho de fundo da sua voz.",
             Change::Noise,
         ))
+        .push(
+            p.noise_suppression
+                .then(|| choices("Qual supressor", column(denoise).spacing(10))),
+        )
         .push(switch(
             p.cut_quiet,
             "Cortar sons baixos",
@@ -390,12 +402,12 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
             "Toca um aviso curto quando alguém entra ou sai do canal em que você está.",
             Change::ChannelSounds,
         ))
-        .push(p.channel_sounds.then(|| channel_volume(s)))
+        .push(p.channel_sounds.then(|| channel_volume(app, s)))
         .push(p.channel_sounds.then(|| {
             switch(
                 p.group_sounds,
                 "Usar os sons do grupo",
-                "O aviso é o que a galera escolheu em Ajustes, na aba Grupo. Desligado, você ouve os do app, e nada muda pros outros.",
+                "O aviso é o que a galera escolheu em Ajustes, na aba Grupo. Desligado, você ouve os do app, e nada muda pros outros. Um som só seu, escolhido lá, toca de qualquer jeito.",
                 Change::GroupSounds,
             )
         }))
@@ -410,7 +422,7 @@ fn audio<'a>(ui: &'a Ui, app: &'a App, s: &'a Settings) -> El<'a> {
 }
 
 /// O volume dos avisos de entrada e saída, só neste PC, e como eles ficam.
-fn channel_volume<'a>(s: &Settings) -> El<'a> {
+fn channel_volume<'a>(app: &App, s: &Settings) -> El<'a> {
     let p = &s.prefs;
     let percent = (p.channel_volume * 100.0).round();
     let volume = Range::new(
@@ -423,7 +435,7 @@ fn channel_volume<'a>(s: &Settings) -> El<'a> {
     let hear = |label, which| {
         small(label).on_press(Message::from(Action::HearSound {
             which,
-            group,
+            from: app.sound_from(which, group),
             volume: volume_now,
         }))
     };
@@ -783,15 +795,22 @@ fn group<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
         .into()
 }
 
-/// Os sons de quando alguém entra ou sai do canal, iguais pra todo o grupo.
+/// Os sons de quando alguém entra ou sai do canal: os do grupo todo e os só deste PC.
 fn sounds<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
-    let line = |which: Which| {
+    let line = |whose: Whose, which: Which| {
         let (title, pick) = match which {
             Which::Enter => ("Quando alguém entra", &app.sounds.enter),
             Which::Leave => ("Quando alguém sai", &app.sounds.leave),
         };
+        let mine = app.saved().my_sounds.of(which).is_some();
+        let chosen = match whose {
+            Whose::Group => pick.is_some(),
+            Whose::Mine => mine,
+        };
         let about = match pick {
-            None => "Som do app".to_owned(),
+            _ if whose == Whose::Mine && mine => "Um som seu, em vez do som do grupo".to_owned(),
+            _ if whose == Whose::Mine => "Nenhum escolhido".into(),
+            None => "Som do app".into(),
             Some(pick) if pick.data.is_none() => "Chegando de um amigo…".into(),
             Some(pick) if pick.by == app.profile.id => "Escolhido por você".into(),
             Some(pick) => match app.members.iter().find(|m| m.id == pick.by) {
@@ -805,20 +824,22 @@ fn sounds<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
         ]
         .spacing(2)
         .width(Length::Fill);
-        let back = pick
-            .is_some()
-            .then(|| small("Voltar ao do app").on_press(Message::from(Local::DropSound(which))));
-        let hear = |which| {
-            Message::from(Action::HearSound {
-                which,
-                group: true,
-                volume: s.prefs.channel_volume,
-            })
+        let drop = Message::from(Local::DropSound(whose, which));
+        let hear = Message::from(Action::HearSound {
+            which,
+            from: Some(whose),
+            volume: s.prefs.channel_volume,
+        });
+        let (back, pick) = match whose {
+            Whose::Group => ("Voltar ao do app", "Trocar"),
+            Whose::Mine if chosen => ("Tirar", "Trocar"),
+            Whose::Mine => ("", "Escolher"),
         };
+        let hears = chosen || whose == Whose::Group;
         row![words]
-            .push(small("Ouvir").on_press(hear(which)))
-            .push(small("Trocar").on_press(Message::from(Local::PickSound(which))))
-            .push(back)
+            .push(hears.then(|| small("Ouvir").on_press(hear)))
+            .push(small(pick).on_press(Message::from(Local::PickSound(whose, which))))
+            .push(chosen.then(|| small(back).on_press(drop)))
             .spacing(8)
             .align_y(Alignment::Center)
     };
@@ -828,18 +849,28 @@ fn sounds<'a>(app: &'a App, s: &'a Settings) -> El<'a> {
     } else if s.prefs.channel_volume == 0.0 {
         Some("O volume do som de entrada e saída está no zero em Áudio, então você não ouve nenhum destes.")
     } else if !prefs.group_sounds {
-        Some("Você desligou os sons do grupo em Áudio, então ouve os do app.")
+        Some("Você desligou os sons do grupo em Áudio: sem um som só seu, você ouve os do app.")
     } else {
         None
     };
     let error = s.sound_error.or(app.sounds_error.as_deref());
+    let part = |name, about| {
+        column![
+            Line::new(name, 13.0).font(BOLD).color(INK_SOFT),
+            help(about)
+        ]
+        .spacing(2)
+    };
     column![
         Line::new("Sons de entrada e saída", 13.0)
             .font(SEMI)
             .color(INK_SOFT),
-        help("Valem pra todo o grupo, e qualquer um pode trocar. Do arquivo que você escolher, tocam os primeiros 3 segundos. O volume cada um escolhe o seu, em Áudio."),
+        help("Do arquivo que você escolher, tocam os primeiros 3 segundos. O volume cada um escolhe o seu, em Áudio."),
+        part("Pro grupo todo", "Todos ouvem estes, e qualquer um pode trocar."),
     ]
-    .extend(Which::ALL.map(|which| line(which).into()))
+    .extend(Which::ALL.map(|which| line(Whose::Group, which).into()))
+    .push(part("Só pra mim", "Só você ouve, neste PC, e ninguém fica sabendo."))
+    .extend(Which::ALL.map(|which| line(Whose::Mine, which).into()))
     .push(off.map(help))
     .push(error.map(|e| error_text(e, 12.0)))
     .spacing(12)
