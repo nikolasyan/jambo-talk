@@ -14,7 +14,7 @@ use jambo_app::{net::WindowsPage, KeyError};
 use jambo_core::{config::MAX_BANNER_BYTES, motion, sounds, Blob};
 use jambo_media::clip::{self, ClipError};
 use jambo_pc::{
-    diagnostics,
+    adapters, diagnostics,
     keys::{self, Keys},
     photo::{self, Files, PhotoError},
     shell::{self, Page},
@@ -213,8 +213,9 @@ impl Board for Keys {
 pub fn describe(version: &str, card: &str, rest: &str) -> String {
     let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
     format!(
-        "Jambo Talk {version}\nWindows {}\nPlaca de vídeo: {card}\nProcessador: {cores} núcleos\nGravado em {}\n\n{rest}\n",
+        "Jambo Talk {version}\nWindows {}\nPlaca de vídeo: {card}\nProcessador: {cores} núcleos\nPlacas de rede ligadas:\n{}\nGravado em {}\n\n{rest}\n",
         shell::windows_version(),
+        adapters::describe(),
         utc(SystemTime::now()),
     )
 }

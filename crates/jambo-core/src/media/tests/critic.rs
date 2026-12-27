@@ -1,6 +1,9 @@
 //! O que um agente que só procurava falhas achou, uma prova por falha.
 
-use super::*;
+use super::{
+    trial::{self, Arrived, Trial},
+    *,
+};
 
 const SCREEN: Track = Track::Video(VideoTrack::Screen);
 
@@ -988,6 +991,55 @@ async fn quem_nunca_foi_direto_tambem_continua_tentando() {
         "a conversa trocou de conexão"
     );
     assert!(ana.downs().is_empty() && beto.downs().is_empty());
+}
+
+/// Uma prova do caminho direto entre dois PCs que não se conhecem: `walls`, com um roteador de cada
+/// lado; `both`, os dois batem. Devolve o que cada um registrou, e se algo chegou no segundo.
+async fn try_direct(walls: bool, both: bool) -> (Trial, Option<Trial>, bool) {
+    let [a, b] = keys();
+    let (ana, beto) = tokio::join!(Pc::open(a, V4, quick()), Pc::open(b, V6, quick()));
+    let net = Net::open(ana.addr(), beto.addr(), Road::GOOD, Road::GOOD);
+    if walls {
+        net.raise_walls();
+    }
+    let start = Instant::now();
+    let knock = |me: &Pc, at| {
+        let (endpoint, door) = (me.endpoint.clone(), me.leftovers.clone());
+        async move { trial::run(endpoint, door, "ela", vec![at], false).await }
+    };
+    let (first, second) = (knock(&ana, net.for_v4), knock(&beto, net.for_v6));
+    let second = async {
+        if both {
+            Some(second.await)
+        } else {
+            None
+        }
+    };
+    let (first, second) = tokio::join!(first, second);
+    let came = beto.leftovers.since(start);
+    assert!(came.iter().all(|at| *at == net.for_v6), "{came:?}");
+    (first, second, !came.is_empty())
+}
+
+/// O registro tem que dizer a verdade sobre o caminho direto: fechado, aberto, e o que chegou.
+#[tokio::test(flavor = "multi_thread")]
+async fn bater_direto_diz_se_a_pessoa_atendeu_e_o_que_chegou_dela() {
+    let answered = |t: Trial| t.v4.or(t.v6).unwrap();
+    let (closed, agreed, open) = tokio::join!(
+        try_direct(true, false),
+        try_direct(true, true),
+        try_direct(false, false),
+    );
+    // Só um bate, e o roteador do outro não deixa entrar.
+    assert!(!answered(closed.0) && !closed.2, "{closed:?}");
+    assert_eq!(closed.0.arrived, Arrived::Nothing);
+    // Os dois batem: cada um abre a própria porta, e os dois se ouvem.
+    for trial in [agreed.0, agreed.1.unwrap()] {
+        assert!(answered(trial), "{agreed:?}");
+        assert_eq!(trial.arrived, Arrived::SamePort, "{agreed:?}");
+    }
+    // Sem roteador no caminho, basta um.
+    assert!(answered(open.0) && open.2, "{open:?}");
 }
 
 /// Quem tem o roteador que estranha quem bate antes de ser chamado, e quem abriu o app por último.

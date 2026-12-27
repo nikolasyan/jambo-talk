@@ -125,7 +125,7 @@ impl Pc {
     ) -> Self {
         let (endpoint, lookup) = endpoint(key, bind, config, relay).await;
         let media = Media::new(endpoint.clone(), timing);
-        let leftovers = crate::door::Leftovers::default();
+        let leftovers = media.door();
         let router = Router::builder(endpoint.clone())
             .incoming_filter(leftovers.filter())
             .accept(ALPN, media.protocol())

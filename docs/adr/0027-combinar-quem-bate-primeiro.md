@@ -1,6 +1,6 @@
 # ADR 0027 — Combinar quem bate primeiro no roteador
 
-**Estado:** aceita · v0.2.6.
+**Estado:** aceita · v0.2.6. **Não resolveu o caso que a motivou:** ver o fim.
 
 ## Contexto
 
@@ -45,3 +45,12 @@ Dois PCs simulados, um com um roteador que estranha por 35 s:
 | Quem chega sabe o próprio endereço, servidor a 235 ms | não medido | 18 de 18 em menos de 2 s |
 | Preso, o roteador é de quem atende | 0 de 4 em 7 min | 4 de 4, em 2 min 44 s |
 | Preso, o roteador é de quem liga | 3 de 4, entre 3 e 6 min | 4 de 4, em 1 min 46 s |
+
+## O que aconteceu na prática
+
+Em 27/12/2026, às 17h, os dois amigos já na 0.2.6 continuaram no servidor de reserva. Em 20 minutos, um dos lados
+procurou 5 vezes (3 combinadas) e bateu 3 vezes a pedido, sem achar o caminho.
+
+A explicação do contexto também caiu: às 17h o outro abriu o app por último, já esperando o próprio endereço, e foi
+pro servidor de reserva. O roteador que estranha existe no simulador e no relato do iroh, mas nada prova que seja o
+deles. A combinação fica, porque resolve esse roteador e não atrapalha. A causa verdadeira depende do ADR 0028.

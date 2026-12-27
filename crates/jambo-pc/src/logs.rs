@@ -18,7 +18,7 @@ use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, Env
 /// O wgpu escreve, como informação, o código inteiro de cada desenho que manda pra placa de
 /// vídeo: mais de mil linhas só pra abrir. Dele e do naga ficam só os avisos e os erros.
 const DEFAULT_FILTER: &str =
-    "info,jambo_core=debug,mainline::rpc::socket=error,wgpu_hal=warn,naga=warn";
+    "info,jambo_core=debug,iroh::_events::qnt=debug,mainline::rpc::socket=error,wgpu_hal=warn,naga=warn";
 
 /// Quantos arquivos (dias) guardar.
 const KEEP_FILES: usize = 7;

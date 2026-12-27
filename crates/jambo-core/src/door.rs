@@ -8,9 +8,14 @@
 //!
 //! Quem liga de verdade sempre passa: a chave dessa primeira mensagem vem nela mesma.
 
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
+use std::{
+    collections::VecDeque,
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Instant,
 };
 
 use iroh::{
@@ -30,20 +35,29 @@ pub(crate) enum From {
     Relayed,
 }
 
-/// Quantos restos chegaram, por origem.
+/// Quantas chegadas diretas lembrar.
+const REMEMBER: usize = 64;
+
+/// Quantos restos chegaram, por origem, e de onde chegaram as últimas ligações diretas.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Leftovers(Arc<[AtomicU64; 3]>);
+pub(crate) struct Leftovers {
+    counts: Arc<[AtomicU64; 3]>,
+    direct: Arc<Mutex<VecDeque<(Instant, SocketAddr)>>>,
+}
 
 impl Leftovers {
     #[cfg(test)]
     pub(crate) fn count(&self, from: From) -> u64 {
-        self.0[from as usize].load(Ordering::Relaxed)
+        self.counts[from as usize].load(Ordering::Relaxed)
     }
 
     /// O filtro que o iroh consulta antes de atender.
     pub(crate) fn filter(&self) -> IncomingFilter {
         let leftovers = self.clone();
         Arc::new(move |incoming| {
+            if let IncomingAddr::Ip(at) = incoming.remote_addr() {
+                leftovers.remember(at);
+            }
             if incoming.decrypt().is_some() {
                 return IncomingFilterOutcome::Accept;
             }
@@ -52,9 +66,24 @@ impl Leftovers {
         })
     }
 
+    fn remember(&self, at: SocketAddr) {
+        let mut direct = self.direct.lock().unwrap();
+        if direct.len() == REMEMBER {
+            direct.pop_front();
+        }
+        direct.push_back((Instant::now(), at));
+    }
+
+    /// De onde bateram direto neste PC desde `start`.
+    pub(crate) fn since(&self, start: Instant) -> Vec<SocketAddr> {
+        let direct = self.direct.lock().unwrap();
+        let recent = direct.iter().filter(|(when, _)| *when >= start);
+        recent.map(|(_, at)| *at).collect()
+    }
+
     /// Conta e registra só o 1º, o 2º, o 4º, o 8º... pra não encher o registro. Sem endereço.
     fn add(&self, from: From) {
-        let total = self.0[from as usize].fetch_add(1, Ordering::Relaxed) + 1;
+        let total = self.counts[from as usize].fetch_add(1, Ordering::Relaxed) + 1;
         if total.is_power_of_two() {
             tracing::debug!(origem = ?from, total, "chegou resto de uma ligação que já acabou");
         }

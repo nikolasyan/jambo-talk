@@ -61,6 +61,7 @@ pub fn report(status: NetStatus) -> NetReport {
         reconnects: 0,
         retry_in_secs: None,
         last_error: None,
+        surroundings: None,
     }
 }
 

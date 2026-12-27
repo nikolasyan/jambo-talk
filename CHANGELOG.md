@@ -3,6 +3,13 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [Não lançado]
+
+- O "Exportar diagnóstico" conta que tipo de rede o PC tem: se o roteador troca de porta, se há IPv6, se há VPN e quais
+  placas de rede estão ligadas. Quando dois amigos não vão direto, o registro diz se a batida de um chegou no outro
+  (ADR 0028). Não vai endereço nenhum. É pra achar por que dois amigos continuam no servidor de reserva: a 0.2.6
+  não resolveu o caso deles.
+
 ## [0.2.6] — 2026-12-27
 
 Conversa com as 0.2 anteriores normalmente.

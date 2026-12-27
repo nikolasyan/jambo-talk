@@ -297,6 +297,7 @@ pub fn report() -> NetReport {
         reconnects: 0,
         retry_in_secs: None,
         last_error: None,
+        surroundings: None,
     }
 }
 

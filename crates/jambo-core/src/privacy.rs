@@ -138,6 +138,11 @@ mod tests {
             ("addr:fe80::1 peer=2804:14c::9%12", "addr:••• peer=•••%12"),
             ("de ::ffff:10.0.0.1 já", "de •••:••• já"),
             ("10.0.0.1:sem porta", "•••:sem porta"),
+            // Como o iroh lista os endereços de cada procura.
+            (
+                "remote_candidates={189.10.20.30:4433, [2804:14c::1]:4433}",
+                "remote_candidates={•••, [•••]:4433}",
+            ),
         ] {
             assert_eq!(redact(before, &[]), after);
         }

@@ -19,7 +19,7 @@ use iroh::{
         Connection, ConnectionError, ReadError, ReadExactError, RecvStream, SendDatagramError,
         SendStream, VarInt,
     },
-    Endpoint, EndpointAddr, SecretKey, TransportAddr,
+    Endpoint, TransportAddr,
 };
 use tokio::{
     sync::{watch, Notify},
@@ -36,8 +36,9 @@ use super::{
     },
     packet::{self, newer, Datagram, Echo, FrameHead, FRAME_HEADER},
     queue::SoundOut,
+    trial,
     video::{Verdict, VideoIn, VideoOut},
-    Down, LinkFailure, OutSound, SoundPacket, SoundTrack, VideoFrame, VideoTrack, ALPN,
+    Down, LinkFailure, OutSound, SoundPacket, SoundTrack, VideoFrame, VideoTrack,
     MAX_CONTROL_PER_SEC, MAX_STREAMS,
 };
 use crate::presence::short_id;
@@ -67,8 +68,7 @@ const FRAME_STALL: Duration = Duration::from_secs(10);
 const SPEAK_PER_SEC: u32 = 40;
 /// Jambos esperando pra sair.
 const MAX_JAMBOS: usize = 16;
-/// Por quanto tempo bater a pedido, e o mínimo entre uma vez e outra.
-const KNOCK_FOR: Duration = Duration::from_secs(3);
+/// O mínimo entre uma batida a pedido e outra.
 const KNOCK_EVERY: Duration = Duration::from_secs(10);
 
 pub(super) const VIDEO: [VideoTrack; 2] = [VideoTrack::Camera, VideoTrack::Screen];
@@ -217,6 +217,8 @@ pub(super) struct Link {
     spoiled: Mutex<RateLimit>,
     /// A última vez que bati nos endereços que ela pediu.
     knocked: Mutex<Option<Instant>>,
+    /// Os endereços dela, do último pedido.
+    doors: Mutex<Vec<SocketAddr>>,
 }
 
 impl Link {
@@ -261,6 +263,7 @@ impl Link {
             over: AtomicBool::new(false),
             spoiled: Mutex::new(RateLimit::new(2, 30, now)),
             knocked: Mutex::default(),
+            doors: Mutex::default(),
         }
     }
 
@@ -452,7 +455,7 @@ impl Link {
 
     /// Bate no roteador dela, pra o daqui deixar entrar o que ela mandar logo depois. O iroh só bate
     /// na vez dele, e alguns roteadores estranham quem chega antes de eles terem chamado (ADR 0027).
-    fn knock_first(&self, endpoint: &Endpoint, at: Vec<SocketAddr>) {
+    fn knock_first(&self, shared: &Shared, at: Vec<SocketAddr>) {
         let at: Vec<_> = at.into_iter().filter(|at| is_outside(at.ip())).collect();
         let mut last = self.knocked.lock().unwrap();
         let soon = last.is_some_and(|last| last.elapsed() < KNOCK_EVERY);
@@ -460,17 +463,23 @@ impl Link {
             return;
         }
         *last = Some(Instant::now());
-        tracing::info!(com = %short_id(&self.who), enderecos = at.len(), "bati primeiro, a pedido");
-        let endpoint = endpoint.clone();
-        tokio::spawn(async move {
-            // Pra essa pessoa, o iroh só manda pelo caminho em uso, que é o intermediário. Ligar pra
-            // alguém que não existe, no endereço dela, sai direto e pela mesma porta. Ninguém atende.
-            let nobody = SecretKey::generate().public();
-            let door = at
-                .into_iter()
-                .fold(EndpointAddr::new(nobody), EndpointAddr::with_ip_addr);
-            let _ = tokio::time::timeout(KNOCK_FOR, endpoint.connect(door, ALPN)).await;
-        });
+        self.try_doors(shared, Some(at));
+    }
+
+    /// Bate nos endereços dela e registra se ela atendeu. `asked`: os que ela acabou de mandar. Sem
+    /// eles, valem os do último pedido dela, se já houve um.
+    pub(super) fn try_doors(&self, shared: &Shared, asked: Option<Vec<SocketAddr>>) {
+        let was_asked = asked.is_some();
+        let mut doors = self.doors.lock().unwrap();
+        if let Some(asked) = asked {
+            *doors = asked;
+        }
+        if doors.is_empty() {
+            return;
+        }
+        let (endpoint, door) = (shared.endpoint.clone(), shared.door.clone());
+        let (who, at) = (self.who.clone(), doors.clone());
+        tokio::spawn(async move { trial::run(endpoint, door, &who, at, was_asked).await });
     }
 
     /// A imagem estragou aqui. O pedido sai na próxima volta, junto com os outros.
@@ -742,7 +751,7 @@ fn obey(shared: &Shared, link: &Arc<Link>, message: Control) {
         }
         Control::Activity { talking, viewing } => shared.activity(link, talking, &viewing),
         Control::Jambo { at, on, x, y } => shared.jambo(link, at, on, x, y),
-        Control::Knock(at) => link.knock_first(&shared.endpoint, at),
+        Control::Knock(at) => link.knock_first(shared, at),
         Control::Sending(sending) => {
             *link.theirs.lock().unwrap() = sending;
             shared.sending(link, sending);

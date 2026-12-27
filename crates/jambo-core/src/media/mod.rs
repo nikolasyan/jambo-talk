@@ -29,6 +29,7 @@ mod relay_sim;
 mod sim;
 #[cfg(test)]
 mod tests;
+mod trial;
 mod video;
 
 use std::{sync::Arc, time::Duration};
