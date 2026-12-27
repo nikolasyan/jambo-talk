@@ -54,6 +54,20 @@ const DOOR_OPEN: Duration = Duration::from_secs(30);
 /// Quando um lado mandou algo pela última vez.
 type Door = Arc<Mutex<Option<Instant>>>;
 
+/// Um roteador que estranha quem bate antes de ser chamado: por `lasts` depois da última batida, o
+/// que a casa manda sai por outra porta, e o roteador do outro lado não reconhece.
+#[derive(Debug, Default)]
+struct Grudge {
+    lasts: Duration,
+    knocked: Option<Instant>,
+}
+
+impl Grudge {
+    fn holds(&self) -> bool {
+        self.knocked.is_some_and(|at| at.elapsed() < self.lasts)
+    }
+}
+
 struct Way {
     road: Mutex<Road>,
     wire: Mutex<Wire>,
@@ -65,6 +79,9 @@ struct Way {
     /// A porta de quem manda, que se abre ao mandar, e a de quem recebe.
     mine: Door,
     theirs: Door,
+    /// O roteador de quem manda e o de quem recebe.
+    my_grudge: Arc<Mutex<Grudge>>,
+    their_grudge: Arc<Mutex<Grudge>>,
     walls: Arc<AtomicBool>,
     passed: AtomicU64,
     stop: Arc<AtomicBool>,
@@ -88,6 +105,7 @@ impl Net {
         let stop = Arc::new(AtomicBool::new(false));
         let ends = [v4, v6].map(|addr| Arc::new(Mutex::new(Some(addr))));
         let doors = [Door::default(), Door::default()];
+        let grudges: [Arc<Mutex<Grudge>>; 2] = Default::default();
         let walls = Arc::new(AtomicBool::new(false));
         let way = |from: &UdpSocket, to: &UdpSocket, a: usize, b: usize, road| {
             Arc::new(Way {
@@ -99,6 +117,8 @@ impl Net {
                 target: ends[b].clone(),
                 mine: doors[a].clone(),
                 theirs: doors[b].clone(),
+                my_grudge: grudges[a].clone(),
+                their_grudge: grudges[b].clone(),
                 walls: walls.clone(),
                 passed: AtomicU64::new(0),
                 stop: stop.clone(),
@@ -130,6 +150,12 @@ impl Net {
     /// Como em casa e no 4G: só entra algo por onde já saiu algo.
     pub(super) fn raise_walls(&self) {
         self.walls.store(true, Ordering::Relaxed);
+    }
+
+    /// O roteador do lado IPv6 (ou do IPv4) passa a estranhar quem bate sem ser chamado.
+    pub(super) fn hold_grudge(&self, on_v6: bool, lasts: Duration) {
+        let way = if on_v6 { &self.there } else { &self.back };
+        way.their_grudge.lock().unwrap().lasts = lasts;
     }
 
     pub(super) fn both(&self, change: impl Fn(&mut Road)) {
@@ -173,6 +199,10 @@ fn read(way: &Way, out: &Sender<Packet>) {
             continue;
         };
         *way.source.lock().unwrap() = Some(from);
+        // Sai por outra porta: a de sempre continua fechada.
+        if way.my_grudge.lock().unwrap().holds() {
+            continue;
+        }
         *way.mine.lock().unwrap() = Some(Instant::now());
         let road = *way.road.lock().unwrap();
         let wire = way.wire.lock().unwrap().clone();
@@ -224,6 +254,7 @@ fn write(way: &Way, inbox: &Receiver<Packet>) {
             let shut = open.is_none_or(|at| at.elapsed() > DOOR_OPEN);
             drop(open);
             if shut && way.walls.load(Ordering::Relaxed) {
+                way.their_grudge.lock().unwrap().knocked = Some(Instant::now());
                 continue;
             }
             let target = *way.target.lock().unwrap();

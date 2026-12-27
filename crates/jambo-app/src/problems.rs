@@ -348,7 +348,7 @@ problems! {
     VideoRelay + repeats {
         "Pra alguém, seu vídeo vai só na versão leve",
         "Vocês não conseguiram se ligar direto, e o servidor do meio do caminho não aguenta a imagem inteira.",
-        "Se um dos dois usa VPN, 4G ou Wi-Fi de empresa, tente outra rede. A voz continua normal."
+        "O app continua procurando a ligação direta sozinho. Se um dos dois usa VPN, 4G ou Wi-Fi de empresa, tente outra rede. A voz continua normal."
     }
     BadPeer + report + repeats {
         "Desliguei a conexão com alguém do canal",

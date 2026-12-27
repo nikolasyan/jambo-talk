@@ -16,6 +16,7 @@ use crate::{
     clock::JumpDetector,
     config::{self, HEARTBEAT_SECS, PROFILE_EVERY_N_HEARTBEATS, RETRY_MAX_SECS, RETRY_MIN_SECS},
     error::Result,
+    media,
     neighbors::{next_step, Neighbors, Step},
     parts::PART_EVERY_MS,
     presence::short_id,
@@ -25,6 +26,9 @@ use crate::{
 /// De quanto em quanto tempo, sem ninguém conectado, tentar falar direto
 /// com quem já apareceu antes.
 const KNOWN_PEERS_EVERY_SECS: u64 = 20;
+
+/// Quanto esperar o endereço público deste PC antes de procurar o grupo.
+const MY_ADDRESS_WAIT: Duration = Duration::from_secs(3);
 
 /// Entra no tópico do grupo, com a DHT procurando os outros em segundo plano.
 async fn join_group(inner: &Inner, code: &str) -> Result<(GossipSender, GossipReceiver)> {
@@ -62,6 +66,13 @@ async fn join_group(inner: &Inner, code: &str) -> Result<(GossipSender, GossipRe
 /// Mantém o PC no grupo: entra, fica ouvindo e, se cair, entra de novo.
 pub(super) async fn connect_loop(inner: Arc<Inner>) {
     let mut backoff = RETRY_MIN_SECS;
+    #[cfg(any(test, feature = "lab"))]
+    let online = inner.lab.is_none();
+    #[cfg(not(any(test, feature = "lab")))]
+    let online = true;
+    if online {
+        media::know_my_address(&inner.endpoint, MY_ADDRESS_WAIT).await;
+    }
     loop {
         if inner.is_closed() {
             break;

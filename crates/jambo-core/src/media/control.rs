@@ -4,6 +4,8 @@
 //! guarda nomes: **mensagem nova entra no fim do [`Control`], e as que existem não mudam**.
 //! Quem é mais antigo não conhece o número dela, pula e continua ouvindo.
 
+use std::net::SocketAddr;
+
 use iroh::endpoint::{RecvStream, SendStream};
 use postcard::from_bytes;
 use serde::{Deserialize, Serialize};
@@ -11,10 +13,13 @@ use serde::{Deserialize, Serialize};
 use super::{packet::Malformed, VideoTrack, MAX_CONTROL_BYTES, MAX_VIEWING};
 
 /// Quantas mensagens esta versão conhece.
-const KNOWN: u32 = 8;
+const KNOWN: u32 = 9;
 
 /// Máximo de itens na lista do que o PC sabe fazer.
 const MAX_ABILITIES: usize = 32;
+
+/// Máximo de endereços num pedido de passagem.
+pub(super) const MAX_DOORS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) enum Control {
@@ -42,6 +47,8 @@ pub(super) enum Control {
     },
     /// O que estou mandando, com a época de cada trilha. Vale a última.
     Sending(Sending),
+    /// Vou procurar o caminho direto: bata antes de mim nestes endereços meus (ADR 0027).
+    Knock(Vec<SocketAddr>),
 }
 
 /// Número da versão da mídia, na lista do que o PC sabe fazer.
@@ -92,6 +99,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Option<Control>, Malformed> {
     let fine = match &message {
         Control::Hello(hello) => hello.abilities.len() <= MAX_ABILITIES,
         Control::Activity { viewing, .. } => viewing.len() <= MAX_VIEWING,
+        Control::Knock(at) => at.len() <= MAX_DOORS,
         Control::Jambo { x, y, .. } => [x, y].iter().all(|v| (0.0..=1.0).contains(*v)),
         _ => true,
     };
@@ -175,6 +183,7 @@ mod tests {
                 voice: Some(3),
                 ..Sending::default()
             }),
+            Control::Knock(vec![([203, 0, 113, 9], 4_000).into(); MAX_DOORS]),
         ]
     }
 
@@ -248,6 +257,11 @@ mod tests {
         assert_eq!(decode(&[200, 1, 9]), Ok(None));
         assert_eq!(decode(&[]), Err(Malformed));
         assert_eq!(decode(&[0]), Err(Malformed));
+        let doors = Control::Knock(vec![([203, 0, 113, 9], 1).into(); MAX_DOORS + 1]);
+        assert_eq!(
+            decode(&postcard::to_stdvec(&doors).unwrap()),
+            Err(Malformed)
+        );
         let crowd = Control::Activity {
             talking: false,
             viewing: vec![[0; 32]; MAX_VIEWING + 1],

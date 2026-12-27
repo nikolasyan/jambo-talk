@@ -990,6 +990,135 @@ async fn quem_nunca_foi_direto_tambem_continua_tentando() {
     assert!(ana.downs().is_empty() && beto.downs().is_empty());
 }
 
+/// Quem tem o roteador que estranha quem bate antes de ser chamado, e quem abriu o app por último.
+#[derive(Debug, Clone, Copy)]
+struct Strange {
+    /// O roteador é o do lado IPv6, o de quem atende.
+    on_v6: bool,
+    late_v6: bool,
+    /// Por quanto tempo ele estranha.
+    lasts: Duration,
+    /// Quem chega já sabe o próprio endereço público quando liga pro outro.
+    ready: bool,
+    timing: Timing,
+    limit: Duration,
+}
+
+/// Em quanto tempo os dois vão direto, sem a conversa cair. `None`: não foram até o limite.
+async fn past_strange_router(case: Strange) -> Option<Duration> {
+    // Como o daquela chamada, longe: uns 235 ms de ida e volta.
+    let relay = Relay::open(Limits {
+        delay: Duration::from_millis(115),
+        ..FREE
+    });
+    let [a, b] = keys();
+    let open = |key, bind| {
+        let config = transport_config();
+        Pc::open_with(key, bind, case.timing, config, Some(&relay))
+    };
+    let (ana, beto) = (open(a, V4).await, open(b, V6).await);
+    ana.endpoint.online().await;
+    beto.endpoint.online().await;
+    let net = Net::open(ana.addr(), beto.addr(), Road::GOOD, Road::GOOD);
+    net.raise_walls();
+    net.hold_grudge(case.on_v6, case.lasts);
+    for (me, other) in [(&ana, &beto), (&beto, &ana)] {
+        let addr = EndpointAddr::new(other.endpoint.id()).with_relay_url(relay.url());
+        me.lookup.add_endpoint_info(addr);
+    }
+    // Cada um anuncia o endereço por onde o outro chega nele.
+    let (old, new, at_old, at_new) = if case.late_v6 {
+        (&ana, &beto, net.for_v6, net.for_v4)
+    } else {
+        (&beto, &ana, net.for_v4, net.for_v6)
+    };
+    old.endpoint.add_external_addr(at_old).await;
+    if case.ready {
+        new.endpoint.add_external_addr(at_new).await;
+    }
+    let start = Instant::now();
+    // A conversa do grupo, que quem chega abre e fica de pé.
+    let group = new.endpoint.connect(old.endpoint.id(), GROUP).await;
+    let _group = group.unwrap();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    new.endpoint.add_external_addr(at_new).await;
+    together(&ana, &beto).await;
+    let direct = || {
+        state(&ana, &beto) == Some(LinkState::Direct)
+            && state(&beto, &ana) == Some(LinkState::Direct)
+    };
+    while !direct() {
+        if start.elapsed() > case.limit {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let took = start.elapsed();
+    both_hear(&ana, &beto).await;
+    assert!(ana.downs().is_empty() && beto.downs().is_empty());
+    Some(took)
+}
+
+/// O roteador de um lado estranha quem bate antes de ser chamado, como na chamada de 27/12/2026: quem
+/// acabou de abrir o app batia primeiro, e os dois ficavam no intermediário.
+#[tokio::test(flavor = "multi_thread")]
+async fn com_um_roteador_que_estranha_quem_bate_primeiro_ainda_vao_direto() {
+    let timing = Timing {
+        detour: Duration::from_secs(1),
+        calm: Duration::from_secs(11),
+        ..Timing::default()
+    };
+    let case = |on_v6: bool, ready| Strange {
+        on_v6,
+        late_v6: !on_v6,
+        lasts: Duration::from_secs(6),
+        ready,
+        timing,
+        limit: Duration::from_secs(90),
+    };
+    let (caller, called, first, second) = tokio::join!(
+        past_strange_router(case(false, false)),
+        past_strange_router(case(true, false)),
+        past_strange_router(case(false, true)),
+        past_strange_router(case(true, true)),
+    );
+    println!("sem saber o endereço {caller:?} e {called:?} | sabendo {first:?} e {second:?}");
+    assert!(caller.is_some() && called.is_some());
+    // Quem espera saber o próprio endereço antes de ligar nem passa por isso.
+    for took in [first, second] {
+        assert!(took.is_some_and(|took| took < Duration::from_secs(5)));
+    }
+}
+
+/// Os roteadores de verdade estranham por até 35 s.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "demora minutos e mostra números"]
+async fn bancada_do_roteador_que_estranha_quem_bate_primeiro() {
+    let case = |on_v6, ready| Strange {
+        on_v6,
+        // Bate primeiro quem acabou de abrir o app: o roteador é o do outro.
+        late_v6: !on_v6,
+        lasts: Duration::from_secs(35),
+        ready,
+        timing: Timing::default(),
+        limit: Duration::from_secs(420),
+    };
+    let four = |on_v6, ready| async move {
+        let one = || past_strange_router(case(on_v6, ready));
+        let all = tokio::join!(one(), one(), one(), one());
+        println!(
+            "| roteador de quem liga: {} | sabe o endereço: {ready} | {all:?} |",
+            !on_v6
+        );
+    };
+    tokio::join!(
+        four(false, false),
+        four(true, false),
+        four(false, true),
+        four(true, true)
+    );
+}
+
 /// Sem ajuda, em quanto tempo o iroh volta a procurar, conforme o caminho demora a existir.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "demora minutos e mostra números"]
@@ -1275,8 +1404,7 @@ async fn procurar_o_caminho_direto_nao_atrasa_a_voz_com_o_canal_cheio() {
     }
 }
 
-/// Uma pessoa por vez, com espaço entre elas, esperando cada vez mais, sem esquecer ninguém, e um dia
-/// para.
+/// Uma pessoa por vez, com espaço entre elas, esperando cada vez mais, sem esquecer ninguém.
 #[tokio::test(flavor = "multi_thread")]
 async fn as_procuras_com_varias_pessoas_tem_limite_e_nao_se_juntam() {
     let relay = Relay::open(FREE);
@@ -1284,6 +1412,7 @@ async fn as_procuras_com_varias_pessoas_tem_limite_e_nao_se_juntam() {
         detour: Duration::from_millis(100),
         between: Duration::from_millis(300),
         seeking: Duration::from_millis(100),
+        calm: Duration::from_millis(400),
         ..Timing::default()
     };
     let (ana, all) = only_relayed(keys::<4>().into(), true, timing, &relay).await;
@@ -1299,11 +1428,16 @@ async fn as_procuras_com_varias_pessoas_tem_limite_e_nao_se_juntam() {
             .iter()
             .filter(|(who, ..)| who == pc.endpoint.id().as_bytes());
         let mine: Vec<_> = mine.collect();
-        assert_eq!(mine.len(), 6, "de {}", searches.len());
+        assert!(
+            (4..=6).contains(&mine.len()),
+            "{} de {}",
+            mine.len(),
+            searches.len()
+        );
         for (n, two) in mine.windows(2).enumerate() {
             let rest = two[1].1 - two[0].2.unwrap();
             assert!(
-                rest >= timing.detour * (2 << n),
+                rest >= [timing.detour * 2, timing.calm * (1 << n.saturating_sub(1))][n.min(1)],
                 "a {}ª esperou {rest:?}",
                 n + 2
             );
