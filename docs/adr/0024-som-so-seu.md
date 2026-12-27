@@ -1,6 +1,6 @@
 # ADR 0024 — Um som de entrada e saída só seu
 
-**Estado:** aceita · completa o ADR 0017.
+**Estado:** aceita · v0.2.5 · completa o ADR 0017.
 
 ## Contexto
 

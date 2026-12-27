@@ -3,7 +3,9 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
-## [Não lançado]
+## [0.2.5] — 2026-12-26
+
+Conversa com as 0.2 anteriores normalmente. Traz também tudo da 0.2.4.
 
 - Sons de entrada e saída só seus, em Ajustes › Grupo, ao lado dos do grupo todo. Só você ouve, ninguém fica
   sabendo, e eles valem mais que os do grupo (ADR 0024).

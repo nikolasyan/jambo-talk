@@ -1,6 +1,6 @@
 # ADR 0025 — Três supressores de ruído, e limpar a voz de quem você ouve
 
-**Estado:** aceita · completa o ADR 0005.
+**Estado:** aceita · v0.2.5 · completa o ADR 0005.
 
 ## Contexto
 
