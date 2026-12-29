@@ -1,6 +1,6 @@
 # ADR 0029 — Uma porta nova pra quem fica preso no servidor de reserva
 
-**Estado:** aceita · ainda sem versão.
+**Estado:** aceita · v0.2.8.
 
 ## Contexto
 
