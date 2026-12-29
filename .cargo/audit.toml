@@ -28,3 +28,5 @@ ignore = [
 # Vulnerabilidade sempre falha. Estes também: defeito de memória e versão retirada pelo autor.
 # Biblioteca abandonada só aparece na lista.
 deny = ["unsound", "yanked"]
+# O cargo-audit 0.23 recusa o arquivo sem esta linha.
+quiet = false
