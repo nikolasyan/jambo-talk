@@ -9,6 +9,10 @@ name: Alertas
 on:
   schedule:
     - cron: "17 12 * * 1" # 9h17 em Brasília
+  # Mudou o que ela confere: roda na hora, pra um erro na configuração não esperar até segunda.
+  push:
+    branches: [main]
+    paths: [.cargo/audit.toml, .github/workflows/alertas.yml]
   workflow_dispatch:
 
 permissions:

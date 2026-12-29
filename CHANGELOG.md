@@ -3,6 +3,14 @@
 Cada sprint fecha com uma entrada aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.2.8] — 2026-12-28
+
+Conversa com as 0.2 anteriores normalmente.
+
+- Quem fica preso no servidor de reserva, com a imagem ruim, agora tenta por uma porta nova, e a conversa passa pro
+  caminho direto sem cair. Foi testado com roteadores de verdade, mas não com os dos amigos que reclamaram. Precisa dos
+  dois atualizados, e não resolve com todo tipo de roteador (ADR 0029).
+
 ## [0.2.7] — 2026-12-27
 
 Conversa com as 0.2 anteriores normalmente.

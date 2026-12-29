@@ -23,6 +23,7 @@ use super::{
 use crate::views::MemberView;
 
 mod critic;
+mod side;
 
 const V4: &str = "127.0.0.1:0";
 const V6: &str = "[::1]:0";
@@ -123,8 +124,19 @@ impl Pc {
         config: QuicTransportConfig,
         relay: Option<&Relay>,
     ) -> Self {
+        Self::open_full(key, bind, timing, config, relay, None).await
+    }
+
+    async fn open_full(
+        key: SecretKey,
+        bind: &str,
+        timing: Timing,
+        config: QuicTransportConfig,
+        relay: Option<&Relay>,
+        opener: Option<Opener>,
+    ) -> Self {
         let (endpoint, lookup) = endpoint(key, bind, config, relay).await;
-        let media = Media::new(endpoint.clone(), timing);
+        let media = Media::new(endpoint.clone(), timing, opener);
         let leftovers = media.door();
         let router = Router::builder(endpoint.clone())
             .incoming_filter(leftovers.filter())
@@ -864,7 +876,7 @@ async fn recusado_por_versao_diz_quem_esta_atrasado_e_nao_pisca() {
         // Uma versão que trocou a mídia: só conhece a dela.
         let config = QuicTransportConfig::builder().build();
         let (other, _) = endpoint(key.clone(), V4, config, None).await;
-        let media = Media::new(other.clone(), quick());
+        let media = Media::new(other.clone(), quick(), None);
         let router = Router::builder(other.clone())
             .accept(b"jambo/media/outra", media.protocol())
             .spawn();

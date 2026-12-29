@@ -15,7 +15,7 @@
 //! conexão. Quem liga é o id menor; o outro só tenta se ele demorar.
 //!
 //! `packet`, `control`, `meter`, `queue` e `video` são lógica pura. `hub` cuida de com quem
-//! falar e `link`, de uma conexão de pé.
+//! falar, `link`, de uma conexão de pé, e `side`, da porta nova de quem não vai direto.
 
 mod control;
 mod hub;
@@ -25,6 +25,7 @@ mod packet;
 mod queue;
 #[cfg(test)]
 mod relay_sim;
+mod side;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]
@@ -41,7 +42,7 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 
 use self::hub::Shared;
-pub(crate) use self::hub::Timing;
+pub(crate) use self::{hub::Timing, side::Opener};
 
 /// O nome deste protocolo no iroh. Quem está numa versão sem ele recusa a conexão.
 pub(crate) const ALPN: &[u8] = b"jambo/media/1";
@@ -530,6 +531,9 @@ const MAX_TALKS: u32 = 2;
 const PATH_IDLE: Duration = Duration::from_millis(1_500);
 const PATH_ALIVE: Duration = Duration::from_millis(400);
 
+/// Quanto uma porta nova espera saber o próprio endereço público.
+const SIDE_ADDRESS_WAIT: Duration = Duration::from_secs(5);
+
 /// Espera este PC saber o próprio endereço público, até `limit`. Quem liga pra alguém antes disso não
 /// diz por onde ser achado, e acaba batendo primeiro no roteador do outro (ADR 0027).
 pub(crate) async fn know_my_address(endpoint: &iroh::Endpoint, limit: Duration) {
@@ -547,6 +551,21 @@ pub(crate) async fn know_my_address(endpoint: &iroh::Endpoint, limit: Duration) 
         ms = start.elapsed().as_millis() as u64,
         "o endereço público deste PC"
     );
+}
+
+/// Como abrir uma porta nova só pra uma pessoa (ADR 0029). Ela não se anuncia em lugar nenhum.
+pub(crate) fn side_opener() -> Opener {
+    Opener::new(|relay| async move {
+        let side = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::custom([relay]))
+            .transport_config(transport_config())
+            .bind()
+            .await
+            .map_err(|err| tracing::warn!("a porta nova não abriu: {err:#}"))
+            .ok()?;
+        know_my_address(&side, SIDE_ADDRESS_WAIT).await;
+        Some(side)
+    })
 }
 
 /// O que muda no transporte. Vale pro endpoint inteiro, porque quem aceita uma conexão não
