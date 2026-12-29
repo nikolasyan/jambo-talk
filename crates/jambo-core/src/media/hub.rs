@@ -26,9 +26,10 @@ use tokio::{
 };
 
 use super::{
-    control::{self, Broken, Control, Hello, ABILITY_MEDIA, ABILITY_RUN},
+    control::{self, Broken, Control, Hello, ABILITY_MEDIA, ABILITY_RUN, ABILITY_SIDE},
     link::{self, Epochs, Link, CONTROL_PRIORITY, VIDEO},
     queue::Inbox,
+    side::{self, Opener},
     video::KEY_EVERY,
     Down, Hit, Layer, LinkFailure, LinkState, LinkView, Media, MediaError, MediaEvent, OutFrame,
     OutSound, Sending, SoundPacket, SoundTrack, Track, VideoFrame, VideoTrack, ALPN,
@@ -168,10 +169,30 @@ struct Person {
     want: [bool; 2],
     epochs: Epochs,
     /// Conexões que ela abriu, já confirmadas pela presença.
-    incoming: mpsc::Sender<Connection>,
+    incoming: mpsc::Sender<Call>,
     retry: Arc<Notify>,
     shown: Option<LinkState>,
     _task: Task<()>,
+}
+
+/// Uma conexão com alguém, pronta pra se apresentar.
+#[derive(Debug)]
+pub(super) struct Call {
+    conn: Connection,
+    /// Fui eu que liguei.
+    mine: bool,
+    /// Veio por uma porta nova (ADR 0029).
+    side: bool,
+}
+
+impl Call {
+    pub(super) fn side(conn: Connection, mine: bool) -> Self {
+        Self {
+            conn,
+            mine,
+            side: true,
+        }
+    }
 }
 
 /// O que o app decidiu mandar pra alguém. Vale também depois de a pessoa sair e voltar.
@@ -301,6 +322,10 @@ pub(crate) struct Shared {
     /// A vez de procurar o caminho direto: uma pessoa de cada vez, por ordem de chegada. Guarda
     /// quando começou a última procura.
     seeking: tokio::sync::Mutex<Option<Instant>>,
+    /// Como abrir uma porta nova. Sem isso, este PC não promete saber.
+    pub(super) opener: Option<Opener>,
+    /// As portas novas abertas agora.
+    pub(super) sides: Mutex<HashMap<PublicKey, Endpoint>>,
     #[cfg(test)]
     pub(super) searches: Mutex<Vec<Searched>>,
     pub(super) sound: Inbox<SoundPacket>,
@@ -312,7 +337,7 @@ pub(crate) struct Shared {
 }
 
 impl Media {
-    pub(crate) fn new(endpoint: Endpoint, timing: Timing) -> Self {
+    pub(crate) fn new(endpoint: Endpoint, timing: Timing, opener: Option<Opener>) -> Self {
         // Só precisa ser diferente da vez anterior.
         let start = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -333,6 +358,8 @@ impl Media {
             changed: watch::Sender::new(0),
             waiting: Mutex::default(),
             seeking: tokio::sync::Mutex::default(),
+            opener,
+            sides: Mutex::default(),
             #[cfg(test)]
             searches: Mutex::default(),
             sound: Inbox::new(SOUND_INBOX),
@@ -936,7 +963,13 @@ impl Shared {
             let (talking, viewing) = state.activity.clone();
             let person = state.people.get_mut(key)?;
             person.epochs = epochs;
-            let link = Link::new(person.who.clone(), conn.clone(), hello, self.now_us());
+            let link = Link::new(
+                person.who.clone(),
+                *key.as_bytes(),
+                conn.clone(),
+                hello,
+                self.now_us(),
+            );
             for track in VIDEO {
                 let layer = serve.video[track as usize];
                 link.set_lane(track, |lane| lane.2 = layer);
@@ -994,9 +1027,11 @@ impl Shared {
     }
 
     fn hello(&self) -> Control {
-        Control::Hello(Hello {
-            abilities: vec![(ABILITY_MEDIA, VERSION), (ABILITY_RUN, self.run)],
-        })
+        let mut abilities = vec![(ABILITY_MEDIA, VERSION), (ABILITY_RUN, self.run)];
+        if self.opener.is_some() {
+            abilities.push((ABILITY_SIDE, 1));
+        }
+        Control::Hello(Hello { abilities })
     }
 }
 
@@ -1029,10 +1064,26 @@ impl ProtocolHandler for Protocol {
 
     async fn shutdown(&self) {
         self.0.close();
+        self.0.close_sides().await;
     }
 }
 
 impl Shared {
+    /// Entrega uma conexão por porta nova pra quem cuida da pessoa.
+    pub(super) fn hand(&self, key: &[u8; 32], call: Call) {
+        let place = PublicKey::from_bytes(key).ok().and_then(|key| {
+            let state = self.state.lock().unwrap();
+            state.people.get(&key).map(|p| p.incoming.clone())
+        });
+        let refused = match place {
+            Some(place) => place.try_send(call).map_err(|full| full.into_inner()).err(),
+            None => Some(call),
+        };
+        if let Some(call) = refused {
+            call.conn.close(code::BUSY.into(), b"");
+        }
+    }
+
     /// Entrega a conexão pra quem cuida da pessoa. A conexão pode chegar antes da presença:
     /// aí espera um pouco.
     async fn answer(&self, conn: Connection) {
@@ -1051,9 +1102,7 @@ impl Shared {
             state.people.get(&key).map(|p| p.incoming.clone())
         };
         if let Some(place) = place {
-            if let Err(full) = place.try_send(conn) {
-                full.into_inner().close(code::BUSY.into(), b"");
-            }
+            answer_in(&place, conn);
             return;
         }
 
@@ -1095,13 +1144,21 @@ impl Shared {
             }
         }
         match place {
-            Ok(place) => {
-                if let Err(full) = place.try_send(conn) {
-                    full.into_inner().close(code::BUSY.into(), b"");
-                }
-            }
+            Ok(place) => answer_in(&place, conn),
             Err(code) => refuse(code),
         }
+    }
+}
+
+/// Entrega uma conexão que a pessoa abriu.
+fn answer_in(place: &mpsc::Sender<Call>, conn: Connection) {
+    let call = Call {
+        conn,
+        mine: false,
+        side: false,
+    };
+    if let Err(full) = place.try_send(call) {
+        full.into_inner().conn.close(code::BUSY.into(), b"");
     }
 }
 
@@ -1113,6 +1170,8 @@ struct Ready {
     hello: Hello,
     /// Fui eu que liguei.
     mine: bool,
+    /// Veio por uma porta nova, e só se apresenta quem achou o caminho direto.
+    side: bool,
 }
 
 /// Por que uma tentativa não deu.
@@ -1192,12 +1251,8 @@ async fn expect(
 }
 
 /// Se apresenta numa conexão. Quem não decide espera ouvir que é ela que vale.
-async fn introduce(
-    shared: Arc<Shared>,
-    conn: Connection,
-    mine: bool,
-    decides: bool,
-) -> Result<Ready, Miss> {
+async fn introduce(shared: Arc<Shared>, call: Call, decides: bool) -> Result<Ready, Miss> {
+    let Call { conn, mine, side } = call;
     let lost = |error: ConnectionError| Miss::from_connection(&error);
     // O outro lado pode estar esperando a presença me confirmar.
     let limit = shared.timing.presence + shared.timing.dial;
@@ -1229,6 +1284,7 @@ async fn introduce(
         recv,
         hello,
         mine,
+        side,
     })
 }
 
@@ -1244,13 +1300,19 @@ async fn dial(shared: Arc<Shared>, key: PublicKey, decides: bool) -> Result<Read
             tracing::debug!("não consegui ligar: {error:?}");
             Miss::from_connect(&error)
         })?;
-    introduce(shared, conn, true, decides).await
+    let call = Call {
+        conn,
+        mine: true,
+        side: false,
+    };
+    introduce(shared, call, decides).await
 }
 
 /// A conexão que está valendo.
 struct Live {
     link: Arc<Link>,
     mine: bool,
+    side: bool,
     task: Task<Down>,
 }
 
@@ -1279,7 +1341,7 @@ async fn attend(
     shared: Arc<Shared>,
     key: PublicKey,
     who: Arc<str>,
-    mut calls: mpsc::Receiver<Connection>,
+    mut calls: mpsc::Receiver<Call>,
     retry: Arc<Notify>,
 ) {
     let timing = shared.timing;
@@ -1309,7 +1371,8 @@ async fn attend(
 
     loop {
         let watched = live.as_ref().map(|l| l.link.clone());
-        let spare_of = watched.clone();
+        // Refazer a ligação de uma porta nova levaria a conversa de volta pra de sempre.
+        let spare_of = live.as_ref().filter(|l| !l.side).map(|l| l.link.clone());
         let detoured = watched.clone();
         tokio::select! {
             _ = tokio::time::sleep_until(dial_at), if live.is_none() && dialing.is_none() => {
@@ -1332,14 +1395,14 @@ async fn attend(
             }
             // Não acaba nunca: procura o caminho direto ao lado da conversa, sem mexer nela.
             _ = seek_direct(&shared, detoured, decides, &mut detours) => {}
-            Some(conn) = calls.recv() => {
+            Some(call) = calls.recv() => {
                 let blocked = banned.is_some_and(|at| at.elapsed() < timing.banned);
                 if blocked || talks.len() >= 4 {
                     let code = if blocked { code::GARBAGE } else { code::BUSY };
-                    conn.close(code.into(), b"");
+                    call.conn.close(code.into(), b"");
                     continue;
                 }
-                let talk = introduce(shared.clone(), conn, false, decides);
+                let talk = introduce(shared.clone(), call, decides);
                 talks.spawn(async move { (false, talk.await) });
             }
             Some(done) = talks.join_next(), if !talks.is_empty() => {
@@ -1377,7 +1440,7 @@ async fn attend(
                             ready.recv,
                             decides,
                         );
-                        live = Some(Live { link, mine: ready.mine, task: Task(tokio::spawn(run)) });
+                        live = Some(Live { link, mine: ready.mine, side: ready.side, task: Task(tokio::spawn(run)) });
                         if let Some(call) = dialing.take() {
                             call.abort();
                         }
@@ -1511,6 +1574,23 @@ impl Detours {
         !decides || self.tried >= QUICK_DETOURS
     }
 
+    /// A próxima procura é por uma porta nova? Uma em cada três segue combinada: ela registra se algo
+    /// de um chega no outro (ADR 0028), e é o que explica quando a porta nova não resolve.
+    fn opens_side(&self) -> bool {
+        self.tried % 3 != 2
+    }
+
+    /// Já dá pra abrir uma porta nova? Os dois lados se revezam: só funciona quando abre quem tem o
+    /// roteador que estranha, e não dá pra saber qual é.
+    fn is_side_due(&self, waited: Duration, decides: bool, timing: &Timing) -> bool {
+        let first = if decides {
+            timing.detour
+        } else {
+            timing.detour * 5 / 2
+        };
+        waited >= (first * 2u32.pow(self.tried.min(8))).min(MAX_REST)
+    }
+
     /// Já dá pra procurar, há tanto tempo no intermediário sem procurar? `calm`: há quanto o iroh
     /// deste PC não bate no roteador de ninguém.
     fn is_due(&self, waited: Duration, calm: Duration, decides: bool, timing: &Timing) -> bool {
@@ -1534,7 +1614,7 @@ impl Detours {
 
 /// Enquanto a conversa passa pelo intermediário, procura o caminho direto de tempos em tempos.
 async fn seek_direct(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     live: Option<Arc<Link>>,
     decides: bool,
     detours: &mut Detours,
@@ -1543,6 +1623,8 @@ async fn seek_direct(
         return std::future::pending().await;
     };
     let detour = shared.timing.detour;
+    // Os dois sabem abrir porta nova.
+    let sides = link.sides && shared.opener.is_some();
     let knocks = || shared.endpoint.metrics().socket.holepunch_attempts.get();
     let (mut known, mut calm) = (knocks(), Instant::now());
     let silent = || link.silent(shared.now_us()) >= shared.timing.quiet;
@@ -1580,7 +1662,12 @@ async fn seek_direct(
             Duration::ZERO
         };
         let rested = waited.elapsed().saturating_sub(apart);
-        if !detours.is_due(rested, calm.elapsed(), decides, &shared.timing) {
+        let due = if sides {
+            detours.is_side_due(rested, decides, &shared.timing)
+        } else {
+            detours.is_due(rested, calm.elapsed(), decides, &shared.timing)
+        };
+        if !due {
             continue;
         }
         // Quem sai do canal no meio larga a vez.
@@ -1592,10 +1679,21 @@ async fn seek_direct(
         if link.numbers().relayed && !silent() {
             *turn = Some(Instant::now());
             let agreed = detours.is_agreed(decides);
+            let opens = sides && detours.opens_side();
+            // Antes da espera: ela pode ser interrompida.
             detours.tried += 1;
             #[cfg(test)]
             let _noted = Search::begin(shared, &link);
-            knock(shared, &link, detours.tried, agreed).await;
+            if opens {
+                // Segue sozinha: a troca de conexão interrompe esta espera.
+                tokio::spawn(side::host(shared.clone(), link.clone(), detours.tried));
+                let start = Instant::now();
+                while link.numbers().relayed && start.elapsed() < shared.timing.seeking {
+                    tokio::time::sleep(TICK).await;
+                }
+            } else {
+                knock(shared, &link, detours.tried, agreed).await;
+            }
             waited = Instant::now();
         }
     }
@@ -1714,13 +1812,14 @@ async fn swap_failed(swapping: Option<(tokio::time::Instant, Down)>) -> Down {
 }
 
 /// A conexão de agora fica, e a que acabou de nascer é dispensada? Só quem tem o id menor
-/// decide. Entre as duas, vale a que ele abriu; a mais nova ganha se a de agora emudeceu ou
-/// se a pessoa reabriu o app.
+/// decide. Entre as duas, vale a que ele abriu; a mais nova ganha se a de agora emudeceu, se a
+/// pessoa reabriu o app ou se ela achou o caminho direto por uma porta nova.
 fn keeps(shared: &Shared, live: &Live, new: &Ready) -> bool {
     let same_run = live.link.run == new.hello.get(ABILITY_RUN);
     let alive = live.link.conn.close_reason().is_none()
         && live.link.silent(shared.now_us()) < Duration::from_millis(1_500);
-    same_run && alive && live.mine && !new.mine
+    let better = new.side && live.link.numbers().relayed;
+    same_run && alive && live.mine && !new.mine && !better
 }
 
 fn backoff(timing: Timing, attempts: u32) -> Duration {

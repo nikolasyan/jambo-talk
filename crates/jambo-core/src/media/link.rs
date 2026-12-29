@@ -28,7 +28,9 @@ use tokio::{
 };
 
 use super::{
-    control::{self, Broken, Control, Hello, Receiving, Sending, ABILITY_RUN, MAX_DOORS},
+    control::{
+        self, Broken, Control, Hello, Receiving, Sending, ABILITY_RUN, ABILITY_SIDE, MAX_DOORS,
+    },
     hub::{code, Shared},
     meter::{
         Bandwidth, Flight, Heard, JitterMeter, LossMeter, Pacer, QueueMeter, RateLimit, ReachMeter,
@@ -36,7 +38,7 @@ use super::{
     },
     packet::{self, newer, Datagram, Echo, FrameHead, FRAME_HEADER},
     queue::SoundOut,
-    trial,
+    side, trial,
     video::{Verdict, VideoIn, VideoOut},
     Down, LinkFailure, OutSound, SoundPacket, SoundTrack, VideoFrame, VideoTrack,
     MAX_CONTROL_PER_SEC, MAX_STREAMS,
@@ -70,6 +72,8 @@ const SPEAK_PER_SEC: u32 = 40;
 const MAX_JAMBOS: usize = 16;
 /// O mínimo entre uma batida a pedido e outra.
 const KNOCK_EVERY: Duration = Duration::from_secs(10);
+/// De quanto em quanto tempo ligar numa porta nova da mesma pessoa.
+const VISIT_EVERY: Duration = Duration::from_secs(4);
 
 pub(super) const VIDEO: [VideoTrack; 2] = [VideoTrack::Camera, VideoTrack::Screen];
 
@@ -96,6 +100,7 @@ struct Speech {
     receiving: Option<Receiving>,
     jambos: std::collections::VecDeque<Control>,
     knock: Option<Vec<SocketAddr>>,
+    side: Option<[u8; 32]>,
 }
 
 impl Speech {
@@ -119,6 +124,9 @@ impl Speech {
         }
         if let Some(at) = self.knock.take() {
             return Some(Control::Knock(at));
+        }
+        if let Some(side) = self.side.take() {
+            return Some(Control::Side(side));
         }
         self.receiving.take().map(Control::Receiving)
     }
@@ -182,6 +190,8 @@ pub(super) struct Link {
     pub(super) conn: Connection,
     /// Qual abertura do app da pessoa está do outro lado.
     pub(super) run: Option<u32>,
+    /// O app dela sabe abrir porta nova.
+    pub(super) sides: bool,
     sound: Mutex<SoundLine>,
     sound_ready: Notify,
     probe_due: AtomicBool,
@@ -217,18 +227,28 @@ pub(super) struct Link {
     spoiled: Mutex<RateLimit>,
     /// A última vez que bati nos endereços que ela pediu.
     knocked: Mutex<Option<Instant>>,
+    /// A última vez que liguei numa porta nova dela.
+    visited: Mutex<Option<Instant>>,
     /// Os endereços dela, do último pedido.
     doors: Mutex<Vec<SocketAddr>>,
 }
 
 impl Link {
-    pub(super) fn new(who: Arc<str>, conn: Connection, hello: &Hello, now_us: u64) -> Self {
+    /// `key` é a da pessoa. Numa porta nova, a da conexão é outra.
+    pub(super) fn new(
+        who: Arc<str>,
+        key: [u8; 32],
+        conn: Connection,
+        hello: &Hello,
+        now_us: u64,
+    ) -> Self {
         let now = Instant::now();
         Self {
             who,
-            key: *conn.remote_id().as_bytes(),
+            key,
             conn,
             run: hello.get(ABILITY_RUN),
+            sides: hello.get(ABILITY_SIDE).is_some(),
             sound: Mutex::default(),
             sound_ready: Notify::new(),
             probe_due: AtomicBool::new(true),
@@ -263,6 +283,7 @@ impl Link {
             over: AtomicBool::new(false),
             spoiled: Mutex::new(RateLimit::new(2, 30, now)),
             knocked: Mutex::default(),
+            visited: Mutex::default(),
             doors: Mutex::default(),
         }
     }
@@ -451,6 +472,22 @@ impl Link {
     /// Pede pra ela bater primeiro no roteador deste PC.
     pub(super) fn ask_knock(&self, at: Vec<SocketAddr>) {
         self.say(|speech| speech.knock = Some(at));
+    }
+
+    /// Conta que abri uma porta nova pra ela.
+    pub(super) fn say_side(&self, side: [u8; 32]) {
+        self.say(|speech| speech.side = Some(side));
+    }
+
+    /// Ela abriu uma porta nova: liga lá, sem mexer nesta conversa.
+    fn visit(self: &Arc<Self>, shared: &Arc<Shared>, side: [u8; 32]) {
+        let mut last = self.visited.lock().unwrap();
+        let soon = last.is_some_and(|last| last.elapsed() < VISIT_EVERY);
+        if soon || !self.numbers().relayed {
+            return;
+        }
+        *last = Some(Instant::now());
+        tokio::spawn(side::visit(shared.clone(), self.clone(), side));
     }
 
     /// Bate no roteador dela, pra o daqui deixar entrar o que ela mandar logo depois. O iroh só bate
@@ -723,7 +760,7 @@ async fn listen(shared: Arc<Shared>, link: Arc<Link>, mut recv: RecvStream) {
     }
 }
 
-fn obey(shared: &Shared, link: &Arc<Link>, message: Control) {
+fn obey(shared: &Arc<Shared>, link: &Arc<Link>, message: Control) {
     match message {
         // Só valem no começo.
         Control::Hello(_) | Control::Welcome => {}
@@ -752,6 +789,7 @@ fn obey(shared: &Shared, link: &Arc<Link>, message: Control) {
         Control::Activity { talking, viewing } => shared.activity(link, talking, &viewing),
         Control::Jambo { at, on, x, y } => shared.jambo(link, at, on, x, y),
         Control::Knock(at) => link.knock_first(shared, at),
+        Control::Side(side) => link.visit(shared, side),
         Control::Sending(sending) => {
             *link.theirs.lock().unwrap() = sending;
             shared.sending(link, sending);

@@ -145,7 +145,7 @@ impl Node {
             group_code,
             key,
             endpoint,
-            Timing::default(),
+            Some(media::side_opener()),
             #[cfg(any(test, feature = "lab"))]
             None,
         );
@@ -179,8 +179,7 @@ impl Node {
         let store = Store::new(&cfg.data_dir);
         let profile = store.load_profile()?;
         let code = cfg.group_code.or_else(|| profile.group_code.clone());
-        let timing = Timing::default();
-        let (node, rx) = Node::open(store, profile, code, key, endpoint, timing, Some(lab));
+        let (node, rx) = Node::open(store, profile, code, key, endpoint, None, Some(lab));
         if broken_key {
             node.inner.tell(Problem::IdentityReset);
         }
@@ -204,7 +203,7 @@ impl Node {
         group_code: Option<String>,
         key: SecretKey,
         endpoint: Endpoint,
-        timing: Timing,
+        opener: Option<media::Opener>,
         #[cfg(any(test, feature = "lab"))] lab: Option<crate::lab::Lab>,
     ) -> (Node, mpsc::UnboundedReceiver<CoreEvent>) {
         let (events, rx) = mpsc::unbounded_channel();
@@ -247,7 +246,7 @@ impl Node {
         let gossip = Gossip::builder()
             .max_message_size(MAX_GOSSIP_MESSAGE_BYTES)
             .spawn(endpoint.clone());
-        let media = Media::new(endpoint.clone(), timing);
+        let media = Media::new(endpoint.clone(), Timing::default(), opener);
         let router = Router::builder(endpoint.clone())
             .incoming_filter(media.door().filter())
             .accept(iroh_gossip::ALPN, gossip.clone())

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::{packet::Malformed, VideoTrack, MAX_CONTROL_BYTES, MAX_VIEWING};
 
 /// Quantas mensagens esta versão conhece.
-const KNOWN: u32 = 9;
+const KNOWN: u32 = 10;
 
 /// Máximo de itens na lista do que o PC sabe fazer.
 const MAX_ABILITIES: usize = 32;
@@ -49,6 +49,8 @@ pub(super) enum Control {
     Sending(Sending),
     /// Vou procurar o caminho direto: bata antes de mim nestes endereços meus (ADR 0027).
     Knock(Vec<SocketAddr>),
+    /// Abri uma porta nova só pra você, com esta chave: ligue nela (ADR 0029).
+    Side([u8; 32]),
 }
 
 /// Número da versão da mídia, na lista do que o PC sabe fazer.
@@ -56,6 +58,9 @@ pub(super) const ABILITY_MEDIA: u16 = 1;
 
 /// Muda cada vez que o app abre: diz se a pessoa reabriu o dela.
 pub(super) const ABILITY_RUN: u16 = 2;
+
+/// Abre porta nova e liga na dos outros.
+pub(super) const ABILITY_SIDE: u16 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Hello {
@@ -184,6 +189,7 @@ mod tests {
                 ..Sending::default()
             }),
             Control::Knock(vec![([203, 0, 113, 9], 4_000).into(); MAX_DOORS]),
+            Control::Side([7; 32]),
         ]
     }
 

@@ -27,7 +27,8 @@ faz nada sozinho, e por isso é testado inteiro sem rede nem som. Quem cumpre os
    outra pede o perfil (ADR 0020). A cada 30 segundos, e sempre que chega alguém novo, manda também a sua cópia
    do nome do grupo e dos canais, que cada PC funde com a dele.
 4. Ao entrar num canal, o app abre uma conexão com cada pessoa que está nele. Se a direta não fecha, ela passa
-   pelo servidor de reserva do iroh, e os dois lados se revezam procurando o caminho direto (ADR 0027).
+   pelo servidor de reserva do iroh, e os dois lados se revezam procurando o caminho direto (ADR 0027),
+   inclusive por uma porta nova só pra aquela pessoa (ADR 0029).
    O registro diz que rede cada PC tem e se as batidas chegaram (ADR 0028).
 5. A voz vai primeiro; o vídeo usa a banda que sobra, medida o tempo todo.
 6. Banner, GIF e sons do grupo vão em pedaços, devagar, só pra quem ainda não tem (ADR 0017).

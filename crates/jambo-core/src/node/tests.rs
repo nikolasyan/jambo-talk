@@ -60,8 +60,7 @@ impl Pc {
         let store = Store::new(dir.path());
         let profile = store.load_profile().unwrap();
         let code = profile.group_code.clone();
-        let (node, mut events) =
-            Node::open(store, profile, code, key, endpoint, Timing::default(), None);
+        let (node, mut events) = Node::open(store, profile, code, key, endpoint, None, None);
         let releases = Arc::<Mutex<Vec<u32>>>::default();
         let heard = releases.clone();
         // O resto ninguém lê: só esvazia o canal.

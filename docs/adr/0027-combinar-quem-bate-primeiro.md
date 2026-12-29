@@ -1,6 +1,6 @@
 # ADR 0027 — Combinar quem bate primeiro no roteador
 
-**Estado:** aceita · v0.2.6. **Não resolveu o caso que a motivou:** ver o fim.
+**Estado:** aceita · v0.2.6. **Não resolveu o caso que a motivou:** ver o fim. Completada pelo ADR 0029.
 
 ## Contexto
 
@@ -54,3 +54,10 @@ procurou 5 vezes (3 combinadas) e bateu 3 vezes a pedido, sem achar o caminho.
 A explicação do contexto também caiu: às 17h o outro abriu o app por último, já esperando o próprio endereço, e foi
 pro servidor de reserva. O roteador que estranha existe no simulador e no relato do iroh, mas nada prova que seja o
 deles. A combinação fica, porque resolve esse roteador e não atrapalha. A causa verdadeira depende do ADR 0028.
+
+## Corrigido em 28/12/2026
+
+Numa bancada com roteadores de verdade, a causa apareceu **ao contrário** do que está no contexto: quem bate primeiro é
+quem **atende**, e o roteador que estranha é o de quem acabou de abrir o app. As procuras combinadas também não
+funcionam lá: a calma só vale pra este PC, e o iroh do outro lado bate a cada minuto e renova o problema. O simulador
+não imitava isso. O que resolveu na bancada foi o ADR 0029.
